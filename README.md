@@ -43,3 +43,10 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 ## 版本
 
 `AutoTestBridge.Version` 与 `ping.bridge` 一致；执行器按 `ping.features` 判能力，不按版本号。各版本加了什么见 `Runtime/AutoTestBridge.cs` 文件头。
+
+包版本（`package.json`，标签 `bridge-vX.Y.Z`）的补丁号只改文档、样例等非运行时内容，不改 `Version`：
+
+| 包版本 | 桥 `Version` | 变化 |
+|---|---|---|
+| 1.8.1 | 1.8 | 新增 Samples~ 适配器骨架；运行时代码与 1.8.0 相同 |
+| 1.8.0 | 1.8 | 存档注册表 / 脱敏改为配置驱动（`storage_config`） |

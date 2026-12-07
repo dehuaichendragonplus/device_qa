@@ -1,7 +1,7 @@
 {
   "name": "com.deviceqa.autotest-bridge",
   "displayName": "device-qa AutoTest Bridge",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "unity": "2021.3",
   "description": "游戏内自动化桥：开发包里监听 127.0.0.1:27183，供 device-qa MCP 服务经 USB 端口转发在真机上看界面、点按、读数值、改 GM、截图。只在 UNITY_EDITOR || DEVELOPMENT_BUILD 下编译，Release 包里不存在。",
   "keywords": [
