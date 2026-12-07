@@ -114,15 +114,21 @@ GUIDE = {
 - 结果多数只进日志，调完 logs_read(grep=...) 看；数值用 qa_probes 读前后值核对。
 - gm 改过的 property 会在 session_close 时改回原值（返回的 restored 里列出）；方法造成的数值变化（金币、关卡等）不能自动撤销，写进报告。
 - 也可以点 GM 面板手动操作：悬浮按钮路径见项目说明；数字框输入要用 sys_input(text=...)，然后点输入法"完成"，再点游戏内 ok。不要按返回键，会取消输入。""",
-    "feature_test": """测新功能 / 新活动（期望值必须有依据）：
-1 读需求：feature_list(project) → feature_brief(project, name)；另外读用户给的需求文档和配置表。
-2 算期望：只用 feature_brief 里 basis=confirmed 的字段、需求文档、配置表算期望值；basis=unconfirmed 的字段只能当"实现参考"。
-3 列计划：每个测试点写 条件 / 操作 / 期望 / 依据（表名+行 或 需求章节）；没有依据的点标"探索"。
+    "feature_test": """测新功能 / 新活动（期望值必须有依据，不盲测）：
+1 读说明书：feature_list(project) 先看有没有 app_map（全局导航：界面、入口、GM 分类、探针）和要测的功能 → feature_brief(project, name)。
+  说明书里有：入口 / 怎么造状态（setup：GM、改时间）/ 怎么观察（probes 专属探针、界面节点、日志关键字、BI）/ 结构化测试点 test_points。
+2 算期望：判据三级——
+  basis=confirmed：人确认过，直接当期望；
+  basis=config：期望在配置表里，先 config_table(project, table, where) 读出实际表值再算，不要用说明书里抄的数（表可能已更新）；
+                结论写「与配置表一致 / 不一致」，字段含义是推断的（note 里写了"含义待确认"）要在报告注明；
+  basis=unconfirmed / plain / explore：只当实现参考，测试点标「探索」，只写观察到什么。
+3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
 4 人确认：把计划给用户过目（有现成用例时跳过）。
-5 执行：session_open → 按 setup 造状态（GM、改时间）→ 操作 → 读值 / 截图 / 抓 BI → session_close。
-6 报告：逐条写 期望 / 实际 / 结论 / 证据（截图路径、日志、flow.jsonl）。
-红线：猜出来的期望不能当结论，只能写"观察到 X"；需求和配置表对不上时单列"需求 / 配置不一致"，交策划确认，不判哪边对。
-只有包、没有需求时，报告标题注明"探索式测试"，只测崩溃、报错、卡死、点不通、显示错误。""",
+5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
+6 报告：逐条 期望 / 实际 / 结论（通过 / 失败 / 与配置不一致 / 观察）/ 依据（表名+行+字段 或 确认人）/ 证据。
+红线：猜出来的期望不能当结论；需求、配置、表现三者对不上时单列「不一致」，交策划确认，不判哪边对。
+没有说明书、只有包时，报告标题注明"探索式测试"，只测崩溃、报错、卡死、点不通、显示错误；但仍可用 config_table 对照界面上显示的数值。""",
+
     "errors": "\n".join(f"- {k}：{v[0]}" + (f"（下一步：{', '.join(v[1])}）" if v[1] else "") for k, v in HINTS.items()),
     "report": """报告要素：
 - 环境：项目、包版本、桥版本（session_open 返回）、设备机型和分辨率、网络、账号类型（测试账号与否）。
@@ -571,13 +577,23 @@ def t_qa_settle(session_id, max_close=20):
 
 
 @tool("qa_probes", "读数值探针", "同一帧读项目定义的数值探针（如 coins 金币、energy 体力、level_raw 关卡、server_time_ms 服务器时间）。"
-      "不带 names 读全部；返回里的 available 是本项目全部探针名。", {"names": {"type": "array", "items": STR, "description": "探针名列表"}},
+      "不带 names 读全部；带 feature 时把该功能说明书里的专属探针（feature_brief 返回的 probes）一并读。返回里的 available 是可用探针名。",
+      {"names": {"type": "array", "items": STR, "description": "探针名列表"},
+       "feature": d(STR, "功能名（见 feature_list），合并读它的专属探针")},
       read_only=True, idempotent=True)
-def t_qa_probes(session_id, names=None):
+def t_qa_probes(session_id, names=None, feature=None):
     s = _s(session_id)
+    extra = P.load_feature(s.project, feature)["probes"] if feature else {}
+    allp = {**(s.prof.get("probes") or {}), **extra}
+    if names:
+        missing = [n for n in names if n not in allp]
+        if missing:
+            raise ValueError(f"没有这些探针：{missing}；可用：{sorted(allp)}")
+        allp = {k: allp[k] for k in names}
     with s.lock:
-        v = s.qa.probes(names or None)
-    return {"values": v, "available": sorted((s.prof.get("probes") or {}).keys())}
+        res = s.qa.br.probe(allp)
+    return {"values": res.get("values"), "errors": res.get("errors"),
+            "available": sorted({**(s.prof.get("probes") or {}), **extra}.keys())}
 
 
 @tool("qa_perf", "性能采样", "性能：桥侧帧时间 / FPS / 内存 / 渲染统计 + 系统侧 PSS 内存 / CPU / 电池温度。", read_only=True)
@@ -698,6 +714,53 @@ def t_feature_brief(project, name):
     return P.load_feature(project, name)
 
 
+@tool("config_table", "读配置表", "只读查项目的配置表产物（项目配置 config_tables 目录下的 JSON，也就是 QA 手上的配置表）。"
+      "不带 table：列出全部表名和行数；带 table：返回字段名和按 where 过滤后的行（where 是 {字段: 值}，按字符串相等比较；"
+      "fields 只取部分字段）。feature_brief 里 basis=config 的期望值要用它读出实际表值再比，不要凭说明书里抄的数。",
+      {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase"),
+       "where": d({"type": "object"}, "过滤条件 {字段: 值}"), "fields": {"type": "array", "items": STR, "description": "只返回这些字段"},
+       "limit": d(INT, "最多返回行数，默认 50，最大 500")},
+      ["project"], session=False, read_only=True, idempotent=True)
+def t_config_table(project, table=None, where=None, fields=None, limit=50):
+    prof = P.load(project)
+    rel = prof.get("config_tables")
+    if not rel:
+        raise ValueError(f"项目 {project} 的配置没写 config_tables（配置表产物目录）")
+    base = os.path.join(P.project_root(prof), rel)
+    if not table:
+        out = []
+        for fn in sorted(os.listdir(base)):
+            if fn.endswith(".json"):
+                try:
+                    with open(os.path.join(base, fn), encoding="utf-8") as f:
+                        rows = json.load(f)
+                    out.append({"table": fn[:-5], "rows": len(rows) if isinstance(rows, list) else None})
+                except ValueError:
+                    out.append({"table": fn[:-5], "rows": None})
+        return {"project": project, "dir": base, "tables": out}
+    if not re.fullmatch(r"[A-Za-z0-9_]+", table):
+        raise ValueError(f"表名只能是字母数字下划线：{table!r}")
+    path = os.path.join(base, table + ".json")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"没有配置表 {table}（目录 {base}）；不带 table 调用可列出全部表名")
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f)
+    if isinstance(rows, dict):
+        rows = rows.get("data") if isinstance(rows.get("data"), list) else [rows]
+    names = []
+    for r in rows:
+        if isinstance(r, dict):
+            for k in r:
+                if k not in names:
+                    names.append(k)
+    sel = [r for r in rows if isinstance(r, dict) and all(str(r.get(k)) == str(v) for k, v in (where or {}).items())]
+    limit = max(1, min(int(limit or 50), 500))
+    if fields:
+        sel = [{k: r.get(k) for k in fields} for r in sel]
+    return {"table": table, "fields": names, "total": len(rows), "matched": len(sel), "rows": sel[:limit],
+            "truncated": len(sel) > limit}
+
+
 # ---------------------------------------------------------------- prompts（§13.3）
 PROMPTS = {
     "smoke_run": ("跑一轮冒烟", [("project", "项目名", True), ("serial", "设备序列号，可省略", False)],
@@ -713,7 +776,7 @@ PROMPTS = {
                        "logs_read(grep=...) 看 GM 结果 → qa_probes 记录后值 → qa_storage(op=diff) 看存档哪些字段变了 → shot_take 留证 → session_close。"
                        "结论写前值、后值、差值是否等于预期，以及存档里变化的路径。"),
     "feature_test": ("按功能说明书测一个功能", [("project", "项目名", True), ("feature", "功能名，见 feature_list", True)],
-                     "按功能说明书测试 {project} 的 {feature}。严格按 guide('feature_test') 的六步：feature_brief 读需求 → 只用 basis=confirmed 的字段、需求文档、配置表算期望 → "
+                     "按功能说明书测试 {project} 的 {feature}。严格按 guide('feature_test') 的六步：feature_brief 读需求 → 按 basis 分级算期望（confirmed 直接用；config 先 config_table 读实际表值）→ "
                      "列测试计划（条件 / 操作 / 期望 / 依据，没依据标「探索」）→ 先把计划给我确认 → 执行 → 逐条出报告。"
                      "猜出来的期望不能当结论；需求和配置对不上时单列，不判哪边对。"),
 }

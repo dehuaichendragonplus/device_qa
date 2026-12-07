@@ -432,3 +432,37 @@ MCP 协议本身带发现机制：客户端连上后调用 `tools/list`，拿到
 **顺带的静态核对**：生成器对比需求、配置表、代码三方，比如需求写 7 天、配置是 7、代码里写死了 5。这类不一致输出为"需求 / 配置 / 实现不一致"清单交策划确认，不用上真机就能发现一类问题。只报事实，不判哪边对。
 
 验收：挑一个现有活动跑生成器，人工检查三件事：✅ 项是否准确；期望类字段是否全部留空或来自需求、配置；不一致清单有没有误报。
+
+### 14.6 只有配置表时怎么不盲测：开发侧出"测试情报"，判据分三级（2026-12-07）
+
+常见处境：QA 手上只有配置表，没有源码，也没有完整需求。只靠 14.1 的 B 档会卡在两处：一是不知道"怎么到达、怎么造状态、怎么看到内部数值"，只能盲点；二是说明书里摘自配置表的字段没人确认，按旧规则全算"探索"，配置表这份唯一的依据用不上。办法：
+
+1. **开发侧（有源码的 AI）把"怎么测"全部写进说明书**，这些是操作与观察手段，不是期望值，可以从代码来：入口与界面节点、造状态的 GM 序列、功能专属探针 `probes`（反射表达式，只读）、日志关键字、BI 事件、已知限制。再加一份全局的 `app_map`（界面清单、大厅入口、GM 分类用途、常用探针），新会话先读它。
+2. **期望值判据分三级**（`profile.load_feature` 计算 `basis`）：
+
+| basis | 条件 | 能下的结论 |
+|---|---|---|
+| `confirmed` | `confirmed_by` 非空 | 通过 / 失败 |
+| `config` | 字段：`source=config` 且有 `ref`；测试点：`expect.from_config` 写了表和字段 | 「与配置表一致 / 不一致」。执行时必须用 `config_table` 读当前表值再比，不用说明书里抄的数；字段含义是推断的要注明「含义待策划确认」 |
+| `unconfirmed` / `plain` / `explore` | 其余 | 只写观察，测试点标「探索」 |
+
+   【我方决策】配置表本身就是策划交付物，"表现与配置表一致"可以直接判；但"字段是什么意思"（例如 `DifficultToNum` 是否按难度加点）仍可能猜错，所以 config 级结论措辞是"与配置一致"，不是"符合需求"。代码里的写法依旧不能当期望（14.5）。
+3. **结构化测试点 `test_points`**，AI 照着逐条执行：
+
+```jsonc
+"test_points": [{
+  "id": "pass_unlock_below",                 // 唯一 id
+  "title": "关卡低于解锁关时大厅不显示通行证入口",
+  "kind": "config_check",                    // config_check 数值或开关与配置比 / flow 链路走通 / ui 显示 / bi 埋点 / explore
+  "setup": [{"gm": ["[常用]关卡", "BeanLevelId", "<UnlockLevel-1>"]}],   // 造状态，GM 写 gm_list 的 category + name
+  "steps": ["回大厅", "qa_settle"],
+  "observe": {"ui": "节点路径或名字", "probe": "pass_points", "log": "PassStatus", "bi": "ACT_PASS"},   // 任选
+  "expect": {"from_config": {"table": "tbbattlepassbase", "where": {"Id": "<本期 BaseId>"}, "field": "UnlockLevel"},
+             "relation": "关卡 < UnlockLevel 时入口不可见"},     // 或 {"value": …}（此时需 confirmed_by 才算判据）
+  "ref": "tbbattlepassbase.UnlockLevel",
+  "note": "字段含义按字段名推断，待策划确认",
+  "confirmed_by": ""
+}]
+```
+
+   `<...>` 是执行时现算的占位（先读探针 / 配置表）。工具：`config_table(project, table, where, fields)` 只读查表；`qa_probes(session_id, feature=…)` 合并读功能专属探针；`feature_list` 返回各级测试点数量。

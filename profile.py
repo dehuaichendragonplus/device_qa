@@ -146,8 +146,18 @@ def load(name_or_path, _seen=None):
 # 路径：<配置目录>/features/<项目>/<功能>.json，配置目录查找规则同 profile。
 # 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|code|device,
 # "confirmed_by": "确认人", "ref": "依据（表名+行 / 需求章节）", "impl_note": "代码里的实现（只作参考）"}。
-# basis：confirmed_by 非空 → confirmed（可当期望值判通过 / 失败）；否则 unconfirmed / plain（只能当实现参考，测试点标「探索」）。
+# basis：confirmed_by 非空 → confirmed（人确认过，可当期望值判通过 / 失败）；
+#        source=config 且 ref 写明表 / 字段 → config（期望值就是配置表里的值，可判"与配置表一致 / 不一致"；
+#        字段含义若是按字段名推断的，报告里要注明"含义待策划确认"）；其余 → unconfirmed / plain（只能当实现参考，测试点标「探索」）。
+# 两个特殊字段：
+#   test_points：结构化测试点列表，每条 {id, title, kind, setup, steps, observe, expect, ref, confirmed_by, note}，
+#                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；否则 explore）。
+#   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
 _FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema")
+_FEATURE_SPECIAL = ("test_points", "probes")
+FEATURE_RULE = ("期望值判据分三级：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
+                "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
+                "basis=unconfirmed / plain / explore 只能当实现参考，对应测试点标「探索」，只写观察到什么，不判对错。")
 
 
 def feature_dirs(project):
@@ -166,10 +176,28 @@ def list_features(project):
             try:
                 f = load_feature(project, fn[:-5])
                 out.append({"name": f["name"], "title": f.get("title"), "status": f.get("status"),
-                            "confirmed": len(f["confirmed"]), "unconfirmed": len(f["unconfirmed"]), "path": f["path"]})
+                            "confirmed": len(f["confirmed"]), "config": len(f["config"]), "unconfirmed": len(f["unconfirmed"]),
+                            "test_points": f["test_point_basis"], "path": f["path"]})
             except Exception as e:  # noqa: BLE001
                 out.append({"name": fn[:-5], "error": str(e), "path": os.path.join(d, fn)})
     return out
+
+
+def _field_basis(v):
+    if v.get("confirmed_by"):
+        return "confirmed"
+    if v.get("source") == "config" and v.get("ref") and v.get("value") is not None:
+        return "config"
+    return "unconfirmed"
+
+
+def _point_basis(tp):
+    if tp.get("confirmed_by"):
+        return "confirmed"
+    fc = (tp.get("expect") or {}).get("from_config") if isinstance(tp.get("expect"), dict) else None
+    if isinstance(fc, dict) and fc.get("table") and fc.get("field"):
+        return "config"
+    return "explore"
 
 
 def load_feature(project, name):
@@ -180,21 +208,27 @@ def load_feature(project, name):
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
-            fields, confirmed, unconfirmed = {}, [], []
+            fields, by_basis = {}, {"confirmed": [], "config": [], "unconfirmed": []}
             for k, v in raw.items():
-                if k in _FEATURE_META:
+                if k in _FEATURE_META or k in _FEATURE_SPECIAL:
                     continue
                 if isinstance(v, dict) and "value" in v and ("source" in v or "confirmed_by" in v):
-                    basis = "confirmed" if v.get("confirmed_by") else "unconfirmed"
+                    basis = _field_basis(v)
                     fields[k] = {**v, "basis": basis}
                 else:
                     basis = "plain"
                     fields[k] = {"value": v, "basis": basis}
-                (confirmed if basis == "confirmed" else unconfirmed).append(k)
+                by_basis["unconfirmed" if basis == "plain" else basis].append(k)
+            points = []
+            for tp in raw.get("test_points") or []:
+                if isinstance(tp, dict):
+                    points.append({**tp, "basis": _point_basis(tp)})
+            count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "explore")}
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
-                    "confirmed": confirmed, "unconfirmed": unconfirmed,
-                    "rule": "只有 basis=confirmed 的字段可当期望值判通过 / 失败；其余只能当实现参考，对应测试点标「探索」"}
+                    "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
+                    "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
+                    "rule": FEATURE_RULE}
     raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(feature_dirs(project))}）")
 
 

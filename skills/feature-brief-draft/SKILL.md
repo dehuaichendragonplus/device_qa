@@ -33,6 +33,8 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    - ✅ 可自动填：`entry`（读界面代码 / prefab，注明"节点路径请真机 ui_tree 核对"）、`config_tables`（每个关键字段写中文含义，猜的标待确认）、`setup`（从 GM 候选里挑造数步骤，每步写 why；真机跑通过的写 `source: device`）、`bi`（对照 BI 原表和方案，删掉误报）。
    - ❌ 期望类：`open_condition`、`rules` / `progress_rule`、`rewards`、`purchase` 等，按铁律 1 填。
    - `known_limits`：广告、内购、网络、分层这类外部依赖（参考 07 排障）。
+   - ✅ `probes`：功能专属只读探针 `{名字: {"reflect": 表达式}}`，从代码找能读到功能内部状态（点数、档位、是否已领、剩余时间）的成员链；表达式写法同项目配置的 probes（桥的 reflect 语法），写不出就不写。
+   - ✅ `test_points`：结构化测试点（格式见 device-qa docs/09 §14.6）。每个配置表关键字段至少一条 `kind=config_check`，`expect.from_config` 写表 / where / 字段，`relation` 用一句话说清"表现应当怎样随这个值变化"；再补入口 / 主链路 `flow`、BI `bi`、到期 / 跨天等边界。期望只来自配置表或需求文档；只有代码依据的点写 `kind=explore`、`expect` 留空、在 `note` 写代码的实现。`confirmed_by` 一律留空。
 5. **三方静态核对**：读相关源码，逐条对比需求、配置表、代码（例如需求写 7 天、配置是 7、代码写死 5）。输出"需求 / 配置 / 实现不一致"清单，每条写三方各自的值和出处。
 6. **写文件**：项目仓库的 `Tools/device_qa/profiles/features/<项目>/<功能>.json`，`status: "draft"`。已有文件时只补空字段，不覆盖人已确认（`confirmed_by` 非空）的字段。
 7. **交付**：告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
@@ -49,6 +51,7 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
 }
 ```
 
-- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed，否则 unconfirmed；直接写值 → plain（按未确认对待）。
+- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed；`source=config` 且有 `ref` → config（可判"与配置表一致 / 不一致"）；否则 unconfirmed；直接写值 → plain（按未确认对待）。测试点同理：`expect.from_config` 有表和字段 → config，否则 explore。
+- 项目另备一份 `app_map.json`（全局导航：界面清单与打开方式、大厅入口、GM 分类用途、常用探针、通用造数），新会话先读它。
 - GM 一律写 C# 成员名（`member`），不是面板显示名。
 - 样例：`<device-qa>/examples/feature-sample.json`（虚构）。

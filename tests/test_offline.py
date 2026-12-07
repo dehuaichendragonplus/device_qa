@@ -418,7 +418,7 @@ class TestDiscoverability(unittest.TestCase):
         tools = M.tools_list()
         self.assertLessEqual(len(tools), 32, "工具数量控制在 30 个左右")
         for t in tools:
-            self.assertRegex(t["name"], r"^(session|device|project|guide|bridge|ui|logs|gm|shot|sys|app|qa|feature)(_|$)", t["name"])
+            self.assertRegex(t["name"], r"^(session|device|project|guide|bridge|ui|logs|gm|shot|sys|app|qa|feature|config)(_|$)", t["name"])
             self.assertGreater(len(t["description"]), 20, t["name"])
             self.assertIn("readOnlyHint", t["annotations"], t["name"])
             for k, v in t["inputSchema"]["properties"].items():
@@ -480,6 +480,35 @@ class TestFeatureBrief(unittest.TestCase):
         uris = [x["uri"] for x in M.resources_list()]
         self.assertIn("device-qa://features/demo/sample", uris)
         self.assertIn("演示活动", M.resources_read("device-qa://features/demo/sample")["text"])
+
+    def test_config_basis_and_test_points(self):
+        import mcp_server as M
+        with open(os.path.join(self.dir, "features", "demo", "cfg.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "cfg", "unlock": {"value": "UnlockLevel=15", "source": "config", "confirmed_by": "", "ref": "tbx.UnlockLevel"},
+                       "noref": {"value": "x", "source": "config", "confirmed_by": ""},
+                       "probes": {"pts": {"reflect": "A.B.C"}},
+                       "test_points": [{"id": "a", "expect": {"from_config": {"table": "tbx", "field": "UnlockLevel"}}},
+                                       {"id": "b", "expect": {"value": 1}},
+                                       {"id": "c", "expect": {"value": 1}, "confirmed_by": "QA乙"}]}, f, ensure_ascii=False)
+        b = json.loads(M.call_tool("feature_brief", {"project": "demo", "name": "cfg"})["content"][0]["text"])
+        self.assertEqual(b["fields"]["unlock"]["basis"], "config")
+        self.assertEqual(b["fields"]["noref"]["basis"], "unconfirmed")
+        self.assertEqual([t["basis"] for t in b["test_points"]], ["config", "explore", "confirmed"])
+        self.assertEqual(b["probes"], {"pts": {"reflect": "A.B.C"}})
+        self.assertNotIn("probes", b["fields"])
+
+    def test_config_table(self):
+        import mcp_server as M
+        os.makedirs(os.path.join(self.dir, "tables"), exist_ok=True)
+        with open(os.path.join(self.dir, "cfgdemo.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "cfgdemo", "root": ".", "config_tables": "tables"}, f)
+        with open(os.path.join(self.dir, "tables", "tbx.json"), "w", encoding="utf-8") as f:
+            json.dump([{"Id": 1, "UnlockLevel": 15, "Name": "a"}, {"Id": 2, "UnlockLevel": 20, "Name": "b"}], f)
+        call = lambda a: json.loads(M.call_tool("config_table", a)["content"][0]["text"])
+        self.assertEqual(call({"project": "cfgdemo"})["tables"], [{"table": "tbx", "rows": 2}])
+        r = call({"project": "cfgdemo", "table": "tbx", "where": {"Id": "2"}, "fields": ["UnlockLevel"]})
+        self.assertEqual((r["matched"], r["rows"]), (1, [{"UnlockLevel": 20}]))
+        self.assertTrue(M.call_tool("config_table", {"project": "cfgdemo", "table": "../x"})["isError"])
 
 class TestProfileDiscovery(unittest.TestCase):
     """通用化：项目根按配置文件位置解析、在项目 git 仓库里零配置找到配置、默认项目。"""
