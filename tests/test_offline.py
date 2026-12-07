@@ -594,5 +594,57 @@ class TestProfileDiscovery(unittest.TestCase):
         self.assertEqual(P.require_project("rooted"), "rooted")
 
 
+class TestSharedProfileRepo(unittest.TestCase):
+    """多个项目的配置放在同一个公共配置仓库：项目仓库里 profiles 是软链；QA 直接用公共仓库（DEVICE_QA_PROFILES）。"""
+
+    def setUp(self):
+        import profile as P
+        self.P = P
+        self.env = {k: os.environ.get(k) for k in ("DEVICE_QA_PROFILES", "DEVICE_QA_NO_AUTODISCOVER", "DEVICE_QA_PROJECT")}
+        self.cwd = os.getcwd()
+        self.shared = tempfile.mkdtemp(prefix="dq_shared_", dir=TMP)
+        subprocess.run(["git", "init", "-q", self.shared], check=True)
+        for proj, now in (("alpha", "A.Now"), ("beta", "B.Now")):
+            pd = os.path.join(self.shared, proj, "profiles")
+            os.makedirs(os.path.join(pd, "features", proj))
+            open(os.path.join(self.shared, proj, P.ROOT_MARKER), "w").close()
+            with open(os.path.join(pd, "fw-sdk.json"), "w", encoding="utf-8") as f:     # 两个项目同名、内容不同
+                json.dump({"time": {"now": now}}, f)
+            with open(os.path.join(pd, proj + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"extends": ["fw-sdk"], "package": "com.example." + proj, "config_tables": "cfg"}, f)
+        self.repo = tempfile.mkdtemp(prefix="dq_proj_", dir=TMP)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        os.makedirs(os.path.join(self.repo, "Tools", "device_qa"))
+        os.symlink(os.path.join(self.shared, "beta", "profiles"), os.path.join(self.repo, "Tools", "device_qa", "profiles"))
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_qa_uses_shared_repo(self):
+        P = self.P
+        os.environ["DEVICE_QA_PROFILES"] = os.pathsep.join(os.path.join(self.shared, p, "profiles") for p in ("alpha", "beta"))
+        os.environ["DEVICE_QA_NO_AUTODISCOVER"] = "1"
+        self.assertEqual(sorted(p["name"] for p in P.list_projects()), ["alpha", "beta"])
+        real = os.path.realpath
+        for proj, now in (("alpha", "A.Now"), ("beta", "B.Now")):
+            prof = P.load(proj)
+            self.assertEqual(prof["time"]["now"], now)                                   # extends 先找同目录，不串用
+            self.assertEqual(real(P.project_root(prof)), real(os.path.join(self.shared, proj)))   # 标记文件所在目录
+
+    def test_dev_symlink_keeps_project_root(self):
+        P = self.P
+        os.environ.pop("DEVICE_QA_PROFILES", None)
+        os.environ.pop("DEVICE_QA_NO_AUTODISCOVER", None)
+        os.chdir(self.repo)
+        prof = P.load("beta")
+        self.assertEqual(prof["time"]["now"], "B.Now")
+        self.assertEqual(os.path.realpath(P.project_root(prof)), os.path.realpath(self.repo))   # 软链不把项目根带去公共仓库
+
+
 if __name__ == "__main__":
     unittest.main()

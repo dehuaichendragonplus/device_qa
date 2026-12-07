@@ -9,7 +9,8 @@
   2. 当前工作目录所在 git 仓库里的约定位置 PROJECT_PROFILE_DIRS（MCP 服务由 Claude Code 在项目目录里拉起，零配置即可找到）；
   3. 本仓库 profiles/（只放框架层这类跨项目共用的配置）。
 项目根（配置表、Unity 工程、功能说明书扫描路径都相对它）：配置里的 `root`（相对配置文件所在目录），
-没写就取配置文件所在的 git 仓库根。见 project_root。
+没写就沿配置目录的逻辑路径（不解析软链）往上找第一个含 .device-qa-root 或 .git 的目录。见 project_root。
+extends 先在本配置文件同目录找，找不到再按查找顺序找（多项目各带同名框架层时互不串用）。
 """
 import functools
 import json
@@ -48,13 +49,33 @@ def profile_dirs(cwd=None):
     return out
 
 
+ROOT_MARKER = ".device-qa-root"
+
+
+def _logical_root(base):
+    """沿配置目录的逻辑路径（不解析软链）往上找，第一个含 ROOT_MARKER 或 .git 的目录。
+
+    不用 `git rev-parse`：它会先解析软链。项目仓库里的 profiles 若是指向公共配置仓库的软链，
+    git 会把项目根认成配置仓库；按逻辑路径找则仍是项目仓库根。配置仓库里每个项目目录放一个
+    ROOT_MARKER 空文件，直接从配置仓库加载时项目根就是该目录（配置表等按原相对路径放在它下面）。"""
+    d = os.path.abspath(base)
+    while True:
+        if os.path.exists(os.path.join(d, ROOT_MARKER)) or os.path.exists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
 def project_root(prof):
-    """项目根目录：配置里的 root（相对配置文件目录，可写绝对路径）→ 配置文件所在 git 仓库根 → 配置文件目录。"""
+    """项目根目录：配置里的 root（相对配置文件目录，可写绝对路径）→ 沿配置目录逻辑路径往上第一个含
+    .device-qa-root 或 .git 的目录 → 配置文件所在 git 仓库根 → 配置文件目录。"""
     base = prof.get("_dir") or os.getcwd()
     root = prof.get("_root")
     if root:
         return os.path.abspath(os.path.join(base, os.path.expanduser(root)))
-    return _git_top(base) or base
+    return _logical_root(base) or _git_top(base) or base
 
 
 def default_project():
@@ -128,8 +149,11 @@ def load(name_or_path, _seen=None):
     with open(path, encoding="utf-8") as f:
         own = json.load(f)
     merged, chain = {}, []
+    here = os.path.dirname(os.path.abspath(path))
     for parent in own.get("extends") or []:
-        p = load(parent, _seen + [path])
+        # 先找同目录：多个项目各带一份同名框架层（如 dragonplus-sdk）时，不能串用别的项目目录里的那份
+        sib = os.path.join(here, parent if parent.endswith(".json") else parent + ".json")
+        p = load(sib if os.path.isfile(sib) else parent, _seen + [path])
         chain += [c for c in p.pop("_chain") if c not in chain]
         p.pop("_dir", None)
         p.pop("_root", None)
