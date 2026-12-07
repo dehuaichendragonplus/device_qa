@@ -1,0 +1,54 @@
+---
+name: feature-brief-draft
+description: 给一个功能 / 活动生成或补全真机测试用的功能说明书草稿（feature_brief，<项目仓库>/Tools/device_qa/profiles/features/<项目>/<功能>.json），并做需求 / 配置 / 实现三方静态核对。触发：开发完一个新功能或活动（项目 CLAUDE.md 要求的必做项）；用户说"给 XX 补说明书 / 生成 feature_brief / 准备 AI 真机测试 XX"；AI 真机测试时 feature_list 里没有要测的功能。
+---
+
+# 功能说明书草稿生成（feature-brief-draft）
+
+设计依据：device-qa 仓库 `docs/09-MCP服务与多项目并发设计.md` §14（尤其 §14.5）、§11 决策 #6 #7。
+
+下文 `<device-qa>` 指 device-qa 仓库的本机路径（如 `~/device-qa`），`<项目>` 是项目 profile 名（项目仓库 `Tools/device_qa/profiles/<项目>.json`）。在项目仓库根目录下执行命令，扫描器会自动找到该仓库的 profile。
+产物给 device-qa MCP 的 `feature_list` / `feature_brief` 读，AI 测试时只把 `confirmed_by` 非空的字段当期望值。
+
+## 铁律
+
+1. **期望值只能来自需求文档或配置表，不能从实现代码推。** 开启条件、规则、奖励、数值这类字段：
+   - 需求文档写了 → `source: "requirement"`，`ref` 写文档路径 + 章节；
+   - 配置表有 → `source: "config"`，`ref` 写表名 + 字段 / 行；
+   - 只有代码里有 → `value: null`，`source: "code"`，代码的写法写进 `impl_note`（"代码里的实现是……，请确认是否符合需求"）。
+2. **`confirmed_by` 永远留空。** 只有人（策划 / QA）能填。AI 不得替人确认，也不得把 `status` 改成 draft 以外的值。
+3. 字段含义只是按字段名猜的，要在 `impl_note` 或 value 里写"（待确认）"，不要写成定论。
+4. 三方不一致**只报事实，不判哪边对**。
+
+## 步骤
+
+1. **定范围**：功能 id（文件名，字母数字下划线，如 `economy_pass`）、标题、关键词（表名 / 类名 / 中文名，逗号分隔）。关键词太宽会误报（如 `pass` 会命中"通过第 N 关"），结果要人工筛。
+2. **机械扫描**：
+   ```bash
+   python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "<标题>" --keywords "<关键词>" > /tmp/scan.json
+   ```
+   得到配置表（字段、行数、取值样例）、GM 项（分类、显示名、C# 成员名、类型）、BI 原表命中行与 BI 方案段落、相关源码文件。扫描路径在 profile 的 `feature_scan` 里配。
+3. **找需求**：问用户要策划案 / Jira 工单；在 `docs/` 里搜功能名。找不到就在 `docs` 字段写"需求文档：未找到（待策划补链接）"。
+4. **填字段**（格式见下）：
+   - ✅ 可自动填：`entry`（读界面代码 / prefab，注明"节点路径请真机 ui_tree 核对"）、`config_tables`（每个关键字段写中文含义，猜的标待确认）、`setup`（从 GM 候选里挑造数步骤，每步写 why；真机跑通过的写 `source: device`）、`bi`（对照 BI 原表和方案，删掉误报）。
+   - ❌ 期望类：`open_condition`、`rules` / `progress_rule`、`rewards`、`purchase` 等，按铁律 1 填。
+   - `known_limits`：广告、内购、网络、分层这类外部依赖（参考 07 排障）。
+5. **三方静态核对**：读相关源码，逐条对比需求、配置表、代码（例如需求写 7 天、配置是 7、代码写死 5）。输出"需求 / 配置 / 实现不一致"清单，每条写三方各自的值和出处。
+6. **写文件**：项目仓库的 `Tools/device_qa/profiles/features/<项目>/<功能>.json`，`status: "draft"`。已有文件时只补空字段，不覆盖人已确认（`confirmed_by` 非空）的字段。
+7. **交付**：告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
+
+## 字段格式
+
+```jsonc
+{
+  "name": "economy_pass", "title": "通行证", "project": "demo", "status": "draft", "updated": "YYYY-MM-DD",
+  "open_condition": {"value": "关卡 ≥ UnlockLevel（15）", "source": "config", "confirmed_by": "", "ref": "tbbattlepassbase.json UnlockLevel"},
+  "progress_rule": {"value": null, "source": "code", "confirmed_by": "", "impl_note": "代码在 OnWon 加点……，请确认"},
+  "setup": {"value": [{"gm": ["[活动]通行证", "EconomyPassDeliver"], "why": "灌入一期"}], "source": "device", "confirmed_by": "", "ref": "…"},
+  "known_limits": ["…"]
+}
+```
+
+- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed，否则 unconfirmed；直接写值 → plain（按未确认对待）。
+- GM 一律写 C# 成员名（`member`），不是面板显示名。
+- 样例：`<device-qa>/examples/feature-sample.json`（虚构）。
