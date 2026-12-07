@@ -4,6 +4,8 @@
 
 ## 安装
 
+> Release 包不带桥：桥和适配器的 asmdef 只在 `UNITY_EDITOR || DEVELOPMENT_BUILD` 下编译；包里的 `Editor/ReleaseGuard.cs` 在非 Development 出包时复查编出来的 DLL，出现 `Game.AutoTest*` 就让出包失败（适配器 asmdef 请命名为 `Game.AutoTest.<项目>`）。
+
 在项目的 `Packages/manifest.json` 里加（`#` 后面固定到一个版本标签或提交，别跟着 main 漂）：
 
 ```json
@@ -48,5 +50,6 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|
+| 1.8.2 | 1.8 | 新增出包门禁 `Editor/ReleaseGuard.cs`：非 Development 包里出现 `Game.AutoTest*` 程序集时让出包失败；运行时代码不变 |
 | 1.8.1 | 1.8 | 新增 Samples~ 适配器骨架；运行时代码与 1.8.0 相同 |
 | 1.8.0 | 1.8 | 存档注册表 / 脱敏改为配置驱动（`storage_config`） |
