@@ -1,3 +1,6 @@
 out/
 baselines/
 __pycache__/
+
+# 全局 gitignore 常有 *~，Unity 包的 Samples~ 要显式放行
+!Samples~/

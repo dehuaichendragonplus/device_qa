@@ -19,6 +19,8 @@
 
 在项目自己的 asmdef 里（如 `Assets/Scripts/AutoTest.MyGame/Game.AutoTest.MyGame.asmdef`，references **只引用 `Game.AutoTest`**，同样带 `UNITY_EDITOR || DEVELOPMENT_BUILD` 约束）实现 `AutoTest.IGameAdapter`，桥启动时用反射找到第一个实现并实例化；找不到也能跑，只是 `state` 里没有 stage / 快照。
 
+起步可以直接用骨架：Package Manager → 本包 → Samples →「IGameAdapter 骨架」→ Import（源文件在 `Samples~/AdapterTemplate/`），改名后按注释填反射路径。完整接入步骤见仓库 [docs/10 新项目接入准备指南](../../docs/10-新项目接入准备指南.md)。
+
 **游戏类型一律经 `AutoTest.Reflect` 按全名取**（`Reflect.FindType("MyGame.GameManager")`、`GetStatic` / `Get` / `Call` / `CallGeneric` / `EnumValue`），不要在 adapter 的 asmdef 里引用游戏程序集：用 HybridCLR 的项目里游戏逻辑程序集是热更的，AOT 侧硬引用会让出包时的 UnityLinker 失败（编辑器里却能编译能跑）。
 
 | 成员 | 作用 |
