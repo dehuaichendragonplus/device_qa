@@ -1,0 +1,99 @@
+# device-qa：真机自动化测试 MCP 服务（通用）
+
+让 AI（Claude Code 等）在**真机**上测游戏：经 USB 连游戏内的 AutoTestBridge，看界面、点按、读数值、改 GM、截图、读 BI / 日志，
+多项目、多设备、多个 AI 会话可以同时用。只依赖 Python 3 标准库（Pillow 可选，用于图像比对）。
+
+> 使用手册在 [`docs/`](docs/README.md)，MCP 设计与决策见 [`docs/09`](docs/09-MCP服务与多项目并发设计.md)。
+
+## 它和项目的分工
+
+| 放在哪 | 内容 |
+|---|---|
+| **本仓库**（所有项目共用） | MCP 服务、会话层（设备租约 / 端口分配 / 门禁 / 还原栈）、桥协议客户端、`qa.py` 用例层、代码片段编译、发版扫描、功能说明书扫描器、配置模板、通用手册、skill。**不含任何项目或公司框架的配置** |
+| **项目仓库** `Tools/device_qa/profiles/` | 项目配置 `<项目>.json`（包名、适配器名、数值探针、UI 清场规则、要藏的节点、配置表目录）、功能说明书 `features/<项目>/*.json`；多个项目共用同一套 SDK 时的框架层配置也放这里（或公司内部仓库，经 `DEVICE_QA_PROFILES` 加进来） |
+| **项目仓库**（可选） | 项目专属的冒烟 / 验收脚本、06 游戏操作与 GM 速查 |
+| **游戏包里** | AutoTestBridge（C#，接入在项目的 `Assets/Scripts/AutoTest/`；只进测试用的开发包，Release 不得包含——用 `release_scan.py` 检查） |
+
+## 接入一个新项目
+
+前提：项目已接入 AutoTestBridge，能出带桥的包；Mac 上有 `adb`（Android）和 Python 3。
+
+```bash
+git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa   # 位置随意，下文记作 <device-qa>
+python3 <device-qa>/init_project.py /path/to/项目仓库 --name myproj --package com.company.myproj --adapter MyProj
+```
+
+`init_project.py` 在项目仓库生成 `Tools/device_qa/profiles/myproj.json`（从 [`examples/project-template.json`](examples/project-template.json)），并打印下面这条注册命令：
+
+```bash
+cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py
+```
+
+- **零配置找项目**：MCP 服务由 Claude Code 在项目目录里拉起，会自动读当前 git 仓库的 `Tools/device_qa/profiles/`（或 `.device-qa/profiles/`）。
+- **项目根**：配置里的路径（`config_tables`、`snippet.unity_project`、`feature_scan.*`）相对项目根。项目根 = 配置里的 `root`（相对配置文件目录）；没写就是配置文件所在的 git 仓库根。
+- 然后按项目实际补 `probes` / `ui` / `hide` / `feature_scan`，真机上跑 `python3 <device-qa>/qa.py --profile myproj doctor` 逐项核对表达式。
+- 时间偏移 / 埋点队列 / 事件总线 / 远程配置这几段跟项目用的 SDK 有关：多个项目共用一套 SDK 时写成框架层配置（[`examples/framework-template.json`](examples/framework-template.json)），项目配置 `extends` 它；否则直接写在项目配置里。
+
+## 环境变量（都可选）
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `DEVICE_QA_PROFILES` | 额外的配置目录，多个用 `:` 分隔，排在自动发现的目录前面 | 无 |
+| `DEVICE_QA_NO_AUTODISCOVER` | 设成 `1` 不去当前 git 仓库里找配置 | 自动发现 |
+| `DEVICE_QA_PROJECT` | 命令行工具不带 `--profile` 时用的项目（只找到一个项目时自动用它） | 无 |
+| `DEVICE_QA_DOCS` | 额外的手册目录（`guide(topic='doc:…')` 能读到），放项目专属的速查 | 本仓库 `docs/` |
+| `DEVICE_QA_HOME` | 租约、端口表等进程间协调文件 | `~/.device-qa` |
+| `DEVICE_QA_OUT` | 会话产物（截图、`flow.jsonl`） | `$DEVICE_QA_HOME/out` |
+| `DEVICE_QA_PORT_BASE` | 按设备分配本地端口的起点 | `27200` |
+
+## MCP 用法
+
+流程：`guide()` → `project_list` / `device_list` → `session_open(project, serial?)` → 其余工具带 `session_id` → `session_close`。
+
+- 31 个工具都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
+- **一台设备同一时间只归一个会话**：文件租约默认 4 小时，任何调用自动续；被占返回 `device_busy`。占用进程死了或租约过期，别人可以接管。
+- **本地端口按设备分配**（27200 起，同一设备永远同一个端口），转发一律带序列号；连上后核对 `ping.adapter` 和前台包名，对不上返回 `wrong_target`。
+- **写操作门禁**：`storage set/patch`、`reflect` 赋值、`exec` / `qa_snippet`、`qa_time shift` 需要项目配置 `allow_write: true` 且 `session_open(test_account=true)`。
+- **还原栈**：冻结、隐藏、时间偏移、GM 属性、BI / 事件旁听在 `session_close` 时逆序撤销；撤销不了的写操作列在返回里。
+- **功能说明书**：`feature_list` / `feature_brief` 读 `<配置目录>/features/<项目>/<功能>.json`，只有 `confirmed_by` 非空的字段能当期望值。生成草稿用 skill [`skills/feature-brief-draft`](skills/feature-brief-draft/SKILL.md)。
+
+## 命令行
+
+```bash
+python3 <device-qa>/session.py                                # 看设备与占用情况
+python3 <device-qa>/profile.py                                # 看能找到哪些配置目录和项目
+python3 <device-qa>/qa.py --profile <项目> doctor             # 配置里每个表达式在真机上求值一遍
+python3 <device-qa>/qa.py --profile <项目> settle | probes | perf | time-shift 86400 | time-reset | bi-watch 30 | bus-watch 30
+python3 <device-qa>/qa.py --profile <项目> snippet 'return Time.frameCount;'   # 档 2 代码片段（需 dotnet + HybridCLR 包）
+python3 <device-qa>/release_scan.py 包.apk                    # 发版检查：包里不得有 AutoTestBridge（命中退出码 1）
+python3 <device-qa>/release_scan.py --device                  # 真机上有没有 27183 监听
+python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --keywords a,b,c   # 功能说明书骨架
+```
+
+命令行和 MCP 走同一套租约与端口（命令行不做门禁、退出不自动还原），可以同时用在不同设备上。
+项目自己的冒烟脚本 `import bridge / qa / session` 即可（把本仓库加进 `sys.path`），开会话用 `QA.connect("<项目>")` 或 `session.attach_legacy(dev, br, "<项目>")`。
+
+## 开发
+
+```bash
+python3 tests/test_offline.py -v      # 离线测试：假桥 + 假设备，不需要真机
+```
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `mcp_server.py` | MCP 服务（stdio，只用标准库）：31 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
+| `session.py` | 会话层：设备租约（`~/.device-qa/leases/`）、按设备分配本地端口（`ports.json`）、清理串线转发、身份校验、写操作门禁、还原栈、操作流水；`attach_legacy` 给旧脚本占设备 |
+| `bridge.py` | `Device`（adb 设备层）、`IOSDevice`（pymobiledevice3 / devicectl / WebDriverAgent，**未实测**）、`Bridge`（桥协议 v1 客户端）、`image_diff`、`storage_diff` / `numeric_deltas` |
+| `qa.py` | 用例层入口：`QA.connect(project)` → doctor / settle / popups / probes / time_* / bi_* / bus_* / perf / force_config_group（未实测）/ snippet；也是命令行 |
+| `profile.py` | 配置查找（环境变量 → 项目仓库自动发现 → 本仓库）、`extends` 合并、项目根解析、功能说明书读取 |
+| `snippet.py` | 档 2：片段包装 → dotnet 编成唯一名 DLL → 桥 `exec` |
+| `release_scan.py` | 发版扫描：APK / IPA 里找桥；`--device` 查真机 27183 监听 |
+| `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
+| `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
+| `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
+| `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
+| `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill |
+| `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计） |
+| `tests/` | 离线测试与夹具（虚构项目 demo） |

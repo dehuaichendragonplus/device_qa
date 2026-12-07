@@ -1,0 +1,49 @@
+{
+  "name": "__NAME__",
+  "layer": 3,
+  "extends": [],
+  "doc": "第 3 层：__NAME__ 的项目探针与 UI 框架规则。放在项目仓库 Tools/device_qa/profiles/ 下，device-qa 在该仓库里运行时自动找到。多个项目共用同一套 SDK 时，把 SDK 部分写成框架层配置（见 examples/framework-template.json），这里 extends 它；只有一个项目就直接把 time / bi / bus 段写在本文件。",
+
+  "package": "__PACKAGE__",
+  "android": {
+    "activity": "com.unity3d.player.UnityPlayerActivity",
+    "shot_dir": "/sdcard/Android/data/{package}/files/AutoTestShots"
+  },
+  "ios": {
+    "bundle_id": "__PACKAGE__",
+    "shot_dir": "Documents/AutoTestShots"
+  },
+  "bridge": {
+    "device_port": 27183,
+    "adapter": "__ADAPTER__",
+    "min_features": []
+  },
+
+  "allow_write": false,
+  "allow_write_doc": "true 才允许 storage set/patch、reflect 赋值、exec、time shift；会话还要 session_open(test_account=true) 才放行",
+
+  "config_tables": "Configs/data",
+  "config_tables_doc": "配置表产物（JSON）目录，相对项目根；qa.config_table / feature_scan 读这里",
+  "snippet": {
+    "doc": "unity_project 相对项目根；不写就在项目根及其一级子目录里自动找 ProjectSettings/ProjectVersion.txt"
+  },
+
+  "hide": ["^DebugOverlay"],
+
+  "probes_doc": "数值探针：同一帧读的数值（qa_probes），表达式按项目实际改；下面是虚构示例",
+  "probes": {
+    "level": {"reflect": "MyGame.Progress.Instance.Level"}
+  },
+
+  "ui": {
+    "doc": "UI 框架规则：清场（settle）时怎么枚举界面、哪些算弹窗、哪些不能关、怎么关。语法见桥 UiRules.cs 文件头，完整样例见 tests/fixtures/profiles/demo.json。没配 ui 段时 qa_settle 不可用，其余工具不受影响。"
+  },
+
+  "feature_scan": {
+    "doc": "功能说明书生成器 feature_scan.py 的扫描路径（相对项目根）",
+    "gm_glob": "",
+    "bi_table": "",
+    "bi_docs": [],
+    "code_roots": []
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "name": "demo",
+  "layer": 3,
+  "extends": [
+    "demo-sdk"
+  ],
+  "doc": "离线测试夹具：虚构项目的项目层配置，不对应任何真实游戏。",
+  "package": "com.example.demo",
+  "android": {
+    "activity": "com.unity3d.player.UnityPlayerActivity",
+    "shot_dir": "/sdcard/Android/data/{package}/files/AutoTestShots"
+  },
+  "ios": {
+    "bundle_id": "com.example.demo",
+    "shot_dir": "Documents/AutoTestShots"
+  },
+  "bridge": {
+    "device_port": 27183,
+    "adapter": "Demo",
+    "min_features": [
+      "storage",
+      "reflect",
+      "freeze",
+      "hide"
+    ]
+  },
+  "allow_write": true,
+  "config_tables": "Configs/data",
+  "hide": [
+    "^DebugOverlay"
+  ],
+  "probes": {
+    "coins": {
+      "reflect": "Demo.Game.Inventory.Instance.GetCount(1)"
+    },
+    "energy": {
+      "reflect": "Demo.Game.Inventory.Instance.GetEnergy()"
+    },
+    "level_raw": {
+      "reflect": "Demo.Game.Progress.Instance.Level"
+    },
+    "server_time_ms": {
+      "reflect": "MySdk.Network.NetClient.Instance.GetServerTime()"
+    }
+  },
+  "ui": {
+    "views": [
+      "Demo.UI.UIManager.Instance.OpenViews"
+    ],
+    "popup_base": "Demo.UI.Popup",
+    "visible": {
+      "expr": "$view.IsVisible",
+      "equals": true
+    },
+    "name": "$view.Name",
+    "group": "$view.Layer",
+    "not_popup": {
+      "groups": [
+        "Main",
+        "Hud"
+      ],
+      "types": [
+        "LoadingView"
+      ]
+    },
+    "keep": [
+      {
+        "types": [
+          "RewardPopup"
+        ],
+        "reason": "领奖弹窗，关闭会回调调用方"
+      },
+      {
+        "groups": [
+          "System"
+        ],
+        "reason": "系统弹窗不该关"
+      }
+    ],
+    "close": [
+      {
+        "call": "$view.Close()",
+        "exclusive": "primary"
+      },
+      {
+        "call": "Demo.UI.UIManager.Instance.Destroy($view)",
+        "exclusive": "fallback"
+      }
+    ]
+  },
+  "feature_scan": {
+    "gm_glob": "Game/Assets/Scripts/Debug/*Options*.cs",
+    "bi_table": "",
+    "bi_docs": [],
+    "code_roots": [
+      "Game/Assets/Scripts"
+    ]
+  }
+}

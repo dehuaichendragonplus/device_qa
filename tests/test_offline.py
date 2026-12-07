@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""离线测试（不需要真机）：假桥 + 假设备，验证会话层的租约 / 端口 / 身份校验 / 写操作门禁 / 还原栈，以及 MCP 协议面。
+
+    python3 tests/test_offline.py -v
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+TMP = tempfile.mkdtemp(prefix="device_qa_test_")
+os.environ["DEVICE_QA_HOME"] = os.path.join(TMP, "home")
+os.environ["DEVICE_QA_PORT_BASE"] = str(37200 + os.getpid() % 500)
+FIXTURE_PROFILES = os.path.join(HERE, "fixtures", "profiles")
+os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES   # 项目配置只用夹具 demo.json
+os.environ["DEVICE_QA_NO_AUTODISCOVER"] = "1"        # 不去当前 git 仓库里找项目配置
+os.environ.pop("DEVICE_QA_PROJECT", None)
+sys.path.insert(0, ROOT)
+
+import bridge as B  # noqa: E402
+import session as S  # noqa: E402
+
+FEATURES = ["storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list"]
+
+
+class FakeBridge:
+    """在 port 上监听，按协议 v1 回包；记录收到的命令。"""
+
+    def __init__(self, port, adapter="Demo", features=FEATURES):
+        self.port, self.adapter, self.features = port, adapter, features
+        self.cmds = []
+        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", port))
+        self.srv.listen(8)
+        self.alive = True
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while self.alive:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+
+    def _serve(self, c):
+        buf = b""
+        with c:
+            while True:
+                try:
+                    d = c.recv(65536)
+                except OSError:
+                    return
+                if not d:
+                    return
+                buf += d
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line)
+                    self.cmds.append((req["cmd"], req.get("args") or {}))
+                    c.sendall((json.dumps(self._reply(req), ensure_ascii=False) + "\n").encode())
+
+    def _reply(self, req):
+        cmd, a = req["cmd"], req.get("args") or {}
+        data = {}
+        if cmd == "ping":
+            data = {"bridge": "1.7", "adapter": self.adapter, "app_id": "com.example.demo", "features": self.features, "screen": "1220x2712"}
+        elif cmd == "gm_list":
+            data = {"items": [{"category": "[常用]背包", "name": "ItemId", "member": "ItemId", "kind": "property", "type": "Int32", "value": 1},
+                              {"category": "[常用]背包", "name": "AddItem", "member": "AddItem", "kind": "method", "type": None}], "count": 2}
+        elif cmd == "gm":
+            data = {"invoked": True, "result": a.get("value")}
+        elif cmd == "state":
+            data = {"ready": True, "stage": "OutGameHallStage", "coins": 100}
+        elif cmd == "wait_until":
+            data = {"ok": True}
+        elif cmd == "storage" and a.get("op") == "dump":
+            data = {"data": {"Knapsack": {"coins": 100 + len(self.cmds)}}}
+        elif cmd == "storage" and a.get("op") in ("set", "patch"):
+            data = {"note": "已写入"}
+        elif cmd == "bi" and a.get("op") == "start":
+            data = {"next": 0}
+        elif cmd == "bi" and a.get("op") == "since":
+            data = {"events": [{"name": "BiEventCommon:ItemChange", "n": 1}], "next": 1}
+        elif cmd == "logs":
+            data = {"logs": [{"seq": 1, "msg": "hello" + "x" * 2000}, {"seq": 2, "msg": "[用户分层] 分层 2013"}], "next": 3}
+        return {"id": req["id"], "ok": True, "data": data}
+
+    def stop(self):
+        self.alive = False
+        self.srv.close()
+
+
+_BRIDGES = {}   # 本地端口 → 假桥；同端口再 forward 时复用（真 adb 是覆盖原转发）
+
+
+class FakeDevice:
+    """模拟 adb forward：forward(本地端口) 时在该端口起一个假桥。"""
+
+    def __init__(self, serial, adapter="Demo", locked=False, foreground=True):
+        self.serial, self.adapter, self.locked, self.fg = serial, adapter, locked, foreground
+        self.package = "com.example.demo"
+        self.fb = None
+        self.taps = []
+
+    def keyguard_showing(self):
+        return self.locked
+
+    def forward(self, port, device_port=27183):
+        fb = _BRIDGES.get(port)
+        if fb is None or fb.adapter != self.adapter:
+            if fb:
+                fb.stop()
+            fb = _BRIDGES[port] = FakeBridge(port, self.adapter)
+        self.fb = fb
+        self.port = port
+
+    def forward_remove(self, port=None):
+        fb = _BRIDGES.pop(port if port is not None else getattr(self, "port", None), None)
+        if fb:
+            fb.stop()
+
+    def launch(self, package=None):
+        pass
+
+    def force_stop(self, package=None):
+        pass
+
+    def is_foreground(self, package=None):
+        return self.fg
+
+    def foreground(self):
+        return "mCurrentFocus=Window{x u0 com.example.demo/...}" if self.fg else "mCurrentFocus=browser"
+
+    def view_size(self):
+        return 1220, 2712
+
+    def tap(self, nx, ny):
+        self.taps.append((nx, ny))
+        return int(nx * 1220), int(ny * 2712)
+
+
+def _open(serial, **kw):
+    dev = kw.pop("device", None) or FakeDevice(serial)
+    return S.Session("demo", serial=serial, device=dev, **kw).open(launch=False)
+
+
+class TestSession(unittest.TestCase):
+    def test_ports_distinct_and_stable(self):
+        a, b = _open("devA"), _open("devB")
+        try:
+            self.assertNotEqual(a.port, b.port)
+            self.assertEqual(a.br.state()["stage"], "OutGameHallStage")
+            self.assertEqual(b.br.state()["stage"], "OutGameHallStage")
+        finally:
+            pa = a.port
+            a.close(); b.close()
+        a2 = _open("devA")
+        try:
+            self.assertEqual(a2.port, pa, "同一设备应复用同一本地端口")
+        finally:
+            a2.close()
+
+    def test_device_busy_and_release(self):
+        a = _open("devC")
+        try:
+            with self.assertRaises(S.QAError) as cm:
+                _open("devC")
+            self.assertEqual(cm.exception.code, "device_busy")
+            self.assertEqual(cm.exception.data["holder"]["token"], a.id)
+        finally:
+            a.close()
+        _open("devC").close()   # 释放后能再占
+
+    def test_expired_lease_taken_over(self):
+        a = _open("devD", lease_hours=1 / 3600.0 / 10)   # 0.1 秒
+        time.sleep(0.3)
+        b = _open("devD")
+        try:
+            with self.assertRaises(S.QAError) as cm:
+                a.br.state()
+            self.assertEqual(cm.exception.code, "lease_lost")
+        finally:
+            b.close()
+            a.closed = True
+
+    def test_wrong_adapter(self):
+        with self.assertRaises(S.QAError) as cm:
+            _open("devE", device=FakeDevice("devE", adapter="OtherGame"))
+        self.assertEqual(cm.exception.code, "wrong_target")
+        self.assertIsNone(S.lease_info("devE"), "失败时要释放租约")
+
+    def test_locked_device(self):
+        with self.assertRaises(S.QAError) as cm:
+            _open("devF", device=FakeDevice("devF", locked=True))
+        self.assertEqual(cm.exception.code, "env_error")
+
+    def test_write_gate(self):
+        s = _open("devG")
+        try:
+            with self.assertRaises(S.QAError) as cm:
+                s.br.storage_set("Knapsack/coins", 5)
+            self.assertEqual(cm.exception.code, "write_denied")
+            with self.assertRaises(S.QAError):
+                s.br.reflect("X.y", value=1)
+            s.br.reflect("X.y")   # 只读放行
+        finally:
+            s.close()
+        t = _open("devG", test_account=True)
+        try:
+            t.br.storage_set("Knapsack/coins", 5)
+            self.assertTrue(t.irreversible)
+        finally:
+            r = t.close()
+        self.assertTrue(r["irreversible"])
+
+    def test_restore_stack(self):
+        s = _open("devH", test_account=True)
+        fb = s.device.fb
+        s.br.freeze(); s.br.hide("^DebugOverlay"); s.qa.time_shift(days=1); s.qa.bi_start()
+        s.br.unfreeze()   # 手动撤销的不再重复撤销
+        r = s.close()
+        self.assertEqual(r["restored"], ["BI 旁路", "服务器时间偏移", "隐藏节点"])
+        tail = [(c, a.get("op")) for c, a in fb.cmds[-3:]] if fb else []
+        self.assertEqual(tail, [("bi", "stop"), ("time", "reset"), ("show", None)])
+
+    def test_flow_saved(self):
+        s = _open("devI")
+        s.br.state()
+        s.close()
+        with open(os.path.join(s.out_dir, "flow.jsonl"), encoding="utf-8") as f:
+            self.assertTrue(any(json.loads(l)["cmd"] == "state" for l in f))
+
+
+class TestMultiProcess(unittest.TestCase):
+    """两个进程抢同一台设备：第二个拿到 device_busy；第一个进程被杀后第二个能接管。"""
+
+    CHILD = r'''
+import os, sys, time, json
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, os.path.join(sys.argv[1], "tests"))
+import session as S
+from test_offline import FakeDevice
+try:
+    s = S.Session("demo", serial=sys.argv[2], device=FakeDevice(sys.argv[2])).open(launch=False)
+    print(json.dumps({"ok": True, "port": s.port, "id": s.id}), flush=True)
+    time.sleep(float(sys.argv[3]))
+    s.close()
+except S.QAError as e:
+    print(json.dumps({"ok": False, "code": e.code}), flush=True)
+'''
+
+    def _spawn(self, serial, hold):
+        return subprocess.Popen([sys.executable, "-c", self.CHILD, ROOT, serial, str(hold)], stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+
+    def test_cross_process(self):
+        p1 = self._spawn("devX", 30)
+        r1 = json.loads(p1.stdout.readline())
+        self.assertTrue(r1["ok"])
+        p2 = self._spawn("devX", 0)
+        r2 = json.loads(p2.stdout.readline()); p2.wait()
+        self.assertEqual(r2, {"ok": False, "code": "device_busy"})
+        p3 = self._spawn("devY", 0)
+        r3 = json.loads(p3.stdout.readline()); p3.wait()
+        self.assertTrue(r3["ok"])
+        self.assertNotEqual(r3["port"], r1["port"])
+        p1.kill(); p1.wait()
+        p4 = self._spawn("devX", 0)
+        r4 = json.loads(p4.stdout.readline()); p4.wait()
+        self.assertTrue(r4["ok"], "占用进程死后应能接管")
+        self.assertEqual(r4["port"], r1["port"])
+
+
+class TestMcp(unittest.TestCase):
+    def test_stdio_handshake(self):
+        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, env=os.environ.copy())
+        def rpc(i, method, params=None):
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}}) + "\n"); p.stdin.flush()
+            return json.loads(p.stdout.readline())
+        init = rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+        self.assertEqual(init["result"]["serverInfo"]["name"], "device-qa")
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); p.stdin.flush()
+        tools = {t["name"] for t in rpc(2, "tools/list")["result"]["tools"]}
+        for need in ("guide", "device_list", "session_open", "session_close", "bridge_call", "shot_take", "sys_tap", "qa_events", "qa_doctor", "gm_list", "feature_brief"):
+            self.assertIn(need, tools)
+        r = rpc(3, "tools/call", {"name": "project_list", "arguments": {}})
+        projs = json.loads(r["result"]["content"][0]["text"])["projects"]
+        self.assertIn("demo", [x["name"] for x in projs])
+        self.assertNotIn("demo-sdk", [x["name"] for x in projs])
+        r = rpc(4, "tools/call", {"name": "ui_state", "arguments": {"session_id": "s-nope"}})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(json.loads(r["result"]["content"][0]["text"])["code"], "no_session")
+        p.stdin.close(); p.wait(timeout=10)
+
+    def test_tools_in_process(self):
+        import mcp_server as M
+        orig = S.Session._make_device
+        S.Session._make_device = lambda self: FakeDevice(self.serial)
+        try:
+            def call(name, **a):
+                r = M.call_tool(name, a)
+                body = json.loads(r["content"][0]["text"]) if r["content"][0]["type"] == "text" else r["content"]
+                return r.get("isError", False), body
+            err, o = call("session_open", project="demo", serial="devM", launch=False)
+            self.assertFalse(err, o)
+            sid = o["session_id"]
+            self.assertIn("gm_list", o["commands"]); self.assertIn("storage", o["commands"])
+            self.assertEqual(o["app_id"], "com.example.demo")
+            self.assertIn("next_step", o)
+            err, o2 = call("session_open", project="demo", serial="devM", launch=False)
+            self.assertTrue(err); self.assertEqual(o2["code"], "device_busy")
+            self.assertTrue(o2["hint"]); self.assertEqual(o2["next_tools"], ["device_list"])
+            self.assertFalse(call("ui_state", session_id=sid)[0])
+            err, o = call("bridge_call", session_id=sid, cmd="storage", args={"op": "set", "path": "a", "value": 1})
+            self.assertTrue(err); self.assertEqual(o["code"], "write_denied"); self.assertIn("session_open", o["next_tools"])
+            err, o = call("logs_read", session_id=sid, grep="用户分层")
+            self.assertEqual(o["count"], 1)
+            self.assertEqual(call("logs_read", session_id=sid)[1]["next"], 3)
+            err, o = call("qa_events", session_id=sid, kind="bi", op="watch", seconds=0.6, grep="ItemChange")
+            self.assertFalse(err, o); self.assertGreaterEqual(o["count"], 1)
+            err, o = call("qa_events", session_id=sid, kind="bi", op="start")
+            err, o = call("qa_events", session_id=sid, kind="bi", op="since")
+            self.assertFalse(err, o); self.assertEqual(o["count"], 1)
+            err, o = call("qa_storage", session_id=sid, op="snapshot")
+            err, o = call("qa_storage", session_id=sid, op="diff", snapshot_id=o["snapshot_id"])
+            self.assertFalse(err, o); self.assertTrue(o["numeric"])
+            err, o = call("gm_list", session_id=sid, grep="AddItem")
+            self.assertEqual((o["source"], o["count"]), ("bridge", 1))
+            err, o = call("sys_tap", session_id=sid, x=610, y=1356, space="physical")
+            self.assertEqual(o["tapped_px"], [610, 1356])
+            err, o = call("sys_input", session_id=sid)
+            self.assertTrue(err); self.assertEqual(o["code"], "bad_args")
+            err, o = call("ui_click", session_id="s-nope", target="x")
+            self.assertEqual(o["code"], "no_session"); self.assertIn("session_open", o["next_tools"])
+            err, o = call("session_close", session_id=sid)
+            self.assertFalse(err, o); self.assertIn("BI 旁路", o["restored"])
+            self.assertTrue(call("ui_state", session_id=sid)[0])
+        finally:
+            S.Session._make_device = orig
+
+    def test_gm_rules(self):
+        """§13.5 新会话验收暴露的坑：GM 方法传了 value、名字写错、改过的 property 没还原、日志太长。"""
+        import mcp_server as M
+        orig = S.Session._make_device
+        S.Session._make_device = lambda self: FakeDevice(self.serial)
+        try:
+            def call(tool, /, **a):
+                r = M.call_tool(tool, a)
+                return r.get("isError", False), json.loads(r["content"][0]["text"])
+            err, o = call("session_open", project="demo", serial="devGM", launch=False, test_account=True)
+            self.assertFalse(err, o); sid = o["session_id"]
+            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddItem", value=100)
+            self.assertTrue(err); self.assertEqual(o["code"], "bad_args")
+            self.assertIn("ItemId", o["data"]["properties"]); self.assertIn("没有参数", o["error"])
+            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddCoins")
+            self.assertTrue(err); self.assertEqual(o["code"], "gm_not_found"); self.assertIn("AddItem", o["data"]["available"])
+            self.assertIn("gm_list", o["next_tools"])
+            err, o = call("gm", session_id=sid, category="[常用]背包", name="ItemId", value=7)
+            self.assertFalse(err, o)
+            err, o = call("gm", session_id=sid, category="[常用]背包", name="ItemId", value=9)
+            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddItem")
+            self.assertFalse(err, o)
+            err, o = call("logs_read", session_id=sid, since=0)
+            self.assertLess(len(o["logs"][0]["msg"]), 500); self.assertIn("共 2005 字", o["logs"][0]["msg"])
+            br = _BRIDGES[M.SESSIONS[sid].port]
+            err, o = call("session_close", session_id=sid)
+            self.assertFalse(err, o)
+            self.assertIn("GM 属性 [常用]背包/ItemId 改回 1", o["restored"])
+            self.assertEqual(br.cmds[-1], ("gm", {"category": "[常用]背包", "name": "ItemId", "value": 1}))
+        finally:
+            S.Session._make_device = orig
+
+    def test_gm_list_fallback(self):
+        import mcp_server as M
+        orig = S.Session._make_device
+        S.Session._make_device = lambda self: FakeDevice(self.serial)
+        try:
+            o = json.loads(M.call_tool("session_open", {"project": "demo", "serial": "devN", "launch": False})["content"][0]["text"])
+            s = M.SESSIONS[o["session_id"]]
+            s.features.discard("gm_list")
+            r = json.loads(M.call_tool("gm_list", {"session_id": s.id})["content"][0]["text"])
+            self.assertEqual(r["source"], "none"); self.assertTrue(r["hint"])
+            s.prof["gm_static"] = [{"category": "关卡", "name": "LevelId"}]
+            r = json.loads(M.call_tool("gm_list", {"session_id": s.id})["content"][0]["text"])
+            self.assertEqual((r["source"], r["count"]), ("profile.gm_static", 1))
+            M.call_tool("session_close", {"session_id": s.id})
+        finally:
+            S.Session._make_device = orig
+
+
+class TestDiscoverability(unittest.TestCase):
+    """§13：只看 tools/list、guide、prompts、错误提示就能用。"""
+
+    def test_every_tool_documented(self):
+        import mcp_server as M
+        tools = M.tools_list()
+        self.assertLessEqual(len(tools), 32, "工具数量控制在 30 个左右")
+        for t in tools:
+            self.assertRegex(t["name"], r"^(session|device|project|guide|bridge|ui|logs|gm|shot|sys|app|qa|feature)(_|$)", t["name"])
+            self.assertGreater(len(t["description"]), 20, t["name"])
+            self.assertIn("readOnlyHint", t["annotations"], t["name"])
+            for k, v in t["inputSchema"]["properties"].items():
+                self.assertIn("description", v, f"{t['name']}.{k} 缺说明")
+
+    def test_error_codes_have_hints(self):
+        import mcp_server as M
+        for code in ("device_busy", "no_device", "no_session", "lease_lost", "wrong_target", "no_bridge", "bridge_too_old", "write_denied",
+                     "env_error", "not_found", "occluded", "inactive", "not_interactable", "ambiguous", "timeout", "unknown_cmd",
+                     "unsupported", "null_ref", "invoke_failed", "bad_args", "internal"):
+            self.assertIn(code, M.HINTS)
+        p = M._err_payload(B.BridgeError("occluded", "被 Guide/Mask 挡住"))
+        self.assertIn("qa_settle", p["next_tools"])
+
+    def test_guide(self):
+        import mcp_server as M
+        for topic in (None, "safety", "coords", "gm", "feature_test", "errors", "report", "docs"):
+            r = M.call_tool("guide", {"topic": topic} if topic else {})
+            self.assertFalse(r.get("isError"), (topic, r))
+        r = M.call_tool("guide", {"topic": "nope"})
+        self.assertTrue(r["isError"])
+
+    def test_prompts(self):
+        import mcp_server as M
+        names = {p["name"] for p in M.handle({"jsonrpc": "2.0", "id": 1, "method": "prompts/list"})["result"]["prompts"]}
+        self.assertEqual(names, {"smoke_run", "bug_repro", "gm_value_check", "feature_test"})
+        r = M.handle({"jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": {"name": "feature_test", "arguments": {"project": "demo", "feature": "x"}}})
+        self.assertIn("demo", r["result"]["messages"][0]["content"]["text"])
+        r = M.handle({"jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": {"name": "bug_repro", "arguments": {"project": "demo"}}})
+        self.assertIn("error", r)
+
+
+class TestFeatureBrief(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.join(TMP, "extra_profiles")
+        os.makedirs(os.path.join(self.dir, "features", "demo"), exist_ok=True)
+        with open(os.path.join(self.dir, "features", "demo", "sample.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "sample", "title": "演示活动", "entry": {"ui": "UIRoot/Canvas/Demo"},
+                       "open_condition": {"value": "第 10 关解锁", "source": "requirement", "confirmed_by": "策划甲", "ref": "策划案 §2"},
+                       "reward": {"value": "100 金币", "source": "code", "confirmed_by": "", "impl_note": "代码里写死 100"}}, f, ensure_ascii=False)
+        os.environ["DEVICE_QA_PROFILES"] = os.pathsep.join([self.dir, FIXTURE_PROFILES])
+
+    def tearDown(self):
+        os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_feature_tools(self):
+        import mcp_server as M
+        lst = json.loads(M.call_tool("feature_list", {"project": "demo"})["content"][0]["text"])["features"]
+        demo = [f for f in lst if f["name"] == "sample"][0]
+        self.assertEqual((demo["confirmed"], demo["unconfirmed"]), (1, 2))
+        b = json.loads(M.call_tool("feature_brief", {"project": "demo", "name": "sample"})["content"][0]["text"])
+        self.assertEqual(b["fields"]["open_condition"]["basis"], "confirmed")
+        self.assertEqual(b["fields"]["reward"]["basis"], "unconfirmed")
+        self.assertEqual(b["fields"]["entry"]["basis"], "plain")
+        r = M.call_tool("feature_brief", {"project": "demo", "name": "nope"})
+        self.assertEqual(json.loads(r["content"][0]["text"])["code"], "not_found")
+        r = M.call_tool("feature_brief", {"project": "demo", "name": "../x"})
+        self.assertTrue(r["isError"])
+        uris = [x["uri"] for x in M.resources_list()]
+        self.assertIn("device-qa://features/demo/sample", uris)
+        self.assertIn("演示活动", M.resources_read("device-qa://features/demo/sample")["text"])
+
+class TestProfileDiscovery(unittest.TestCase):
+    """通用化：项目根按配置文件位置解析、在项目 git 仓库里零配置找到配置、默认项目。"""
+
+    def setUp(self):
+        import profile as P
+        self.P = P
+        self.repo = tempfile.mkdtemp(prefix="dq_proj_", dir=TMP)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        d = os.path.join(self.repo, "Tools", "device_qa", "profiles")
+        os.makedirs(d)
+        os.makedirs(os.path.join(self.repo, "Game", "ProjectSettings"))
+        with open(os.path.join(self.repo, "Game", "ProjectSettings", "ProjectVersion.txt"), "w") as f:
+            f.write("m_EditorVersion: 2022.3.0f1\n")
+        with open(os.path.join(d, "proj-sdk.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "proj-sdk", "time": {"now": "X.Now"}}, f)
+        with open(os.path.join(d, "proj.json"), "w", encoding="utf-8") as f:
+            json.dump({"extends": ["proj-sdk"], "package": "com.example.proj", "config_tables": "cfg"}, f)
+        with open(os.path.join(d, "rooted.json"), "w", encoding="utf-8") as f:
+            json.dump({"package": "com.example.rooted", "root": "../../.."}, f)
+        self.env = {k: os.environ.get(k) for k in ("DEVICE_QA_PROFILES", "DEVICE_QA_NO_AUTODISCOVER", "DEVICE_QA_PROJECT")}
+        os.environ.pop("DEVICE_QA_PROFILES", None)
+        os.environ.pop("DEVICE_QA_NO_AUTODISCOVER", None)
+        self.cwd = os.getcwd()
+        os.chdir(os.path.join(self.repo, "Game"))
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_autodiscover_and_root(self):
+        P = self.P
+        real = os.path.realpath
+        self.assertIn(real(os.path.join(self.repo, "Tools", "device_qa", "profiles")), [real(d) for d in P.profile_dirs()])
+        prof = P.load("proj")
+        self.assertEqual(prof["_chain"], ["proj-sdk", "proj"])            # 框架层配置同在项目仓库
+        self.assertEqual(real(P.project_root(prof)), real(self.repo))     # 没写 root → 配置所在 git 仓库根
+        self.assertEqual(real(P.project_root(P.load("rooted"))), real(self.repo))   # root 相对配置文件目录
+        import snippet
+        self.assertEqual(real(snippet._unity_project(prof)), real(os.path.join(self.repo, "Game")))   # 一级子目录里自动找 Unity 工程
+
+    def test_default_project(self):
+        P = self.P
+        self.assertIsNone(P.default_project())            # 两个项目 → 不猜
+        os.environ["DEVICE_QA_PROJECT"] = "proj"
+        self.assertEqual(P.require_project(None), "proj")
+        os.environ.pop("DEVICE_QA_PROJECT")
+        with self.assertRaises(SystemExit):
+            P.require_project(None)
+        self.assertEqual(P.require_project("rooted"), "rooted")
+
+
+if __name__ == "__main__":
+    unittest.main()

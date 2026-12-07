@@ -1,0 +1,37 @@
+{
+  "name": "demo-sdk",
+  "layer": 2,
+  "doc": "离线测试夹具：虚构的框架层配置。",
+  "time": {
+    "doc": "服务器时间偏移：桥每帧把 owner.field 钉在设定值上，实现 time shift。now 用来读当前服务器时间。",
+    "owner": "MySdk.Network.NetClient.Instance",
+    "field": "_serverTimeOffset",
+    "unit_ms": 1,
+    "now": "MySdk.Network.NetClient.Instance.GetServerTime()"
+  },
+  "bi": {
+    "doc": "埋点待发队列：桥每帧轮询 queue（加 lock 锁）。SDK 定时批量上传会让事件来不及被看到时，用 hold_* 在队列为空时把发送计时器压在 hold_max 以下。",
+    "queue": "MySdk.Tracking.Tracker.Instance._pendingEvents",
+    "lock": "MySdk.Tracking.Tracker.Instance._queueLock",
+    "hold_owner": "MySdk.Tracking.Tracker.Instance",
+    "hold_field": "_sendTimer",
+    "hold_max": 15.5
+  },
+  "bus": {
+    "doc": "事件总线旁听：桥对每个实现 event_base 的具体类型调用 type.subscribe<T>(Action<T>)。",
+    "type": "MySdk.Core.EventBus",
+    "subscribe": "Subscribe",
+    "unsubscribe": "Unsubscribe",
+    "event_base": "MySdk.Core.IEvent",
+    "exclude": "",
+    "depth": 2
+  },
+  "config_hub": {
+    "doc": "强制远程配置 AB 组（qa.force_config_group，未实测）：改存档里的固化分组 → 本地没有该组缓存就先拉 → load 让本进程生效。{guid} / {group} 由执行器替换。",
+    "group_path": "Common/RemoteConfig/{guid}/UserGroup",
+    "has_cache": "MySdk.Config.RemoteConfig.Instance.HasCachedGroup(\"{guid}\", {group})",
+    "fetch": "MySdk.Config.RemoteConfig.Instance.Fetch(false)",
+    "load": "MySdk.Config.RemoteConfig.Instance.Load(\"{guid}\")",
+    "status": "MySdk.Config.RemoteConfig.Instance.GetStatus()"
+  }
+}

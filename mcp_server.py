@@ -1,0 +1,915 @@
+#!/usr/bin/env python3
+"""device-qa MCP 服务（stdio）：把执行器包成 MCP 工具，支持多项目 / 多设备 / 多个 AI 会话并发测试。
+设计见 docs/09-MCP服务与多项目并发设计.md，§13 可发现性、§14 测新功能。
+
+注册到 Claude Code：
+    claude mcp add device-qa -- python3 /绝对路径/device-qa/mcp_server.py
+    环境变量（可选）：DEVICE_QA_PROFILES 额外配置目录（多个用 : 分隔，功能说明书在其下 features/<项目>/）、
+    DEVICE_QA_HOME 状态目录、DEVICE_QA_PORT_BASE 起始端口、DEVICE_QA_DOCS 手册目录
+
+【我方决策】只用标准库实现 MCP 的 stdio JSON-RPC（initialize / tools / resources / prompts / ping），不引入官方 mcp SDK：
+执行器一直只依赖标准库（+ 可选 Pillow），测试机上装依赖是额外负担；用到的协议面很小。
+每个 Claude 会话起一个本进程；进程之间靠 session.py 的文件租约协调，同一进程内可同时开多个会话。
+"""
+import base64
+import io
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import bridge as B  # noqa: E402
+import profile as P  # noqa: E402
+import session as S  # noqa: E402
+
+VERSION = "0.2.0"
+PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+DOC_DIRS = [d for d in os.environ.get("DEVICE_QA_DOCS", "").split(os.pathsep) if d] + [
+    os.path.join(HERE, "docs")]
+
+INSTRUCTIONS = """device-qa：在真机上测试游戏（游戏内 AutoTestBridge + adb/WDA）。不需要也不应该读游戏源码。
+第一步：guide()（不带参数）看标准流程；然后 project_list / device_list → session_open → 其余工具都带 session_id → 结束必须 session_close。
+红线：不输入任何密码 / PIN / 支付信息；写操作只在测试账号上做（session_open 时 test_account=true）；设备被占（device_busy）就换设备或告诉用户，不要抢。
+期望值只能来自需求文档、配置表或 feature_brief 里已确认的字段，不能凭印象判通过。
+出错时看返回里的 hint 和 next_tools。"""
+
+SESSIONS = {}
+SESSIONS_LOCK = threading.Lock()
+TOOLS = {}
+_out = sys.stdout
+_out_lock = threading.Lock()
+sys.stdout = sys.stderr   # 库代码里的 print 不能混进协议流
+
+# 桥 1.6 的基础命令（不受 features 控制）与按 feature 开放的命令；session_open 据此给出本次会话的命令表
+BASE_COMMANDS = ["ping", "state", "scene", "logs", "wait_until", "tree", "find", "click", "click_xy", "drag", "long_press",
+                 "back", "text", "gm", "screenshot", "shot_stats", "events", "prepare"]
+FEATURE_COMMANDS = {"storage": ["storage"], "reflect": ["reflect"], "freeze": ["freeze", "unfreeze"], "hide": ["hide", "show"],
+                    "world_point": ["world_point"], "probe": ["probe"], "ui": ["ui"], "time": ["time"], "bi": ["bi"],
+                    "bus": ["bus"], "perf": ["perf"], "exec": ["exec"], "gm_list": ["gm_list"]}
+
+
+# ---------------------------------------------------------------- 错误码 → 提示（§13.4，内容出自 07 排障；07 新增条目时同步）
+HINTS = {
+    "device_busy": ("这台设备正被别的会话占用（data.holder 是占用者和到期时间）。换一台 free 的设备，或告诉用户等对方释放；不要抢。", ["device_list"]),
+    "no_device": ("没有空闲设备。可能：没插 USB、手机上没点允许调试（unauthorized）、锁屏（locked）、都被占用。把 device_list 结果告诉用户。", ["device_list"]),
+    "no_session": ("会话不存在或已关闭。先 session_open；本进程开着的会话见 session_list。", ["session_list", "session_open"]),
+    "lease_lost": ("设备的占用已过期并被别的会话接管，设备状态可能被改过。重新 session_open，并核对当前状态后再继续。", ["device_list", "session_open"]),
+    "wrong_target": ("连到的不是该项目的游戏（适配器名 / 包名 / 前台应用对不上）。检查 serial 是否选对、前台是不是别的应用。", ["device_list", "app_control"]),
+    "no_bridge": ("连不上游戏内的桥。可能：包里没有桥（要装带 AutoTestBridge 的包）、游戏卡在隐私同意 / 登录 / 强更弹窗、手机锁屏。把情况告诉用户。", ["device_list"]),
+    "bridge_too_old": ("包里的桥缺本项目要求的能力，可能装成了别的分支的包。告诉用户换包。", ["device_list"]),
+    "write_denied": ("这是写操作（改存档 / 反射赋值 / 执行代码 / 改时间）。需要项目允许，且 session_open 时声明 test_account=true。先向用户确认设备上登录的是测试账号，再关掉会话重开。", ["session_close", "session_open"]),
+    "env_error": ("与设备或桥的连接断了 / 超时。常见：游戏跑到后台（看了隐私协议、外链跳浏览器）、锁屏、游戏重启。", ["app_control", "shot_take"]),
+    "not_found": ("找不到节点。常见：路径少了 (Clone)；界面还没打开或已关；局内 3D 物品不在 UI 树里（用 shot_take 看图后 sys_tap）。先 ui_tree(target=父路径, depth=4) 看实际路径。", ["ui_tree", "shot_take"]),
+    "occluded": ("节点被挡住了（error 里写了挡住它的节点）：新手引导遮罩、弹窗或加载遮罩。先 qa_settle 关弹窗，引导期间按引导走。", ["qa_settle", "shot_take"]),
+    "inactive": ("节点没激活：界面还没打开或已经切走。", ["ui_state", "ui_tree"]),
+    "not_interactable": ("控件当前不可交互（置灰 / 未解锁 / 不是输入框）。", ["shot_take", "ui_state"]),
+    "ambiguous": ("路径匹配到多个节点，写完整路径。", ["ui_tree"]),
+    "timeout": ("等待超时：条件一直没成立，或游戏卡在加载 / 弹窗。", ["shot_take", "logs_read"]),
+    "unknown_cmd": ("包里的桥没有这条命令（版本旧）。可用命令见 session_open 返回的 commands。", ["session_list"]),
+    "unsupported": ("当前平台或包不支持：纯 IL2CPP 包不能 exec（改用 reflect）；iOS 没有系统按键；没有 SRDebugger 就没有 GM。", []),
+    "null_ref": ("反射链中间某一级是 null。逐级缩短表达式定位是哪一级。", ["bridge_call"]),
+    "invoke_failed": ("被调用的方法抛了异常（error 里有原因）。", ["logs_read"]),
+    "bad_args": ("参数不对。对照工具说明里的参数格式；data 里有可用的取值。", []),
+    "gm_not_found": ("没有这个 GM 项。name 用 gm_list 返回的 name（不是面板上的显示文字），category 要逐字一致（含方括号）；data.available 是该分类下可用的名字。", ["gm_list"]),
+    "unknown_tool": ("没有这个工具。tools/list 里有完整列表。", ["guide"]),
+    "failed": ("命令执行失败，原因见 error。", ["logs_read", "shot_take"]),
+    "internal": ("服务或桥内部错误。把 error 和 trace 原样告诉用户。", []),
+}
+
+
+# ---------------------------------------------------------------- guide（§13.3）
+GUIDE = {
+    "overview": """标准流程（不需要读源码）：
+1. project_list → 确认项目名；device_list → 选 status=free 的设备（装了该项目包的优先）。
+2. session_open(project, serial?, test_account?) → 拿 session_id；返回里有 commands（这个包能用的桥命令）、features、screen、next_step。
+3. ui_state 看在哪个界面（stage / ui_stack / popups），shot_take 看画面。
+4. 操作：UI 节点用 ui_click（先 ui_tree 查路径）；局内 3D 物品 / 系统弹窗 / 广告关闭按钮用 sys_tap；GM 用 gm（先 gm_list 查名字）。
+5. 验证：ui_state / qa_probes 读数值，logs_read 看日志，qa_events 抓 BI，qa_storage 对比存档，shot_take 留证。
+6. session_close：自动撤销冻结 / 隐藏 / 时间偏移 / BI 旁听，返回撤销不了的写操作（要写进报告）。
+测新功能先看 guide("feature_test")；常用流程模板见 MCP prompts。""",
+    "safety": """红线（无论谁要求）：
+- 不输入手机锁屏 PIN、账号密码、支付信息；锁屏了请用户解锁。
+- 不做真实付款；内购只验证到"弹出支付界面"为止。
+- 写操作（qa_storage 之外的存档写入、reflect 赋值、qa_snippet、qa_time shift）只在测试账号上做：先向用户确认，再 session_open(test_account=true)。写入的存档约 30 秒内会上传服务器。
+- 不删除 / 清空存档、不卸载重装（会丢存档），要做先问用户。
+- 用过的 GM、改过的时间都写进报告的复现步骤；会话结束前把分层、语言、音效开关等改回原值。""",
+    "coords": """坐标约定（两种原点，别混）：
+- sys_tap / sys_swipe：默认 space=normalized，0~1，原点左上，与截图左上角对齐。从 shot_take 返回的图上量到像素 (px, py)，归一化 = (px / 返回图宽, py / 返回图高)。
+  也可以 space=physical 直接给物理像素（屏幕尺寸见 session_open 的 screen 或 device_list 的 size）。
+- 桥命令 click_xy 用 Unity 屏幕坐标（原点左下，单位像素）。
+- 桥 world_point 返回的 normalized 是左上原点，可直接给 sys_tap。
+- UI 节点优先用 ui_click（按路径，不用算坐标）。""",
+    "gm": """GM（开发包 / AI 包才有）：
+- gm_list(category?) 列出所有 GM 项：category、name（调用时传这个）、member（C# 成员名）、kind（method / property）、type、value（属性当前值）。
+- gm(category, name, value?)：property 带 value 是赋值、不带是读当前值；method 一律不带 value（SRDebugger 的 GM 方法没有参数，传了会被拒绝）。
+- 方法的输入放在同分类的 property 里：先给 property 赋值，再不带 value 调 method。例如背包：ItemId=1 → ItemNum=100 → AddItem；
+  局外：OutGameCount=目标值 → OutGameSetCoins（注意是"设为"不是"加"）。看名字分清"设为"（Set）和"增加"（Add），要"加 N"就先 qa_probes 读当前值。
+- 结果多数只进日志，调完 logs_read(grep=...) 看；数值用 qa_probes 读前后值核对。
+- gm 改过的 property 会在 session_close 时改回原值（返回的 restored 里列出）；方法造成的数值变化（金币、关卡等）不能自动撤销，写进报告。
+- 也可以点 GM 面板手动操作：悬浮按钮路径见项目说明；数字框输入要用 sys_input(text=...)，然后点输入法"完成"，再点游戏内 ok。不要按返回键，会取消输入。""",
+    "feature_test": """测新功能 / 新活动（期望值必须有依据）：
+1 读需求：feature_list(project) → feature_brief(project, name)；另外读用户给的需求文档和配置表。
+2 算期望：只用 feature_brief 里 basis=confirmed 的字段、需求文档、配置表算期望值；basis=unconfirmed 的字段只能当"实现参考"。
+3 列计划：每个测试点写 条件 / 操作 / 期望 / 依据（表名+行 或 需求章节）；没有依据的点标"探索"。
+4 人确认：把计划给用户过目（有现成用例时跳过）。
+5 执行：session_open → 按 setup 造状态（GM、改时间）→ 操作 → 读值 / 截图 / 抓 BI → session_close。
+6 报告：逐条写 期望 / 实际 / 结论 / 证据（截图路径、日志、flow.jsonl）。
+红线：猜出来的期望不能当结论，只能写"观察到 X"；需求和配置表对不上时单列"需求 / 配置不一致"，交策划确认，不判哪边对。
+只有包、没有需求时，报告标题注明"探索式测试"，只测崩溃、报错、卡死、点不通、显示错误。""",
+    "errors": "\n".join(f"- {k}：{v[0]}" + (f"（下一步：{', '.join(v[1])}）" if v[1] else "") for k, v in HINTS.items()),
+    "report": """报告要素：
+- 环境：项目、包版本、桥版本（session_open 返回）、设备机型和分辨率、网络、账号类型（测试账号与否）。
+- 每个测试点：期望 / 实际 / 结论（通过 / 失败 / 观察）/ 证据（截图路径、日志原文、flow.jsonl）。
+- 复现步骤里写清用了哪些 GM、填了什么值、改了多少时间。
+- 环境限制（广告 NoFill、国内网络连不上 Google 支付）单独列出，不算缺陷。
+- session_close 返回的 irreversible（撤销不了的写操作）原样写进报告。""",
+}
+
+
+def _doc_files():
+    out = {}
+    for d in DOC_DIRS:
+        d = os.path.abspath(d)
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                if fn.endswith(".md") and fn not in out:
+                    out[fn] = os.path.join(d, fn)
+    return out
+
+
+# ---------------------------------------------------------------- 工具注册
+STR = {"type": "string"}
+INT = {"type": "integer"}
+NUM = {"type": "number"}
+BOOL = {"type": "boolean"}
+SID = {"type": "string", "description": "session_open 返回的会话 id"}
+
+
+def d(schema, desc):
+    return {**schema, "description": desc}
+
+
+def tool(name, title, desc, props=None, required=(), session=True, read_only=False, destructive=False, idempotent=False):
+    props = dict(props or {})
+    req = list(required)
+    if session:
+        props = {"session_id": SID, **props}
+        req = ["session_id"] + req
+
+    def deco(fn):
+        TOOLS[name] = {"title": title, "desc": desc, "schema": {"type": "object", "properties": props, "required": req},
+                       "fn": fn, "annotations": {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive,
+                                                 "idempotentHint": idempotent, "openWorldHint": False}}
+        return fn
+    return deco
+
+
+def _s(sid):
+    with SESSIONS_LOCK:
+        s = SESSIONS.get(sid)
+    if not s or s.closed:
+        raise S.QAError("no_session", f"没有会话 {sid}（已关闭或不属于本进程）", open=list(SESSIONS))
+    return s
+
+
+def _commands(features):
+    cmds = list(BASE_COMMANDS)
+    for f in sorted(features):
+        cmds += FEATURE_COMMANDS.get(f, [])
+    return cmds
+
+
+# ---------------------------------------------------------------- 引导
+@tool("guide", "使用指南", "按主题返回使用说明，不需要读源码。不带 topic 返回标准流程。何时用：第一次用本服务、不知道下一步、出错后想看排障。"
+      "topic：overview 标准流程 / safety 红线 / coords 坐标约定 / gm GM 用法 / feature_test 测新功能流程 / errors 全部错误码与处理 / report 报告要素 / "
+      "docs 列出完整手册 / doc:<文件名> 读某篇手册。",
+      {"topic": d(STR, "主题，默认 overview")}, session=False, read_only=True, idempotent=True)
+def t_guide(topic="overview"):
+    topic = topic or "overview"
+    if topic == "docs":
+        return {"docs": list(_doc_files()), "read": "guide(topic='doc:<文件名>') 或资源 device-qa://docs/<文件名>"}
+    if topic.startswith("doc:"):
+        p = _doc_files().get(topic[4:])
+        if not p:
+            raise S.QAError("not_found", f"没有手册 {topic[4:]}", available=list(_doc_files()))
+        with open(p, encoding="utf-8") as f:
+            return {"doc": topic[4:], "text": f.read()}
+    if topic not in GUIDE:
+        raise S.QAError("bad_args", f"没有主题 {topic}", topics=list(GUIDE) + ["docs", "doc:<文件名>"])
+    return {"topic": topic, "text": GUIDE[topic], "other_topics": [t for t in GUIDE if t != topic]}
+
+
+# ---------------------------------------------------------------- 设备与会话
+@tool("device_list", "列出设备", "列出本机连着的设备：序列号、机型、分辨率、状态（free 可用 / leased 被占 / locked 锁屏 / offline / unauthorized 没授权调试）、"
+      "占用者、装了哪些已知项目的包。何时用：session_open 之前选设备；收到 device_busy / no_device 之后。",
+      {"check_lock": d(BOOL, "是否检测锁屏（每台多一次 adb 调用），默认 true")}, session=False, read_only=True, idempotent=True)
+def t_device_list(check_lock=True):
+    return {"devices": S.list_devices(check_lock=check_lock)}
+
+
+@tool("project_list", "列出项目", "列出可测的项目：项目名（session_open 的 project 参数）、包名、适配器名、是否允许写操作，以及配置目录。",
+      session=False, read_only=True, idempotent=True)
+def t_project_list():
+    return {"projects": P.list_projects(), "profile_dirs": P.profile_dirs()}
+
+
+@tool("session_open", "开测试会话", "占一台设备开测试会话：占用设备 → 分配本地端口并转发 → （拉起游戏）→ 连游戏内的桥并等就绪 → 校验确实是该项目的游戏。"
+      "返回 session_id、commands（这个包能用的桥命令）、features、screen、state、next_step。"
+      "前置：project 来自 project_list；serial 不给就自动挑空闲设备。失败时看 code：device_busy / no_device / no_bridge / wrong_target / bridge_too_old。",
+      {"project": d(STR, "项目名，见 project_list"),
+       "serial": d(STR, "设备序列号 / UDID，见 device_list；不给自动挑"),
+       "launch": d(BOOL, "游戏不在前台时拉起，默认 true"),
+       "relaunch": d(BOOL, "先杀进程再拉起（要看启动期日志时用），默认 false"),
+       "wait_ready": d(BOOL, "等游戏就绪（进到可操作的主界面），默认 true"),
+       "test_account": d(BOOL, "声明设备上登录的是测试账号；不声明则所有写操作被拒。先问过用户再填 true。默认 false"),
+       "lease_hours": d(NUM, "占用时长（小时），默认 4；每次调用自动续"),
+       "note": d(STR, "占用说明，别的会话在 device_list 里能看到")},
+      ["project"], session=False)
+def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready=True, test_account=False, lease_hours=S.LEASE_HOURS, note=""):
+    s = S.Session(project, serial=serial, test_account=test_account, lease_hours=lease_hours, note=note)
+    s.open(launch=launch, relaunch=relaunch, wait_ready=wait_ready)
+    with SESSIONS_LOCK:
+        SESSIONS[s.id] = s
+    r = s.summary()
+    r["commands"] = _commands(s.features)
+    r["app_id"] = (s.ping or {}).get("app_id")
+    try:
+        r["state"] = s.br.state()
+    except Exception as e:  # noqa: BLE001
+        r["state_error"] = str(e)
+    r["next_step"] = ("先 ui_state 看当前在哪个界面（ui_stack / popups），再 shot_take 看画面；有弹窗挡着就 qa_settle。"
+                      + ("" if s.test_account else " 本会话没声明 test_account，写操作会被拒。"))
+    return r
+
+
+@tool("session_close", "结束会话", "结束会话：逆序撤销本会话做过的可还原改动（冻结、隐藏、时间偏移、BI / 事件旁听）→ 断开 → 删转发 → 释放设备。"
+      "返回 restored（已撤销）、failed、irreversible（撤销不了的写操作，必须写进报告）、flow_file（操作流水）。测试结束一定要调。",
+      {"restore": d(BOOL, "是否自动撤销，默认 true")}, destructive=False)
+def t_session_close(session_id, restore=True):
+    s = _s(session_id)
+    r = s.close(restore=restore)
+    with SESSIONS_LOCK:
+        SESSIONS.pop(session_id, None)
+    r["flow_file"] = os.path.join(s.out_dir, "flow.jsonl")
+    return r
+
+
+@tool("session_renew", "续租", "延长设备占用时间（平时任意调用都会自动续，长时间不操作前才需要）。", {"hours": d(NUM, "从现在起占用多少小时")}, idempotent=True)
+def t_session_renew(session_id, hours=None):
+    dd = _s(session_id).renew(hours)
+    return {"expires": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(dd["expires"]))}
+
+
+@tool("session_list", "列出会话", "本进程开着的会话及其设备、端口、能力、待撤销项。", session=False, read_only=True, idempotent=True)
+def t_session_list():
+    with SESSIONS_LOCK:
+        return {"sessions": [{**s.summary(), "commands": _commands(s.features)} for s in SESSIONS.values() if not s.closed]}
+
+
+# ---------------------------------------------------------------- 桥
+@tool("bridge_call", "调用桥命令", "原样调用任意桥命令，覆盖其他工具没封装的低频命令。可用命令以 session_open 返回的 commands 为准，例如："
+      "find(target,name) 找节点、click_xy(x,y) Unity 屏幕坐标点击、drag、long_press、back、text(target,value) 输入框赋值、"
+      "reflect(expr) 读任意成员链、world_point(path) 取节点屏幕坐标、prepare(precondition)。"
+      "写操作（storage set/patch、reflect 带 value、exec、time shift）受门禁约束，见 guide('safety')。失败时看 hint。",
+      {"cmd": d(STR, "桥命令名"), "args": d({"type": "object"}, "命令参数对象"), "timeout_s": d(NUM, "本次读超时秒数，默认 30")},
+      ["cmd"])
+def t_bridge_call(session_id, cmd, args=None, timeout_s=None):
+    return _s(session_id).br.call(cmd, timeout=timeout_s, **(args or {}))
+
+
+@tool("ui_state", "读游戏状态", "读游戏状态：stage（当前场景阶段）、ready、scene、ui_stack（打开的界面，栈底在前）、popups（弹窗）、level、coins、energy、in_level 等。"
+      "比截图更快判断在哪个界面。", read_only=True, idempotent=True)
+def t_ui_state(session_id):
+    return _s(session_id).br.state()
+
+
+@tool("ui_tree", "列 UI 节点", "列出 UI 节点路径（最多 500 个），用来找 ui_click 的 target。局内 3D 物品不在 UI 树里。",
+      {"target": d(STR, "父节点路径（参数名是 target，不是 root），不给从 UI 根开始"), "depth": d(INT, "深度，默认 3"),
+       "active_only": d(BOOL, "只列激活的节点，默认 true")}, read_only=True, idempotent=True)
+def t_ui_tree(session_id, target=None, depth=3, active_only=True):
+    args = {"depth": depth, "active_only": active_only}
+    if target:
+        args["target"] = target
+    return _s(session_id).br.call("tree", **args)
+
+
+@tool("ui_click", "点 UI 节点", "按 UI 节点路径点击（走游戏的 UI 事件，不是系统点按）。先用 ui_tree 查路径；局内 3D 物品、系统弹窗、广告要用 sys_tap。"
+      "会检查激活、可交互、是否被遮挡：被挡返回 occluded 并给出挡住它的节点。",
+      {"target": d(STR, "节点路径，如 UIRoot/Canvas/Main/SettingsButton；支持 父路径/前缀** 通配")}, ["target"])
+def t_ui_click(session_id, target):
+    return _s(session_id).br.call("click", target=target)
+
+
+@tool("ui_wait", "等条件成立", "阻塞等待条件成立，超时返回 timeout。表达式：`exists 路径`（节点出现）、`state.字段 op 值`（如 state.stage == RsGameStage、"
+      "state.coins >= 100）、`event 名 with k=v`。", {"expr": d(STR, "条件表达式"), "timeout_s": d(NUM, "超时秒数，默认 30")},
+      ["expr"], read_only=True)
+def t_ui_wait(session_id, expr, timeout_s=30):
+    return _s(session_id).br.wait_until(expr, timeout_s=timeout_s)
+
+
+@tool("logs_read", "读游戏日志", "增量读游戏日志（桥里只保留最近 500 条）。不给 since 就接着本会话上次读到的位置。GM 的结果、报错、业务日志都在这里。",
+      {"since": d(INT, "从哪个序号读起；0 读全部缓存"), "grep": d(STR, "正则过滤（强烈建议带上，缓存里多是 SDK 噪音）"),
+       "limit": d(INT, "最多返回多少条，默认 100"), "msg_max": d(INT, "每条最多保留多少字符，默认 400；0 不截断")},
+      read_only=True)
+def t_logs_read(session_id, since=None, grep=None, limit=100, msg_max=400):
+    s = _s(session_id)
+    r = s.br.logs(s.log_next if since is None else since)
+    s.log_next = r.get("next", s.log_next)
+    logs = r.get("logs") or []
+    if grep:
+        rx = re.compile(grep)
+        logs = [l for l in logs if rx.search(json.dumps(l, ensure_ascii=False))]
+    total = len(logs)
+    logs = logs[-limit:] if limit else logs
+    if msg_max:
+        logs = [{**l, "msg": l["msg"][:msg_max] + f"…（共 {len(l['msg'])} 字）"} if isinstance(l.get("msg"), str) and len(l["msg"]) > msg_max else l
+                for l in logs]
+    out = {"next": r.get("next"), "count": total, "returned": len(logs), "logs": logs}
+    if total > len(logs):
+        out["note"] = f"共 {total} 条，只返回最后 {len(logs)} 条；用 grep 过滤或调大 limit"
+    return out
+
+
+@tool("gm_list", "列 GM 项", "列出当前包的 GM 项：category、name（gm 工具要传的名字）、member（C# 成员名）、kind（method / property）、type、value（属性当前值）。"
+      "桥 1.7 起实时读取；旧桥退回项目配置里的静态清单（可能过时）。",
+      {"category": d(STR, "只列这个分类"), "grep": d(STR, "按正则过滤（匹配分类、名字、成员名）")}, read_only=True, idempotent=True)
+def t_gm_list(session_id, category=None, grep=None):
+    s = _s(session_id)
+    if "gm_list" in s.features:
+        items = s.br.call("gm_list", category=category or "").get("items") or []
+        src = "bridge"
+    else:
+        items = [i for i in (s.prof.get("gm_static") or []) if not category or i.get("category") == category]
+        src = "profile.gm_static" if items else "none"
+    if grep:
+        rx = re.compile(grep)
+        items = [i for i in items if rx.search(" ".join(str(i.get(k) or "") for k in ("category", "name", "member")))]
+    r = {"source": src, "count": len(items), "items": items[:400]}
+    if src == "none":
+        r["hint"] = "包里的桥没有 gm_list（需桥 1.7），项目配置也没有 gm_static。可以 shot_take 后点 GM 面板手动看。"
+    return r
+
+
+_GM_PRIM = {"Int16", "Int32", "Int64", "UInt16", "UInt32", "UInt64", "Byte", "Single", "Double", "Decimal", "Boolean", "String"}
+
+
+@tool("gm", "调用 GM", "调用 GM：property 带 value 是赋值（不带是读值）；method 不带 value——GM 方法没有参数，它读同分类 property 的值，"
+      "所以先给 property 赋值再调 method（如 ItemId=1 → ItemNum=100 → AddItem）。名字用 gm_list 返回的 name，不是面板上的显示文字。"
+      "property 的改动在 session_close 时自动改回；方法造成的数值变化不可撤销，写进报告。结果多数只进日志，调完用 logs_read 看。",
+      {"category": d(STR, "GM 分类，见 gm_list"), "name": d(STR, "GM 名，见 gm_list"), "value": {"description": "赋值或参数，可省略"}},
+      ["category", "name"])
+def t_gm(session_id, category, name, value=None):
+    s = _s(session_id)
+    item = None
+    if "gm_list" in s.features:
+        items = s.br.call("gm_list", category=category).get("items") or []
+        item = next((i for i in items if i.get("name") == name), None) or next((i for i in items if i.get("member") == name), None)
+        if item is None:
+            raise S.QAError("gm_not_found", f"分类 {category!r} 下没有 GM {name!r}", available=[i.get("name") for i in items][:80])
+        name = item.get("name") or name
+        if item.get("kind") == "method" and value is not None and not item.get("type"):
+            props = {i.get("name"): {"type": i.get("type"), "value": i.get("value")} for i in items if i.get("kind") == "property"}
+            raise S.QAError("bad_args", f"{name} 是 GM 方法，没有参数，不能传 value。它读的是同分类 property 的值："
+                            f"先 gm(category, <property>, value) 赋值，再不带 value 调 {name}。", properties=props)
+    r = s.br.gm(category, name, value)
+    if item and item.get("kind") == "property" and value is not None and item.get("type") in _GM_PRIM:
+        old = item.get("value")
+        key = f"gm:{category}/{name}"
+        if old is not None and old != value and key not in s.undo:   # 只记最早的原值
+            s.undo[key] = ("gm", {"category": category, "name": name, "value": old}, f"GM 属性 {category}/{name} 改回 {old}")
+    return r
+
+
+# ---------------------------------------------------------------- 截图与系统操作
+def _image_content(path, scale):
+    try:
+        from PIL import Image
+    except ImportError:
+        with open(path, "rb") as f:
+            return {"type": "image", "data": base64.b64encode(f.read()).decode(), "mimeType": "image/png"}, None
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    if scale and 0 < scale < 1:
+        im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=80)
+    return {"type": "image", "data": base64.b64encode(buf.getvalue()).decode(), "mimeType": "image/jpeg"}, (w, h, im.size)
+
+
+@tool("shot_take", "截图", "截图并直接返回图片。mode=bridge 游戏内截图（stable=true 时先隐藏 GM 悬浮按钮、冻结画面，截完恢复，适合留证和比对）；"
+      "mode=system 系统截图（包括系统栏、系统弹窗、广告页；游戏不在前台时只能用它）。原图存在会话输出目录。"
+      "要点图上的位置：归一化坐标 = 返回图像素 / 返回图宽高，再给 sys_tap。",
+      {"mode": {"type": "string", "enum": ["bridge", "system"], "description": "bridge 游戏内截图（默认）/ system 系统截图"},
+       "stable": d(BOOL, "隐藏 GM 按钮并冻结画面后再截，默认 true"),
+       "scale": d(NUM, "返回图缩放比例，默认 0.5"), "name": d(STR, "文件名前缀")}, read_only=True)
+def t_shot_take(session_id, mode="bridge", stable=True, scale=0.5, name=None):
+    s = _s(session_id)
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", name or f"shot_{int(time.time() * 1000)}")
+    os.makedirs(s.out_dir, exist_ok=True)
+    with s.lock:
+        if mode == "system":
+            local = s.device.screencap(os.path.join(s.out_dir, name + "_sys.png"))
+        else:
+            froze = hid = False
+            try:
+                if stable:
+                    if "hide" not in s.undo:
+                        for pat in s.prof.get("hide") or []:
+                            s.br.hide(pat)
+                            hid = True
+                    if "freeze" not in s.undo:
+                        s.br.freeze()
+                        froze = True
+                shot = s.br.screenshot(name)
+                local = B.pull_shot(s.device, shot, s.out_dir)
+            finally:
+                if froze:
+                    s.br.unfreeze()
+                if hid:
+                    s.br.show("")
+    img, dims = _image_content(local, scale)
+    meta = {"path": local, "mode": mode}
+    if dims:
+        meta.update({"original": f"{dims[0]}x{dims[1]}", "returned": f"{dims[2][0]}x{dims[2][1]}",
+                     "hint": "sys_tap 归一化坐标 = 返回图像素 / 返回图宽高"})
+    return [img, {"type": "text", "text": json.dumps(meta, ensure_ascii=False)}]
+
+
+def _xy(s, x, y, space):
+    if space == "physical":
+        w, h = s.device.view_size()
+        return x / float(w), y / float(h)
+    return x, y
+
+
+def _sys(s, cmd, args, fn):
+    with s.lock:
+        S.renew_lease(s.serial, s.id, s.lease_hours)
+        r = fn()
+    s.flow.append({"t": round(time.time(), 3), "cmd": cmd, "args": args, "ok": True})
+    return r
+
+
+SPACE = {"type": "string", "enum": ["normalized", "physical"], "description": "normalized（默认，0~1，原点左上）或 physical（物理像素）"}
+
+
+@tool("sys_tap", "系统点按", "系统级点按（adb input / WDA，不经过游戏的 UI 事件）。用于：局内 3D 物品、系统弹窗、广告关闭按钮、ui_click 点不到的地方。"
+      "坐标约定见 guide('coords')。", {"x": d(NUM, "横坐标（按 space 解释）"), "y": d(NUM, "纵坐标（按 space 解释）"), "space": SPACE}, ["x", "y"])
+def t_sys_tap(session_id, x, y, space="normalized"):
+    s = _s(session_id)
+    return {"tapped_px": _sys(s, "sys_tap", f"{x},{y} {space}", lambda: s.device.tap(*_xy(s, x, y, space)))}
+
+
+@tool("sys_swipe", "系统滑动", "系统级滑动（列表滚动、拖动）。坐标约定同 sys_tap。",
+      {"x0": d(NUM, "起点横坐标"), "y0": d(NUM, "起点纵坐标"), "x1": d(NUM, "终点横坐标"), "y1": d(NUM, "终点纵坐标"),
+       "ms": d(INT, "时长毫秒，默认 300"), "space": SPACE}, ["x0", "y0", "x1", "y1"])
+def t_sys_swipe(session_id, x0, y0, x1, y1, ms=300, space="normalized"):
+    s = _s(session_id)
+
+    def go():
+        a, b = _xy(s, x0, y0, space), _xy(s, x1, y1, space)
+        return s.device.swipe(a[0], a[1], b[0], b[1], ms)
+    return {"swiped_px": _sys(s, "sys_swipe", f"{x0},{y0}->{x1},{y1} {space}", go)}
+
+
+@tool("sys_input", "系统按键 / 输入", "Android 系统输入：keycode 按系统键（4 返回、3 Home、66 回车）；text 向当前输入框输入 ASCII 文本（如 GM 数字框的值）。"
+      "二选一。注意：GM 数字框输入时按返回会取消输入。锁屏时拒绝；不用于任何密码 / PIN。iOS 不支持。",
+      {"keycode": d(INT, "系统键码"), "text": d(STR, "要输入的 ASCII 文本，不含 shell 特殊字符")})
+def t_sys_input(session_id, keycode=None, text=None):
+    s = _s(session_id)
+    if s.platform != "android":
+        raise S.QAError("unsupported", "iOS 没有系统按键和命令行文本输入，点界面上的按钮")
+    if (keycode is None) == (text is None):
+        raise S.QAError("bad_args", "keycode 和 text 二选一")
+    if keycode is not None:
+        return _sys(s, "sys_key", str(keycode), lambda: s.device.key(int(keycode)) or {"ok": True})
+    if not text.isascii() or any(c in text for c in "\"'`$\\;&|<>"):
+        raise S.QAError("bad_args", "只接受不含 shell 特殊字符的 ASCII 文本")
+    if s.device.keyguard_showing():
+        raise S.QAError("write_denied", "设备锁屏中，拒绝输入（不代输 PIN / 密码），请用户解锁")
+    return _sys(s, "sys_text", text, lambda: s.device.text(text) or {"ok": True})
+
+
+@tool("app_control", "应用控制", "控制游戏进程。op：launch 拉起并重连 / stop 杀进程（设置类改动至少等 30 秒再杀，否则可能没存盘）/ "
+      "foreground 拉回前台（看完隐私协议、外链跳到浏览器后用，可带 close_package 顺手关掉浏览器）/ "
+      "reconnect 重连桥（relaunch=true 时先杀再拉起）/ install 覆盖安装 path 指定的包（保留存档，装完自动重连）。"
+      "杀进程或重装后，冻结 / 隐藏 / BI 旁听等桥侧状态随之失效。",
+      {"op": {"type": "string", "enum": ["launch", "stop", "foreground", "reconnect", "install"], "description": "操作"},
+       "relaunch": d(BOOL, "reconnect / launch 时先杀进程"), "close_package": d(STR, "foreground 时顺手 force-stop 的包名"),
+       "path": d(STR, "install 的包路径（本机）"), "timeout_s": d(INT, "等就绪的秒数，默认 180")}, ["op"])
+def t_app_control(session_id, op, relaunch=False, close_package=None, path=None, timeout_s=180):
+    s = _s(session_id)
+    old = set(s.features)
+    if op == "stop":
+        with s.lock:
+            S.renew_lease(s.serial, s.id, s.lease_hours)
+            s.device.force_stop()
+            s.br.close()
+            s.undo.clear()
+        return {"ok": True, "next": "app_control(op='launch') 重新拉起"}
+    if op == "foreground":
+        with s.lock:
+            if close_package and s.platform == "android":
+                s.device.force_stop(close_package)
+            s.device.launch()
+            time.sleep(2)
+            return {"foreground": s.device.foreground(), "is_game": s.device.is_foreground()}
+    if op == "install":
+        if not path:
+            raise S.QAError("bad_args", "install 需要 path")
+        with s.lock:
+            S.renew_lease(s.serial, s.id, s.lease_hours)
+            out = s.device.install(os.path.abspath(os.path.expanduser(path)))
+            s.undo.clear()
+        relaunch = True
+    elif op == "launch" and not relaunch:
+        with s.lock:
+            s.device.launch()
+    elif op not in ("launch", "reconnect"):
+        raise S.QAError("bad_args", f"未知 op {op}")
+    ping = s.reconnect(timeout_s=timeout_s, relaunch=relaunch)
+    r = {"ping": ping, "commands": _commands(s.features)}
+    if op == "install":
+        r["install_output"] = out.strip()[-300:]
+    if set(s.features) != old:
+        r["capabilities_changed"] = True
+        notify_list_changed()
+    return r
+
+
+# ---------------------------------------------------------------- qa 层
+@tool("qa_doctor", "配置自检", "把项目配置里的每个表达式在真机上求值一遍，确认数值探针、时间、BI、事件总线、弹窗规则都能用。"
+      "新包第一次测、或其他 qa_* 工具报错时先跑它。", read_only=True, idempotent=True)
+def t_qa_doctor(session_id):
+    s = _s(session_id)
+    with s.lock:
+        r = s.qa.doctor()
+    return {"pass": sum(1 for _, ok, _ in r if ok), "fail": sum(1 for _, ok, _ in r if not ok),
+            "items": [{"name": n, "ok": ok, "note": note} for n, ok, note in r]}
+
+
+@tool("qa_popups", "列弹窗", "列出当前弹窗，包括按项目规则不该关的（带原因，如领奖弹窗关了会发奖）。", read_only=True, idempotent=True)
+def t_qa_popups(session_id):
+    s = _s(session_id)
+    with s.lock:
+        return {"popups": s.qa.popups()}
+
+
+@tool("qa_settle", "清场", "按项目规则逐个关掉可关的弹窗（最多 max_close 个），回到当前界面的主界面。领奖等不该关的弹窗会跳过并说明。ui_click 报 occluded 时先用它。",
+      {"max_close": d(INT, "最多关几个，默认 20")})
+def t_qa_settle(session_id, max_close=20):
+    s = _s(session_id)
+    with s.lock:
+        return {"closed": s.qa.settle(max_close=max_close)}
+
+
+@tool("qa_probes", "读数值探针", "同一帧读项目定义的数值探针（如 coins 金币、energy 体力、level_raw 关卡、server_time_ms 服务器时间）。"
+      "不带 names 读全部；返回里的 available 是本项目全部探针名。", {"names": {"type": "array", "items": STR, "description": "探针名列表"}},
+      read_only=True, idempotent=True)
+def t_qa_probes(session_id, names=None):
+    s = _s(session_id)
+    with s.lock:
+        v = s.qa.probes(names or None)
+    return {"values": v, "available": sorted((s.prof.get("probes") or {}).keys())}
+
+
+@tool("qa_perf", "性能采样", "性能：桥侧帧时间 / FPS / 内存 / 渲染统计 + 系统侧 PSS 内存 / CPU / 电池温度。", read_only=True)
+def t_qa_perf(session_id):
+    s = _s(session_id)
+    with s.lock:
+        return s.qa.perf()
+
+
+@tool("qa_time", "服务器时间", "游戏里的服务器时间。op：status 查看 / shift 设相对真实时间的总偏移秒数（不是累加；写操作，需 test_account；"
+      "关会话自动复原）/ reset 复原。测跨天、活动到期、倒计时用。",
+      {"op": {"type": "string", "enum": ["status", "shift", "reset"], "description": "操作"}, "seconds": d(NUM, "shift 的总偏移秒数，1 天 = 86400")}, ["op"])
+def t_qa_time(session_id, op, seconds=0):
+    s = _s(session_id)
+    with s.lock:
+        if op == "shift":
+            return s.qa.time_shift(seconds=seconds)
+        if op == "reset":
+            return s.qa.time_reset()
+        return s.qa.time_status()
+
+
+@tool("qa_events", "抓 BI / 事件", "旁听 BI 埋点（kind=bi，已解码，事件名 + 参数）或 SDK 事件总线（kind=bus）。"
+      "边操作边抓：op=start → 用别的工具操作游戏 → op=since（增量，自动接着上次）→ op=stop；op=watch 阻塞 seconds 秒收集。"
+      "start 后关会话会自动 stop。grep 按正则过滤事件。",
+      {"kind": {"type": "string", "enum": ["bi", "bus"], "description": "bi 埋点 / bus SDK 事件总线"},
+       "op": {"type": "string", "enum": ["start", "since", "stop", "watch"], "description": "操作"},
+       "seconds": d(NUM, "watch 的时长，默认 30"), "since": d(INT, "since 的起点，默认接着上次"), "grep": d(STR, "正则过滤")},
+      ["kind", "op"], read_only=True)
+def t_qa_events(session_id, kind, op, seconds=30, since=None, grep=None):
+    s = _s(session_id)
+    start, fetch, stop = (s.qa.bi_start, s.qa.bi_since, s.qa.bi_stop) if kind == "bi" else (s.qa.bus_start, s.qa.bus_since, s.qa.bus_stop)
+    attr = f"_{kind}_next"
+
+    def filt(evs):
+        if grep:
+            rx = re.compile(grep)
+            evs = [e for e in evs if rx.search(json.dumps(e, ensure_ascii=False))]
+        return evs
+
+    if op == "start":
+        st = start()
+        setattr(s, attr, st if isinstance(st, int) else st.get("next", 0))
+        return {"started": True, "info": None if isinstance(st, int) else st}
+    if op == "stop":
+        return {"stopped": stop()}
+    if op == "since":
+        if kind not in s.undo:
+            raise S.QAError("bad_args", f"{kind} 还没 start")
+        r = fetch(getattr(s, attr, 0) if since is None else since)
+        setattr(s, attr, r.get("next", 0))
+        evs = filt(r.get("events") or [])
+        return {"next": r.get("next"), "count": len(evs), "events": evs[-300:]}
+    was_on = kind in s.undo
+    if not was_on:
+        st = start()
+        setattr(s, attr, st if isinstance(st, int) else st.get("next", 0))
+    cur, events, end = getattr(s, attr, 0), [], time.time() + float(seconds)
+    try:
+        while True:
+            r = fetch(cur)
+            events += r.get("events") or []
+            cur = r.get("next", cur)
+            if time.time() >= end:
+                break
+            time.sleep(0.5)
+    finally:
+        setattr(s, attr, cur)
+        if not was_on:
+            stop()
+    events = filt(events)
+    return {"count": len(events), "events": events[-300:]}
+
+
+@tool("qa_storage", "存档对比", "找「做一个动作后哪些存档字段变了」：op=snapshot 存一份快照（返回 snapshot_id）→ 操作游戏 → op=diff 对比，"
+      "返回变化的路径、旧值、新值和数值增减。设备号、邮箱、token 默认打码。不知道某个数值存在哪时用它。",
+      {"op": {"type": "string", "enum": ["snapshot", "diff"], "description": "操作"}, "snapshot_id": d(STR, "diff 时必填"), "name": d(STR, "只看某个存档")},
+      ["op"], read_only=True)
+def t_qa_storage(session_id, op, snapshot_id=None, name=None):
+    s = _s(session_id)
+    snaps = s.__dict__.setdefault("_snaps", {})
+    if op == "snapshot":
+        with s.lock:
+            sid = f"snap{len(snaps) + 1}"
+            snaps[sid] = s.br.storage_dump(name)
+        return {"snapshot_id": sid}
+    before = snaps.get(snapshot_id)
+    if before is None:
+        raise S.QAError("bad_args", f"没有快照 {snapshot_id}", snapshots=list(snaps))
+    with s.lock:
+        after = s.br.storage_dump(name)
+    diff = B.storage_diff(before, after)
+    return {"changes": [{"path": p, "old": a, "new": b} for p, a, b in diff[:300]], "count": len(diff),
+            "numeric": [{"path": p, "delta": x} for p, x in B.numeric_deltas(diff)]}
+
+
+@tool("qa_snippet", "执行 C# 片段", "在真机上编译并执行一段 C#（HybridCLR 包才行）。方法体写法：`return 表达式;`，参数名 input。"
+      "能执行任意代码，属于写操作，需 test_account。只读的成员访问优先用 bridge_call reflect。",
+      {"code": d(STR, "C# 方法体或完整 Snippet 类"), "input": {"description": "传给 Run(object input) 的参数"}}, ["code"])
+def t_qa_snippet(session_id, code, input=None):
+    s = _s(session_id)
+    with s.lock:
+        return s.qa.snippet(code, input=input, profile_name=s.project, prof=s.prof, platform=s.platform)
+
+
+# ---------------------------------------------------------------- 功能说明书（§14）
+@tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。",
+      {"project": d(STR, "项目名")}, ["project"], session=False, read_only=True, idempotent=True)
+def t_feature_list(project):
+    return {"project": project, "features": P.list_features(project), "dirs": P.feature_dirs(project)}
+
+
+@tool("feature_brief", "读功能说明书", "读一份功能说明书：入口、开启条件、配置表、造数步骤（GM / 改时间）、要核对的 BI、已知限制。"
+      "每个字段带 basis：confirmed（有确认人，可当期望值判通过 / 失败）/ unconfirmed（只能当实现参考，测试点标「探索」）/ plain（未标来源，按 unconfirmed 对待）。"
+      "测试流程见 guide('feature_test')。",
+      {"project": d(STR, "项目名"), "name": d(STR, "功能名，见 feature_list")}, ["project", "name"], session=False, read_only=True, idempotent=True)
+def t_feature_brief(project, name):
+    return P.load_feature(project, name)
+
+
+# ---------------------------------------------------------------- prompts（§13.3）
+PROMPTS = {
+    "smoke_run": ("跑一轮冒烟", [("project", "项目名", True), ("serial", "设备序列号，可省略", False)],
+                  "在 {project} 上跑一轮冒烟测试{serial_text}。步骤：guide() → session_open → qa_doctor → ui_state + shot_take 确认在大厅 → qa_settle 清场 → "
+                  "qa_probes 记录金币 / 体力 / 关卡 → 进一关再退出（ui_click / sys_tap）→ logs_read(grep='Exception|Error') 查异常 → session_close。"
+                  "报告按 guide('report') 写，异常日志原文贴出。"),
+    "bug_repro": ("复现 bug 并留证", [("project", "项目名", True), ("bug", "bug 描述或工单号", True)],
+                  "在 {project} 上复现这个问题：{bug}。先 guide() 和 guide('safety')。session_open 后：qa_events(kind=bi, op=start) 开旁听 → 按描述一步步操作，"
+                  "每个关键步骤 shot_take 留证 → 出现问题时立刻 logs_read 和 qa_events(op=since) 收集证据 → session_close。"
+                  "报告写：能否复现、复现率、最短复现步骤（含用过的 GM）、截图路径、相关日志原文。复现不了也写清尝试过的路径。"),
+    "gm_value_check": ("核对 GM 改数值", [("project", "项目名", True), ("what", "要改的数值，如「金币 +100」", True)],
+                       "在 {project} 上用 GM 做「{what}」并核对结果。session_open → qa_probes 记录前值 → qa_storage(op=snapshot) → gm_list 找对应 GM（方法不带参数，先给同分类 property 赋值再调方法；分清「设为」和「增加」）→ gm 调用 → "
+                       "logs_read(grep=...) 看 GM 结果 → qa_probes 记录后值 → qa_storage(op=diff) 看存档哪些字段变了 → shot_take 留证 → session_close。"
+                       "结论写前值、后值、差值是否等于预期，以及存档里变化的路径。"),
+    "feature_test": ("按功能说明书测一个功能", [("project", "项目名", True), ("feature", "功能名，见 feature_list", True)],
+                     "按功能说明书测试 {project} 的 {feature}。严格按 guide('feature_test') 的六步：feature_brief 读需求 → 只用 basis=confirmed 的字段、需求文档、配置表算期望 → "
+                     "列测试计划（条件 / 操作 / 期望 / 依据，没依据标「探索」）→ 先把计划给我确认 → 执行 → 逐条出报告。"
+                     "猜出来的期望不能当结论；需求和配置对不上时单列，不判哪边对。"),
+}
+
+
+def prompts_list():
+    return [{"name": n, "title": t, "description": t,
+             "arguments": [{"name": a, "description": dd, "required": r} for a, dd, r in args]} for n, (t, args, _) in PROMPTS.items()]
+
+
+def prompts_get(name, arguments):
+    if name not in PROMPTS:
+        raise S.QAError("not_found", f"没有模板 {name}")
+    title, args, tpl = PROMPTS[name]
+    a = dict(arguments or {})
+    for an, _, req in args:
+        if req and not a.get(an):
+            raise S.QAError("bad_args", f"模板 {name} 缺参数 {an}")
+        a.setdefault(an, "")
+    a["serial_text"] = f"（设备 {a['serial']}）" if a.get("serial") else ""
+    return {"description": title, "messages": [{"role": "user", "content": {"type": "text", "text": tpl.format(**a)}}]}
+
+
+# ---------------------------------------------------------------- 资源
+def resources_list():
+    res = [{"uri": "device-qa://docs/" + fn, "name": fn, "mimeType": "text/markdown", "description": "AI 真机自动化测试手册"} for fn in _doc_files()]
+    for p in P.list_projects():
+        for f in P.list_features(p["name"]):
+            res.append({"uri": f"device-qa://features/{p['name']}/{f['name']}", "name": f"{p['name']} / {f.get('title') or f['name']}",
+                        "mimeType": "application/json", "description": "功能说明书 feature_brief"})
+    with SESSIONS_LOCK:
+        for s in SESSIONS.values():
+            res.append({"uri": f"device-qa://session/{s.id}/flow", "name": f"{s.id} 操作流水", "mimeType": "application/json",
+                        "description": f"{s.project} @ {s.serial} 的调用记录，写报告复现步骤用"})
+    return res
+
+
+def resources_read(uri):
+    m = re.match(r"device-qa://docs/(.+)$", uri)
+    if m:
+        p = _doc_files().get(m.group(1))
+        if p:
+            with open(p, encoding="utf-8") as f:
+                return {"uri": uri, "mimeType": "text/markdown", "text": f.read()}
+    m = re.match(r"device-qa://features/([^/]+)/(.+)$", uri)
+    if m:
+        return {"uri": uri, "mimeType": "application/json",
+                "text": json.dumps(P.load_feature(m.group(1), m.group(2)), ensure_ascii=False, indent=1)}
+    m = re.match(r"device-qa://session/([^/]+)/flow$", uri)
+    if m:
+        s = SESSIONS.get(m.group(1))
+        if s:
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(s.flow, ensure_ascii=False, default=str)}
+    raise S.QAError("not_found", f"没有资源 {uri}")
+
+
+# ---------------------------------------------------------------- 协议
+def _send(msg):
+    line = json.dumps(msg, ensure_ascii=False, default=str)
+    with _out_lock:
+        _out.write(line + "\n")
+        _out.flush()
+
+
+def notify_list_changed():
+    """能力变了（装了新包 / 重连后 features 不同）时通知客户端重新拉工具列表（§13.2）。"""
+    _send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+
+
+def _err_payload(e):
+    if isinstance(e, S.QAError):
+        p = {"ok": False, "code": e.code, "error": e.msg, **({"data": e.data} if e.data else {})}
+    elif isinstance(e, B.BridgeError):
+        p = {"ok": False, "code": e.code, "error": str(e)}
+    elif isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError):
+        p = {"ok": False, "code": "bad_args", "error": str(e)}
+    elif isinstance(e, FileNotFoundError):
+        p = {"ok": False, "code": "not_found", "error": str(e)}
+    elif isinstance(e, (ConnectionError, OSError, TimeoutError)):
+        p = {"ok": False, "code": "env_error", "error": f"{type(e).__name__}: {e}"}
+    else:
+        p = {"ok": False, "code": "internal", "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
+    hint, nxt = HINTS.get(p["code"], HINTS["failed"])
+    p.setdefault("hint", hint)
+    p.setdefault("next_tools", nxt)
+    return p
+
+
+def _err_result(payload):
+    return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}], "isError": True}
+
+
+def call_tool(name, arguments):
+    t = TOOLS.get(name)
+    if not t:
+        return _err_result(_err_payload(S.QAError("unknown_tool", f"没有工具 {name}")))
+    try:
+        r = t["fn"](**(arguments or {}))
+        if isinstance(r, list) and r and isinstance(r[0], dict) and r[0].get("type") in ("image", "text"):
+            return {"content": r}
+        return {"content": [{"type": "text", "text": json.dumps(r, ensure_ascii=False, default=str)}]}
+    except TypeError as e:
+        if "argument" in str(e):
+            return _err_result(_err_payload(S.QAError("bad_args", str(e))))
+        return _err_result(_err_payload(e))
+    except Exception as e:  # noqa: BLE001
+        return _err_result(_err_payload(e))
+
+
+def tools_list():
+    return [{"name": n, "title": t["title"], "description": t["desc"], "inputSchema": t["schema"], "annotations": t["annotations"]}
+            for n, t in TOOLS.items()]
+
+
+def handle(msg):
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method is None:
+        return None   # 客户端发来的响应，不处理
+    try:
+        if method == "initialize":
+            want = params.get("protocolVersion")
+            result = {"protocolVersion": want if want in PROTOCOLS else PROTOCOLS[0],
+                      "capabilities": {"tools": {"listChanged": True}, "resources": {"listChanged": False}, "prompts": {"listChanged": False}},
+                      "serverInfo": {"name": "device-qa", "title": "真机自动化测试", "version": VERSION}, "instructions": INSTRUCTIONS}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": tools_list()}
+        elif method == "tools/call":
+            result = call_tool(params.get("name"), params.get("arguments"))
+        elif method == "resources/list":
+            result = {"resources": resources_list()}
+        elif method == "resources/templates/list":
+            result = {"resourceTemplates": [{"uriTemplate": "device-qa://features/{project}/{name}", "name": "功能说明书", "mimeType": "application/json"}]}
+        elif method == "resources/read":
+            result = {"contents": [resources_read(params.get("uri", ""))]}
+        elif method == "prompts/list":
+            result = {"prompts": prompts_list()}
+        elif method == "prompts/get":
+            result = prompts_get(params.get("name"), params.get("arguments"))
+        elif method.startswith("notifications/"):
+            return None
+        else:
+            if mid is None:
+                return None
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"未知方法 {method}"}}
+    except Exception as e:  # noqa: BLE001
+        if mid is None:
+            return None
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602 if isinstance(e, S.QAError) else -32603, "message": str(e)}}
+    if mid is None:
+        return None
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def close_all():
+    with SESSIONS_LOCK:
+        items = list(SESSIONS.values())
+        SESSIONS.clear()
+    for s in items:
+        try:
+            s.close(restore=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    pool = ThreadPoolExecutor(max_workers=8)
+
+    def run(msg):
+        resp = handle(msg)
+        if resp is not None:
+            _send(resp)
+
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON 解析失败"}})
+                continue
+            for m in (msg if isinstance(msg, list) else [msg]):
+                if m.get("method") in ("initialize", "tools/list", "ping", "prompts/list"):
+                    run(m)            # 握手类同步处理，保证顺序
+                else:
+                    pool.submit(run, m)
+    finally:
+        pool.shutdown(wait=True)
+        close_all()
+
+
+if __name__ == "__main__":
+    main()

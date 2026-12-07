@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""读项目配置（profile，三层：桥协议 / 框架层（多个项目共用的 SDK）/ 项目层），处理 extends。
+
+合并规则：extends 里的配置按顺序先合并，自己的最后合并；字典逐键深合并，其余（列表、标量）整体覆盖。
+`doc` / `layer` / `name` / `extends` / `root` 这类元信息不往下传。
+
+配置目录查找顺序（先找到先用，见 profile_dirs）：
+  1. 环境变量 DEVICE_QA_PROFILES（多个用 os.pathsep 分隔）；
+  2. 当前工作目录所在 git 仓库里的约定位置 PROJECT_PROFILE_DIRS（MCP 服务由 Claude Code 在项目目录里拉起，零配置即可找到）；
+  3. 本仓库 profiles/（只放框架层这类跨项目共用的配置）。
+项目根（配置表、Unity 工程、功能说明书扫描路径都相对它）：配置里的 `root`（相对配置文件所在目录），
+没写就取配置文件所在的 git 仓库根。见 project_root。
+"""
+import functools
+import json
+import os
+import re
+import subprocess
+
+TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+PROFILE_DIR = os.path.join(TOOL_DIR, "profiles")
+PROJECT_PROFILE_DIRS = (os.path.join(".device-qa", "profiles"), os.path.join("Tools", "device_qa", "profiles"))
+_META = ("doc", "layer", "name", "extends", "root")
+
+
+@functools.lru_cache(maxsize=64)
+def _git_top(path):
+    d = path if os.path.isdir(path) else os.path.dirname(path)
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        return os.path.abspath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def profile_dirs(cwd=None):
+    """配置目录列表（先找到先用）：DEVICE_QA_PROFILES → 当前 git 仓库的约定位置 → 本仓库 profiles/。"""
+    dirs = [d for d in os.environ.get("DEVICE_QA_PROFILES", "").split(os.pathsep) if d]
+    dirs = [os.path.abspath(os.path.expanduser(d)) for d in dirs]
+    if os.environ.get("DEVICE_QA_NO_AUTODISCOVER") != "1":
+        top = _git_top(os.path.abspath(cwd or os.getcwd()))
+        if top and top != _git_top(TOOL_DIR):
+            dirs += [os.path.join(top, rel) for rel in PROJECT_PROFILE_DIRS if os.path.isdir(os.path.join(top, rel))]
+    out = []
+    for d in dirs + [PROFILE_DIR]:
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def project_root(prof):
+    """项目根目录：配置里的 root（相对配置文件目录，可写绝对路径）→ 配置文件所在 git 仓库根 → 配置文件目录。"""
+    base = prof.get("_dir") or os.getcwd()
+    root = prof.get("_root")
+    if root:
+        return os.path.abspath(os.path.join(base, os.path.expanduser(root)))
+    return _git_top(base) or base
+
+
+def default_project():
+    """命令行没给 --profile 时用：环境变量 DEVICE_QA_PROJECT；否则可用项目恰好只有一个就用它；都不满足返回 None。"""
+    env = os.environ.get("DEVICE_QA_PROJECT")
+    if env:
+        return env
+    projs = [p for p in list_projects() if not p.get("error")]
+    return projs[0]["name"] if len(projs) == 1 else None
+
+
+def require_project(name=None):
+    name = name or default_project()
+    if not name:
+        names = ", ".join(p["name"] for p in list_projects() if not p.get("error")) or "（无）"
+        raise SystemExit(f"没指定项目：用 --profile <项目> 或环境变量 DEVICE_QA_PROJECT。当前能找到的项目：{names}")
+    return name
+
+
+def _path(name_or_path):
+    if os.path.isfile(name_or_path):
+        return name_or_path
+    fn = name_or_path if name_or_path.endswith(".json") else name_or_path + ".json"
+    tried = []
+    for d in profile_dirs():
+        p = os.path.join(d, fn)
+        if os.path.isfile(p):
+            return p
+        tried.append(p)
+    raise FileNotFoundError(f"找不到配置 {name_or_path}（查过 {', '.join(tried)}）")
+
+
+def list_projects():
+    """可以开会话的项目：带 package 的配置（第 2 层框架配置没有包名，不算项目）。返回 [{name, package, path}]。"""
+    out, seen = [], set()
+    for d in profile_dirs():
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            name = fn[:-5] if fn.endswith(".json") else None
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            try:
+                prof = load(os.path.join(d, fn))
+            except Exception as e:  # noqa: BLE001
+                out.append({"name": name, "path": os.path.join(d, fn), "error": str(e)})
+                continue
+            if prof.get("package"):
+                out.append({"name": prof["name"], "package": prof["package"], "path": os.path.join(d, fn),
+                            "adapter": (prof.get("bridge") or {}).get("adapter"), "allow_write": bool(prof.get("allow_write"))})
+    return out
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load(name_or_path, _seen=None):
+    """返回合并后的配置字典；额外带 `_chain`（实际合并的配置名，基础在前）。"""
+    _seen = _seen or []
+    path = _path(name_or_path)
+    if path in _seen:
+        raise ValueError("配置 extends 成环：" + " → ".join(_seen + [path]))
+    with open(path, encoding="utf-8") as f:
+        own = json.load(f)
+    merged, chain = {}, []
+    for parent in own.get("extends") or []:
+        p = load(parent, _seen + [path])
+        chain += [c for c in p.pop("_chain") if c not in chain]
+        p.pop("_dir", None)
+        p.pop("_root", None)
+        merged = _merge(merged, p)
+    merged = _merge(merged, {k: v for k, v in own.items() if k not in _META})
+    merged["name"] = own.get("name") or os.path.splitext(os.path.basename(path))[0]
+    merged["_chain"] = chain + [merged["name"]]
+    merged["_dir"] = os.path.dirname(os.path.abspath(path))   # 项目根按"最外层"配置文件的位置解析
+    merged["_root"] = own.get("root")
+    return merged
+
+
+# ---------------------------------------------------------------- 功能说明书 feature_brief（docs 09 §14）
+# 路径：<配置目录>/features/<项目>/<功能>.json，配置目录查找规则同 profile。
+# 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|code|device,
+# "confirmed_by": "确认人", "ref": "依据（表名+行 / 需求章节）", "impl_note": "代码里的实现（只作参考）"}。
+# basis：confirmed_by 非空 → confirmed（可当期望值判通过 / 失败）；否则 unconfirmed / plain（只能当实现参考，测试点标「探索」）。
+_FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema")
+
+
+def feature_dirs(project):
+    return [os.path.join(d, "features", project) for d in profile_dirs()]
+
+
+def list_features(project):
+    out, seen = [], set()
+    for d in feature_dirs(project):
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".json") or fn[:-5] in seen:
+                continue
+            seen.add(fn[:-5])
+            try:
+                f = load_feature(project, fn[:-5])
+                out.append({"name": f["name"], "title": f.get("title"), "status": f.get("status"),
+                            "confirmed": len(f["confirmed"]), "unconfirmed": len(f["unconfirmed"]), "path": f["path"]})
+            except Exception as e:  # noqa: BLE001
+                out.append({"name": fn[:-5], "error": str(e), "path": os.path.join(d, fn)})
+    return out
+
+
+def load_feature(project, name):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or ""):
+        raise ValueError(f"功能名只能是字母数字和 _ . -：{name!r}")
+    for d in feature_dirs(project):
+        p = os.path.join(d, name + ".json")
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                raw = json.load(f)
+            fields, confirmed, unconfirmed = {}, [], []
+            for k, v in raw.items():
+                if k in _FEATURE_META:
+                    continue
+                if isinstance(v, dict) and "value" in v and ("source" in v or "confirmed_by" in v):
+                    basis = "confirmed" if v.get("confirmed_by") else "unconfirmed"
+                    fields[k] = {**v, "basis": basis}
+                else:
+                    basis = "plain"
+                    fields[k] = {"value": v, "basis": basis}
+                (confirmed if basis == "confirmed" else unconfirmed).append(k)
+            return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
+                    "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
+                    "confirmed": confirmed, "unconfirmed": unconfirmed,
+                    "rule": "只有 basis=confirmed 的字段可当期望值判通过 / 失败；其余只能当实现参考，对应测试点标「探索」"}
+    raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(feature_dirs(project))}）")
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1:
+        prof = load(sys.argv[1])
+        prof["_project_root"] = project_root(prof)
+        print(json.dumps(prof, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps({"profile_dirs": profile_dirs(), "projects": list_projects()}, ensure_ascii=False, indent=2))

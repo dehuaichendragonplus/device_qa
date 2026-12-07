@@ -1,0 +1,16 @@
+{
+  "name": "daily_chest",
+  "title": "每日宝箱（虚构示例）",
+  "project": "demo",
+  "status": "draft",
+  "updated": "2026-01-01",
+  "doc": "功能说明书示例：活动和数值都是虚构的，只演示字段写法。只有 confirmed_by 非空的字段能当期望值。",
+  "entry": {"value": {"ui": "UIRoot/Canvas/Main/DailyChestButton", "note": "节点路径请真机 ui_tree 核对"}, "source": "code", "confirmed_by": ""},
+  "open_condition": {"value": "通过第 10 关后开启", "source": "requirement", "confirmed_by": "策划某某", "ref": "需求文档 §2.1"},
+  "rules": {"value": "每天 0 点（服务器时间）刷新，每天可领 1 次", "source": "requirement", "confirmed_by": "", "ref": "需求文档 §2.2"},
+  "rewards": {"value": null, "source": "code", "confirmed_by": "", "impl_note": "代码里按 tbdailychest.json 的 RewardId 发奖，请策划确认奖励表"},
+  "config_tables": [{"table": "tbdailychest", "key_fields": {"UnlockLevel": "开启关卡（待确认）", "RewardId": "奖励 id（待确认）"}}],
+  "setup": {"value": [{"gm": ["Progress", "SetLevel"], "why": "把关卡调到 10 关以上开窗"}, {"time_shift_days": 1, "why": "验证跨天刷新"}], "source": "device", "confirmed_by": ""},
+  "bi": {"value": [{"event": "daily_chest_claim", "when": "领取时"}], "source": "requirement", "confirmed_by": ""},
+  "known_limits": ["奖励若含广告翻倍，真机上广告可能不出，记为环境限制"]
+}
