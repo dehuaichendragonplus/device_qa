@@ -127,10 +127,8 @@ class QA:
         return res["values"]
 
     def config_table(self, name):
-        """读工程里的配置表产物（profile.config_tables 目录下的 JSON），name 不带扩展名，如 tbitem。"""
-        d = os.path.join(P.project_root(self.prof), self.prof["config_tables"])
-        with open(os.path.join(d, name if name.endswith(".json") else name + ".json"), encoding="utf-8") as f:
-            return json.load(f)
+        """读工程里的配置表产物（profile.config_tables 目录下的 JSON，可在子目录），返回行列表。name 不带扩展名，如 tbitem；对象型文件写 表.节。"""
+        return P.config_rows(P.config_base(self.prof), name[:-5] if name.endswith(".json") else name)
 
     # ---------- 时间 ----------
     def time_shift(self, seconds=0, days=0, hours=0):

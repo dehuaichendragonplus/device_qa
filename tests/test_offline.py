@@ -516,6 +516,17 @@ class TestFeatureBrief(unittest.TestCase):
                        "test_points": [{"id": "t", "expect": {"from_config": {"table": "tby", "field": "A"}}}]}, f)
         b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w"})["content"][0]["text"])
         self.assertEqual(len(b["config_warnings"]), 2, b["config_warnings"])
+        # 子目录里的表按文件名查；对象型文件用 表.节
+        os.makedirs(os.path.join(self.dir, "tables", "UserGroup"), exist_ok=True)
+        with open(os.path.join(self.dir, "tables", "UserGroup", "grp.json"), "w", encoding="utf-8") as f:
+            json.dump({"rules": [{"groupId": 1}, {"groupId": 2}], "presetconfig": []}, f)
+        self.assertIn({"table": "grp", "dir": "UserGroup", "sections": {"rules": 2, "presetconfig": 0}}, call({"project": "cfgdemo"})["tables"])
+        self.assertEqual(call({"project": "cfgdemo", "table": "grp.rules", "where": {"groupId": "2"}})["matched"], 1)
+        self.assertTrue(M.call_tool("config_table", {"project": "cfgdemo", "table": "grp.nope"})["isError"])
+        with open(os.path.join(self.dir, "features", "cfgdemo", "w2.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "w2", "config_tables": [{"table": "grp.rules", "key_fields": {"groupId": ""}}]}, f)
+        b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w2"})["content"][0]["text"])
+        self.assertEqual(b["config_warnings"], [])
 
     def test_brief_report(self):
         import brief_report

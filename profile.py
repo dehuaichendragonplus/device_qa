@@ -200,32 +200,98 @@ def _point_basis(tp):
     return "explore"
 
 
+# ---------------------------------------------------------------- 配置表产物
+# config_tables 目录下的 *.json，允许分子目录（按文件名查，文件名须全局唯一；重名时用 子目录/文件名 区分不了，直接报错）。
+# 表名写法：`表` 或 `表.节`——文件是对象（如 {"rules": [...], "presetconfig": [...]}）时用 `.节` 取其中一个列表；
+# 文件是对象且有 data 列表时 `表` 即取 data；其余对象当单行。
+_TABLE_RE = re.compile(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?")
+
+
+def config_base(prof):
+    rel = prof.get("config_tables")
+    return os.path.join(project_root(prof), rel) if rel else None
+
+
+def _config_index(base):
+    idx, dup = {}, set()
+    for root, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(files):
+            if fn.endswith(".json"):
+                k = fn[:-5]
+                if k in idx:
+                    dup.add(k)
+                idx.setdefault(k, os.path.join(root, fn))
+    return idx, dup
+
+
+def config_rows(base, table):
+    """读一张表，返回行列表；表不存在抛 FileNotFoundError。"""
+    if not _TABLE_RE.fullmatch(table or ""):
+        raise ValueError(f"表名只能是字母数字下划线（对象型文件可写 表.节）：{table!r}")
+    name, _, sect = table.partition(".")
+    idx, dup = _config_index(base)
+    if name in dup:
+        raise ValueError(f"配置目录下有多个 {name}.json，无法区分")
+    path = idx.get(name)
+    if not path:
+        raise FileNotFoundError(f"没有配置表 {name}（目录 {base}）；不带 table 调用可列出全部表名")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if sect:
+        if not isinstance(data, dict) or sect not in data:
+            raise FileNotFoundError(f"配置表 {name} 没有节 {sect}" + (f"（有 {sorted(data)}）" if isinstance(data, dict) else "（不是对象型文件）"))
+        data = data[sect]
+    elif isinstance(data, dict):
+        data = data.get("data") if isinstance(data.get("data"), list) else [data]
+    return data if isinstance(data, list) else [data]
+
+
+def config_tables(base):
+    """列出全部表：[{table, rows, dir, sections?}]。"""
+    out = []
+    idx, _ = _config_index(base)
+    for k, path in sorted(idx.items()):
+        e = {"table": k}
+        sub = os.path.relpath(os.path.dirname(path), base)
+        if sub != ".":
+            e["dir"] = sub
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                e["rows"] = len(data)
+            elif isinstance(data, dict) and not isinstance(data.get("data"), list) and any(isinstance(v, list) for v in data.values()):
+                e["sections"] = {sk: len(sv) for sk, sv in data.items() if isinstance(sv, list)}
+            else:
+                e["rows"] = len(data["data"]) if isinstance(data, dict) and isinstance(data.get("data"), list) else 1
+        except ValueError:
+            e["rows"] = None
+        out.append(e)
+    return out
+
+
 def _config_refs_check(project, raw):
     """核对说明书引用的配置表 / 字段 / where 键在当前表产物里是否存在（防写错字段、表结构改了没跟上）。读不到配置目录时返回空。"""
     try:
-        prof = load(project)
-        base = os.path.join(project_root(prof), prof.get("config_tables") or "")
+        base = config_base(load(project))
     except Exception:  # noqa: BLE001
         return []
-    if not prof.get("config_tables") or not os.path.isdir(base):
+    if not base or not os.path.isdir(base):
         return []
     cache, out = {}, []
 
     def fields_of(t):
         if t not in cache:
-            path = os.path.join(base, f"{t}.json")
             cache[t] = None
-            if re.fullmatch(r"[A-Za-z0-9_]+", t or "") and os.path.isfile(path):
-                try:
-                    with open(path, encoding="utf-8") as f:
-                        rows = json.load(f)
-                    names = set()
-                    for r in rows if isinstance(rows, list) else []:
-                        if isinstance(r, dict):
-                            names.update(r)
-                    cache[t] = names
-                except ValueError:
-                    pass
+            try:
+                names = set()
+                for r in config_rows(base, t):
+                    if isinstance(r, dict):
+                        names.update(r)
+                cache[t] = names
+            except (ValueError, FileNotFoundError):
+                pass
         return cache[t]
 
     def need(where, t, flds):

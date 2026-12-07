@@ -32,27 +32,35 @@ def scan_config(prof, kws):
     out = []
     if not os.path.isdir(d):
         return out
-    for p in sorted(glob.glob(os.path.join(d, "*.json"))):
-        name = os.path.basename(p)[:-5]
-        if not _kw_match(name, kws):
+    for p in sorted(glob.glob(os.path.join(d, "**", "*.json"), recursive=True)):
+        base_name = os.path.basename(p)[:-5]
+        if not _kw_match(base_name, kws) and not _kw_match(os.path.relpath(p, d), kws):
             continue
         try:
-            rows = json.load(open(p, encoding="utf-8"))
+            data = json.load(open(p, encoding="utf-8"))
         except ValueError:
             continue
-        rows = rows if isinstance(rows, list) else rows.get("data") if isinstance(rows, dict) else []
-        fields = {}
-        for r in rows or []:
-            if not isinstance(r, dict):
-                continue
-            for k, v in r.items():
-                f = fields.setdefault(k, {"values": [], "type": type(v).__name__})
-                key = json.dumps(v, ensure_ascii=False, sort_keys=True)
-                if key not in f["values"] and len(f["values"]) < 6:
-                    f["values"].append(key)
-        out.append({"table": name, "path": os.path.relpath(p, ROOT), "rows": len(rows or []),
-                    "fields": {k: {"type": v["type"], "sample_values": v["values"]} for k, v in fields.items()}})
+        if isinstance(data, dict) and not isinstance(data.get("data"), list) and any(isinstance(v, list) for v in data.values()):
+            parts = [(f"{base_name}.{k}", v) for k, v in data.items() if isinstance(v, list)]
+        else:
+            parts = [(base_name, data if isinstance(data, list) else data.get("data") if isinstance(data, dict) else [])]
+        for name, rows in parts:
+            out.append(_table_entry(name, p, rows))
     return out
+
+
+def _table_entry(name, p, rows):
+    fields = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        for k, v in r.items():
+            f = fields.setdefault(k, {"values": [], "type": type(v).__name__})
+            key = json.dumps(v, ensure_ascii=False, sort_keys=True)
+            if key not in f["values"] and len(f["values"]) < 6:
+                f["values"].append(key)
+    return {"table": name, "path": os.path.relpath(p, ROOT), "rows": len(rows or []),
+            "fields": {k: {"type": v["type"], "sample_values": v["values"]} for k, v in fields.items()}}
 
 
 _ATTR = re.compile(r'\[(\w+)\(([^)]*)\)\]')

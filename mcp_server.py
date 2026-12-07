@@ -717,36 +717,19 @@ def t_feature_brief(project, name):
 @tool("config_table", "读配置表", "只读查项目的配置表产物（项目配置 config_tables 目录下的 JSON，也就是 QA 手上的配置表）。"
       "不带 table：列出全部表名和行数；带 table：返回字段名和按 where 过滤后的行（where 是 {字段: 值}，按字符串相等比较；"
       "fields 只取部分字段）。feature_brief 里 basis=config 的期望值要用它读出实际表值再比，不要凭说明书里抄的数。",
-      {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase"),
+      {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase；对象型文件写 表.节，如 battlepass.rules"),
        "where": d({"type": "object"}, "过滤条件 {字段: 值}"), "fields": {"type": "array", "items": STR, "description": "只返回这些字段"},
        "limit": d(INT, "最多返回行数，默认 50，最大 500")},
       ["project"], session=False, read_only=True, idempotent=True)
 def t_config_table(project, table=None, where=None, fields=None, limit=50):
     prof = P.load(project)
-    rel = prof.get("config_tables")
-    if not rel:
+    base = P.config_base(prof)
+    if not base:
         raise ValueError(f"项目 {project} 的配置没写 config_tables（配置表产物目录）")
-    base = os.path.join(P.project_root(prof), rel)
     if not table:
-        out = []
-        for fn in sorted(os.listdir(base)):
-            if fn.endswith(".json"):
-                try:
-                    with open(os.path.join(base, fn), encoding="utf-8") as f:
-                        rows = json.load(f)
-                    out.append({"table": fn[:-5], "rows": len(rows) if isinstance(rows, list) else None})
-                except ValueError:
-                    out.append({"table": fn[:-5], "rows": None})
-        return {"project": project, "dir": base, "tables": out}
-    if not re.fullmatch(r"[A-Za-z0-9_]+", table):
-        raise ValueError(f"表名只能是字母数字下划线：{table!r}")
-    path = os.path.join(base, table + ".json")
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"没有配置表 {table}（目录 {base}）；不带 table 调用可列出全部表名")
-    with open(path, encoding="utf-8") as f:
-        rows = json.load(f)
-    if isinstance(rows, dict):
-        rows = rows.get("data") if isinstance(rows.get("data"), list) else [rows]
+        return {"project": project, "dir": base, "tables": P.config_tables(base),
+                "note": "表按文件名查（可在子目录里）；带 sections 的是对象型文件，用 表.节 读其中一个列表"}
+    rows = P.config_rows(base, table)
     names = []
     for r in rows:
         if isinstance(r, dict):
