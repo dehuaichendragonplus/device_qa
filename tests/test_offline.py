@@ -509,6 +509,12 @@ class TestFeatureBrief(unittest.TestCase):
         r = call({"project": "cfgdemo", "table": "tbx", "where": {"Id": "2"}, "fields": ["UnlockLevel"]})
         self.assertEqual((r["matched"], r["rows"]), (1, [{"UnlockLevel": 20}]))
         self.assertTrue(M.call_tool("config_table", {"project": "cfgdemo", "table": "../x"})["isError"])
+        os.makedirs(os.path.join(self.dir, "features", "cfgdemo"), exist_ok=True)
+        with open(os.path.join(self.dir, "features", "cfgdemo", "w.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "w", "config_tables": [{"table": "tbx", "key_fields": {"UnlockLevel": "", "Nope": ""}}],
+                       "test_points": [{"id": "t", "expect": {"from_config": {"table": "tby", "field": "A"}}}]}, f)
+        b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w"})["content"][0]["text"])
+        self.assertEqual(len(b["config_warnings"]), 2, b["config_warnings"])
 
 class TestProfileDiscovery(unittest.TestCase):
     """通用化：项目根按配置文件位置解析、在项目 git 仓库里零配置找到配置、默认项目。"""

@@ -200,6 +200,55 @@ def _point_basis(tp):
     return "explore"
 
 
+def _config_refs_check(project, raw):
+    """核对说明书引用的配置表 / 字段 / where 键在当前表产物里是否存在（防写错字段、表结构改了没跟上）。读不到配置目录时返回空。"""
+    try:
+        prof = load(project)
+        base = os.path.join(project_root(prof), prof.get("config_tables") or "")
+    except Exception:  # noqa: BLE001
+        return []
+    if not prof.get("config_tables") or not os.path.isdir(base):
+        return []
+    cache, out = {}, []
+
+    def fields_of(t):
+        if t not in cache:
+            path = os.path.join(base, f"{t}.json")
+            cache[t] = None
+            if re.fullmatch(r"[A-Za-z0-9_]+", t or "") and os.path.isfile(path):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        rows = json.load(f)
+                    names = set()
+                    for r in rows if isinstance(rows, list) else []:
+                        if isinstance(r, dict):
+                            names.update(r)
+                    cache[t] = names
+                except ValueError:
+                    pass
+        return cache[t]
+
+    def need(where, t, flds):
+        names = fields_of(t)
+        if names is None:
+            out.append(f"{where}：配置表 {t} 不存在")
+            return
+        miss = [x for x in flds if x not in names]
+        if miss:
+            out.append(f"{where}：表 {t} 没有字段 {miss}")
+
+    ct = raw.get("config_tables")
+    for e in (ct.get("value") if isinstance(ct, dict) else ct) or []:
+        if isinstance(e, dict) and e.get("table"):
+            need("config_tables", e["table"], list((e.get("key_fields") or {}).keys()))
+    for tp in raw.get("test_points") or []:
+        fc = (tp.get("expect") or {}).get("from_config") if isinstance(tp, dict) and isinstance(tp.get("expect"), dict) else None
+        if isinstance(fc, dict) and fc.get("table"):
+            flds = [fc["field"]] if isinstance(fc.get("field"), str) else list(fc.get("field") or [])
+            need(f"test_points[{tp.get('id')}]", fc["table"], flds + list((fc.get("where") or {}).keys()))
+    return out
+
+
 def load_feature(project, name):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or ""):
         raise ValueError(f"功能名只能是字母数字和 _ . -：{name!r}")
@@ -224,11 +273,12 @@ def load_feature(project, name):
                 if isinstance(tp, dict):
                     points.append({**tp, "basis": _point_basis(tp)})
             count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "explore")}
+            warnings = _config_refs_check(project, raw)
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
                     "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
-                    "rule": FEATURE_RULE}
+                    "config_warnings": warnings, "rule": FEATURE_RULE}
     raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(feature_dirs(project))}）")
 
 
