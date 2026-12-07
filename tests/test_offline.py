@@ -3,6 +3,7 @@
 
     python3 tests/test_offline.py -v
 """
+import io
 import json
 import os
 import socket
@@ -515,6 +516,17 @@ class TestFeatureBrief(unittest.TestCase):
                        "test_points": [{"id": "t", "expect": {"from_config": {"table": "tby", "field": "A"}}}]}, f)
         b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w"})["content"][0]["text"])
         self.assertEqual(len(b["config_warnings"]), 2, b["config_warnings"])
+
+    def test_brief_report(self):
+        import brief_report
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            brief_report.main(["--project", "demo"])
+        md = buf.getvalue()
+        self.assertIn("功能说明书总览与待确认清单（demo）", md)
+        self.assertIn("`sample`", md)
+        self.assertIn("确认人", md)
 
 class TestProfileDiscovery(unittest.TestCase):
     """通用化：项目根按配置文件位置解析、在项目 git 仓库里零配置找到配置、默认项目。"""

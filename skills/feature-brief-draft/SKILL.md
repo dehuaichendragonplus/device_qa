@@ -5,7 +5,8 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
 
 # 功能说明书草稿生成（feature-brief-draft）
 
-设计依据：device-qa 仓库 `docs/09-MCP服务与多项目并发设计.md` §14（尤其 §14.5）、§11 决策 #6 #7。
+设计依据：device-qa 仓库 `docs/09-MCP服务与多项目并发设计.md` §14（尤其 §14.5、§14.6）、§11 决策 #6 #7。
+给整个项目批量生成（全局导航 `app_map` + 全部功能 + 待确认清单）按 `docs/11-测试情报生成指南.md` 做；派子代理并行时用本目录的 `subagent-brief.md` 作共用规则模板。
 
 下文 `<device-qa>` 指 device-qa 仓库的本机路径（如 `~/device-qa`），`<项目>` 是项目 profile 名（项目仓库 `Tools/device_qa/profiles/<项目>.json`）。在项目仓库根目录下执行命令，扫描器会自动找到该仓库的 profile。
 产物给 device-qa MCP 的 `feature_list` / `feature_brief` 读，AI 测试时只把 `confirmed_by` 非空的字段当期望值。
@@ -37,7 +38,7 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    - ✅ `test_points`：结构化测试点（格式见 device-qa docs/09 §14.6）。每个配置表关键字段至少一条 `kind=config_check`，`expect.from_config` 写表 / where / 字段，`relation` 用一句话说清"表现应当怎样随这个值变化"；再补入口 / 主链路 `flow`、BI `bi`、到期 / 跨天等边界。期望只来自配置表或需求文档；只有代码依据的点写 `kind=explore`、`expect` 留空、在 `note` 写代码的实现。`confirmed_by` 一律留空。
 5. **三方静态核对**：读相关源码，逐条对比需求、配置表、代码（例如需求写 7 天、配置是 7、代码写死 5）。输出"需求 / 配置 / 实现不一致"清单，每条写三方各自的值和出处。
 6. **写文件**：项目仓库的 `Tools/device_qa/profiles/features/<项目>/<功能>.json`，`status: "draft"`。已有文件时只补空字段，不覆盖人已确认（`confirmed_by` 非空）的字段。
-7. **交付**：告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
+7. **交付**：用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单，交策划 / QA。告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
 
 ## 字段格式
 

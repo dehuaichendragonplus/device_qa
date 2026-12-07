@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""把一个项目的全部功能说明书（<配置目录>/features/<项目>/*.json）汇总成一份给 QA / 策划看的 Markdown（docs/11 §4.7、§4.8）。
+
+    cd <项目仓库>   # 在项目目录里运行，自动发现项目配置
+    python3 <device-qa>/brief_report.py --project <项目> > <待确认清单>.md
+
+内容：覆盖总表（测试点按判据分级、探针数、待确认字段数）→ 三方不一致清单（需求 / 配置 / 代码）→ 每个功能待确认的期望字段与
+"探索"级测试点。说明书改了就重跑；人确认后在说明书对应字段 / 测试点填 confirmed_by（只能由策划 / QA 填）。
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import profile as P  # noqa: E402
+
+
+def _s(v, n=160):
+    t = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    t = t.replace("|", "／").replace("\n", " ")
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="功能说明书总览与待确认清单")
+    ap.add_argument("--project", help="项目名（见 project_list）；不给则用自动发现的默认项目")
+    a = ap.parse_args(argv)
+    PROJECT = a.project or P.default_project()
+    if not PROJECT:
+        sys.exit("找不到项目：用 --project 指定，或在项目仓库目录里运行")
+    feats = [f for f in P.list_features(PROJECT) if "error" not in f]
+    briefs = {f["name"]: P.load_feature(PROJECT, f["name"]) for f in feats}
+    raws = {}
+    for n, b in briefs.items():
+        with open(b["path"], encoding="utf-8") as fh:
+            raws[n] = json.load(fh)
+    out = [f"# 功能说明书总览与待确认清单（{PROJECT}）", "",
+           f"> 由 device-qa `brief_report.py --project {PROJECT}` 从说明书目录自动生成，**不要手改**，说明书改了重跑。",
+           "> 说明书是开发侧 AI 读源码 + 配置表起草的测试情报：告诉真机测试 AI 怎么进功能、怎么造状态（GM）、怎么看内部数值（探针）、该测哪些点。",
+           "> 判据三级：**已确认**（策划 / QA 在说明书填了 confirmed_by）可判通过 / 失败；**配置**（期望取自配置表，测试时现读表）可判「与配置一致 / 不一致」；**探索**只记录观察。",
+           "> 确认方法：在说明书 JSON 对应字段或测试点里填 `confirmed_by`（姓名），有改动直接改 `value` / `expect`。", ""]
+    out += ["## 1. 覆盖总表", "",
+            "| 功能 | 标题 | 测试点：已确认 / 配置 / 探索 | 探针 | 待确认字段 | 三方不一致 |", "|---|---|---|---|---|---|"]
+    tot = [0, 0, 0, 0, 0]
+    for n, b in briefs.items():
+        c = b["test_point_basis"]
+        inc = len(raws[n].get("inconsistencies") or [])
+        row = [c["confirmed"], c["config"], c["explore"], len(b["probes"]), inc]
+        tot = [a + x for a, x in zip(tot, row)]
+        out.append(f"| `{n}` | {_s(b.get('title') or '', 40)} | {c['confirmed']} / {c['config']} / {c['explore']} | {len(b['probes'])} | "
+                   f"{len(b['unconfirmed']) + len(b['config'])} | {inc} |")
+    out.append(f"| **合计 {len(briefs)} 份** | | {tot[0]} / {tot[1]} / {tot[2]} | {tot[3]} | | {tot[4]} |")
+    out += ["", "## 2. 需求 / 配置 / 代码三方不一致（只列事实，不判哪边对；请策划逐条定夺）", ""]
+    i = 0
+    for n in briefs:
+        for e in raws[n].get("inconsistencies") or []:
+            i += 1
+            if isinstance(e, dict):
+                item = e.get("item") or e.get("项") or e.get("title") or ""
+                parts = [f"{k}：{_s(v, 300)}" for k, v in e.items() if k not in ("item", "项", "title")]
+                out.append(f"{i}. **[{n}] {_s(item, 80)}** — " + "；".join(parts))
+            else:
+                out.append(f"{i}. **[{n}]** {_s(e, 400)}")
+    out += ["", "## 3. 各功能待确认项", ""]
+    for n, b in briefs.items():
+        out += [f"### `{n}` {b.get('title') or ''}", ""]
+        pend = [(k, b["fields"][k]) for k in b["fields"] if b["fields"][k]["basis"] in ("unconfirmed", "config")
+                and k not in ("docs", "setup", "probes", "observe_logs", "bi", "known_limits", "inconsistencies", "cases", "config_tables", "entry")]
+        if pend:
+            out += ["| 字段 | 判据 | 当前写法 | 依据 / 代码实现 | 确认人 |", "|---|---|---|---|---|"]
+            for k, v in pend:
+                basis = "配置" if v["basis"] == "config" else "待确认"
+                ref = v.get("ref") or v.get("impl_note") or ""
+                out.append(f"| {k} | {basis} | {_s(v.get('value'), 140)} | {_s(ref, 140)} | ☐ |")
+            out.append("")
+        exp = [t for t in b["test_points"] if t["basis"] == "explore"]
+        if exp:
+            out.append("探索级测试点（补上期望并确认后可升为判据）：")
+            for t in exp:
+                note = t.get("note") or ""
+                out.append(f"- ☐ `{t.get('id')}` {_s(t.get('title') or '', 80)}" + (f" — {_s(note, 160)}" if note else ""))
+            out.append("")
+    out += ["---", "确认人：　　　　确认时间：　　　　备注：", ""]
+    sys.stdout.write("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()

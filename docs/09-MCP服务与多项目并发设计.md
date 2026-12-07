@@ -1,6 +1,6 @@
 # 09 · 设计：device-qa MCP 服务与多项目并发测试
 
-> **实现状态（以代码为准）**：§4–§7、§13、§14 的服务端已实现，代码在本仓库根目录：`session.py`（租约、端口、身份校验、门禁、还原栈）、`mcp_server.py`（31 个工具、错误码提示表、`guide`、4 个 prompts、`gm_list`、`feature_list` / `feature_brief`）、`tests/test_offline.py`（假桥 + 假设备的离线测试）。生成器 `feature_scan.py` + skill `skills/feature-brief-draft/`。桥侧在 1.7 加了 `ping.app_id` 和 `gm_list` 命令，服务端对旧桥做了兼容。用法见仓库根目录 [`README.md`](../README.md)。
+> **实现状态（以代码为准）**：§4–§7、§13、§14 的服务端已实现，代码在本仓库根目录：`session.py`（租约、端口、身份校验、门禁、还原栈）、`mcp_server.py`（32 个工具、错误码提示表、`guide`、4 个 prompts、`gm_list`、`feature_list` / `feature_brief` / `config_table`）、`tests/test_offline.py`（假桥 + 假设备的离线测试）。生成器 `feature_scan.py` + skill `skills/feature-brief-draft/`。桥侧在 1.7 加了 `ping.app_id` 和 `gm_list` 命令，服务端对旧桥做了兼容。用法见仓库根目录 [`README.md`](../README.md)。
 > **未做**：多设备并发的真机验收（§10 M4）；iOS 整条链路未实测。
 >
 > 实现与设计的出入：
@@ -149,7 +149,7 @@ local_port, Bridge 连接, 能力表（ping.features）, 已做的可还原改�
 
 命名统一用 `<域>_<动作>`。全部返回 JSON；出错时返回 `{ok:false, code, error}`，`code` 沿用桥的错误码，另加服务层的 `device_busy / wrong_target / no_session / no_device / lease_lost / write_denied / bridge_too_old / no_bridge / env_error`。
 
-下表是设计稿，实际合并后的 31 个工具见文首"实现与设计的出入"，以 `tools/list` 为准。
+下表是设计稿，实际合并后的 32 个工具见文首"实现与设计的出入"，以 `tools/list` 为准。
 
 ### 6.1 设备与会话
 

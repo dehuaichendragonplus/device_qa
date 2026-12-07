@@ -4,13 +4,161 @@
   "project": "demo",
   "status": "draft",
   "updated": "2026-01-01",
-  "doc": "功能说明书示例：活动和数值都是虚构的，只演示字段写法。只有 confirmed_by 非空的字段能当期望值。",
-  "entry": {"value": {"ui": "UIRoot/Canvas/Main/DailyChestButton", "note": "节点路径请真机 ui_tree 核对"}, "source": "code", "confirmed_by": ""},
-  "open_condition": {"value": "通过第 10 关后开启", "source": "requirement", "confirmed_by": "策划某某", "ref": "需求文档 §2.1"},
-  "rules": {"value": "每天 0 点（服务器时间）刷新，每天可领 1 次", "source": "requirement", "confirmed_by": "", "ref": "需求文档 §2.2"},
-  "rewards": {"value": null, "source": "code", "confirmed_by": "", "impl_note": "代码里按 tbdailychest.json 的 RewardId 发奖，请策划确认奖励表"},
-  "config_tables": [{"table": "tbdailychest", "key_fields": {"UnlockLevel": "开启关卡（待确认）", "RewardId": "奖励 id（待确认）"}}],
-  "setup": {"value": [{"gm": ["Progress", "SetLevel"], "why": "把关卡调到 10 关以上开窗"}, {"time_shift_days": 1, "why": "验证跨天刷新"}], "source": "device", "confirmed_by": ""},
-  "bi": {"value": [{"event": "daily_chest_claim", "when": "领取时"}], "source": "requirement", "confirmed_by": ""},
-  "known_limits": ["奖励若含广告翻倍，真机上广告可能不出，记为环境限制"]
+  "doc": "功能说明书示例：活动和数值都是虚构的，只演示字段写法。判据三级见 docs/09 §14.6；写法见 docs/11。",
+  "entry": {
+    "value": {
+      "ui": "UIRoot/Canvas/Main/DailyChestButton",
+      "note": "节点路径请真机 ui_tree 核对"
+    },
+    "source": "code",
+    "confirmed_by": ""
+  },
+  "open_condition": {
+    "value": "通过第 10 关后开启",
+    "source": "requirement",
+    "confirmed_by": "策划某某",
+    "ref": "需求文档 §2.1"
+  },
+  "rules": {
+    "value": "每天 0 点（服务器时间）刷新，每天可领 1 次",
+    "source": "requirement",
+    "confirmed_by": "",
+    "ref": "需求文档 §2.2"
+  },
+  "rewards": {
+    "value": null,
+    "source": "code",
+    "confirmed_by": "",
+    "impl_note": "代码里按 tbdailychest.json 的 RewardId 发奖，请策划确认奖励表"
+  },
+  "config_tables": [
+    {
+      "table": "tbdailychest",
+      "key_fields": {
+        "UnlockLevel": "开启关卡（待确认）",
+        "RewardId": "奖励 id（待确认）"
+      }
+    }
+  ],
+  "setup": {
+    "value": [
+      {
+        "gm": [
+          "Progress",
+          "SetLevel"
+        ],
+        "why": "把关卡调到 10 关以上开窗"
+      },
+      {
+        "time_shift_days": 1,
+        "why": "验证跨天刷新"
+      }
+    ],
+    "source": "device",
+    "confirmed_by": ""
+  },
+  "bi": {
+    "value": [
+      {
+        "event": "daily_chest_claim",
+        "when": "领取时"
+      }
+    ],
+    "source": "requirement",
+    "confirmed_by": ""
+  },
+  "known_limits": [
+    "奖励若含广告翻倍，真机上广告可能不出，记为环境限制"
+  ],
+  "probes": {
+    "chest_claimed_today": {
+      "reflect": "MyGame.DailyChest.Instance.ClaimedToday"
+    },
+    "chest_next_reset_ms": {
+      "reflect": "MyGame.DailyChest.Instance.NextResetMs"
+    }
+  },
+  "observe_logs": [
+    "DailyChest claim ok"
+  ],
+  "test_points": [
+    {
+      "id": "chest_unlock_below",
+      "title": "关卡低于开启关时主界面不显示每日宝箱入口",
+      "kind": "config_check",
+      "setup": [
+        {
+          "gm": [
+            "Progress",
+            "SetLevel",
+            "<UnlockLevel-1>"
+          ],
+          "why": "造未解锁状态"
+        }
+      ],
+      "steps": [
+        "回主界面",
+        "qa_settle"
+      ],
+      "observe": {
+        "ui": "UIRoot/Canvas/Main/DailyChestButton"
+      },
+      "expect": {
+        "from_config": {
+          "table": "tbdailychest",
+          "where": {
+            "Id": 1
+          },
+          "field": "UnlockLevel"
+        },
+        "relation": "关卡 < UnlockLevel 时入口不可见，≥ 时可见"
+      },
+      "ref": "tbdailychest.UnlockLevel",
+      "note": "比较方向（≥ 还是 >）待策划确认",
+      "confirmed_by": ""
+    },
+    {
+      "id": "chest_claim_once",
+      "title": "同一天只能领 1 次",
+      "kind": "flow",
+      "steps": [
+        "点入口",
+        "点领取",
+        "再点领取"
+      ],
+      "observe": {
+        "probe": "chest_claimed_today",
+        "log": "DailyChest claim ok"
+      },
+      "expect": {
+        "value": "第二次领取按钮不可点"
+      },
+      "ref": "需求文档 §2.2",
+      "confirmed_by": ""
+    },
+    {
+      "id": "chest_reward_amount",
+      "title": "领取到账数量",
+      "kind": "explore",
+      "steps": [
+        "记录金币",
+        "领取",
+        "再读金币"
+      ],
+      "observe": {
+        "probe": "coins"
+      },
+      "expect": {},
+      "note": "奖励只有代码依据（按 RewardId 发奖），确认奖励表后补期望",
+      "confirmed_by": ""
+    }
+  ],
+  "inconsistencies": [
+    {
+      "item": "刷新时间",
+      "requirement": "0 点（服务器时间）（需求文档 §2.2）",
+      "config": "无",
+      "code": "按设备本地时间判断跨天（示例）"
+    }
+  ]
 }

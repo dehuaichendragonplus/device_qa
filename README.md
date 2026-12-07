@@ -59,7 +59,7 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 
 流程：`guide()` → `project_list` / `device_list` → `session_open(project, serial?)` → 其余工具带 `session_id` → `session_close`。
 
-- 31 个工具都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
+- 32 个工具都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
 - **一台设备同一时间只归一个会话**：文件租约默认 4 小时，任何调用自动续；被占返回 `device_busy`。占用进程死了或租约过期，别人可以接管。
 - **本地端口按设备分配**（27200 起，同一设备永远同一个端口），转发一律带序列号；连上后核对 `ping.adapter` 和前台包名，对不上返回 `wrong_target`。
 - **写操作门禁**：`storage set/patch`、`reflect` 赋值、`exec` / `qa_snippet`、`qa_time shift` 需要项目配置 `allow_write: true` 且 `session_open(test_account=true)`。
@@ -93,7 +93,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 
 | 文件 | 作用 |
 |---|---|
-| `mcp_server.py` | MCP 服务（stdio，只用标准库）：31 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
+| `mcp_server.py` | MCP 服务（stdio，只用标准库）：32 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
 | `session.py` | 会话层：设备租约（`~/.device-qa/leases/`）、按设备分配本地端口（`ports.json`）、清理串线转发、身份校验、写操作门禁、还原栈、操作流水；`attach_legacy` 给旧脚本占设备 |
 | `bridge.py` | `Device`（adb 设备层）、`IOSDevice`（pymobiledevice3 / devicectl / WebDriverAgent，**未实测**）、`Bridge`（桥协议 v1 客户端）、`image_diff`、`storage_diff` / `numeric_deltas` |
 | `qa.py` | 用例层入口：`QA.connect(project)` → doctor / settle / popups / probes / time_* / bi_* / bus_* / perf / force_config_group（未实测）/ snippet；也是命令行 |
@@ -101,11 +101,12 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `snippet.py` | 档 2：片段包装 → dotnet 编成唯一名 DLL → 桥 `exec` |
 | `release_scan.py` | 发版扫描：APK / IPA 里找桥；`--device` 查真机 27183 监听 |
 | `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
+| `brief_report.py` | 功能说明书总览与待确认清单（Markdown，交策划 / QA 确认；[docs/11](docs/11-测试情报生成指南.md)） |
 | `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
-| `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill |
-| `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计） |
+| `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill；`subagent-brief.md` 是批量生成时子代理共用规则模板 |
+| `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计、新项目接入、测试情报生成） |
 | `tests/` | 离线测试与夹具（虚构项目 demo） |
 | `unity/com.deviceqa.autotest-bridge/` | 游戏内桥的 Unity 包（Runtime/ 下是桥源码，asmdef `Game.AutoTest`） |
 | `unity/tests/` | 桥包的离线测试（不进 Unity 包） |
