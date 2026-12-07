@@ -15,6 +15,19 @@
 | **本仓库 `unity/`** | 游戏内桥 AutoTestBridge 的 Unity 包 `com.deviceqa.autotest-bridge`（C#，只在 `UNITY_EDITOR \|\| DEVELOPMENT_BUILD` 下编译，Release 包里不存在——发版前用 `release_scan.py` 再扫一遍）。和 MCP 服务同仓库，协议版本一起演进 |
 | **项目仓库**（游戏侧） | 在 `Packages/manifest.json` 引用桥包；写一个 `IGameAdapter`（项目名、Stage、就绪、状态快照、清场） |
 
+## QA / 策划机器：一键安装（配置仓库）
+
+多个项目的配置、功能说明书和配置表可以放在一个**配置仓库**里（每个项目一个子目录，含 `.device-qa-root` 标记和 `profiles/`；见 [`docs/05`](docs/05-执行器与配置参考.md) §3）。QA 不用克隆项目仓库：
+
+```bash
+git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa
+python3 ~/device-qa/qa_setup.py install <配置仓库地址>   # 克隆到 ~/.device-qa/profile-repos/，检查 adb / Python，注册 MCP（user 作用域）
+python3 ~/device-qa/qa_setup.py update                    # 每次测试前：拉取工具和所有配置仓库（只快进）
+python3 ~/device-qa/qa_setup.py status                    # 版本、上次拉取、能测哪些项目
+```
+
+默认目录下的配置仓库自动发现，不用设环境变量；配置仓库里新加项目，QA `update` 一下就能测。`project_list` 会带上各配置仓库的版本和"过期"提示（落后远端或超过 24 小时没拉取）。
+
 ## 接入一个新项目
 
 > 完整的准备清单（开工前评估、要收集的信息、出包、验收、常见坑）见 [`docs/10`](docs/10-新项目接入准备指南.md)；下面是最短路径。
@@ -48,6 +61,7 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 | 变量 | 作用 | 默认 |
 |---|---|---|
 | `DEVICE_QA_PROFILES` | 额外的配置目录，多个用 `:` 分隔，排在自动发现的目录前面 | 无 |
+| `DEVICE_QA_PROFILE_REPOS` | 额外的配置仓库（多项目共用，扫描其中含 `.device-qa-root` 的 `<项目>/profiles`），多个用 `:` 分隔 | 无；另外总会扫描 `$DEVICE_QA_HOME/profile-repos/*` |
 | `DEVICE_QA_NO_AUTODISCOVER` | 设成 `1` 不去当前 git 仓库里找配置 | 自动发现 |
 | `DEVICE_QA_PROJECT` | 命令行工具不带 `--profile` 时用的项目（只找到一个项目时自动用它） | 无 |
 | `DEVICE_QA_DOCS` | 额外的手册目录（`guide(topic='doc:…')` 能读到），放项目专属的速查 | 本仓库 `docs/` |
@@ -103,6 +117,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
 | `brief_report.py` | 功能说明书总览与待确认清单（Markdown，交策划 / QA 确认；[docs/11](docs/11-测试情报生成指南.md)） |
 | `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
+| `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、注册 MCP（install）；拉取工具与配置仓库（update）；看版本（status） |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
 | `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill；`subagent-brief.md` 是批量生成时子代理共用规则模板 |

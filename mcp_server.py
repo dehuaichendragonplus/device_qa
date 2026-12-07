@@ -220,10 +220,19 @@ def t_device_list(check_lock=True):
     return {"devices": S.list_devices(check_lock=check_lock)}
 
 
-@tool("project_list", "列出项目", "列出可测的项目：项目名（session_open 的 project 参数）、包名、适配器名、是否允许写操作，以及配置目录。",
+@tool("project_list", "列出项目", "列出可测的项目：项目名（session_open 的 project 参数）、包名、适配器名、是否允许写操作，以及配置目录。"
+      "来自配置仓库的项目另带 profile_repo，profile_repos 给出各仓库的当前提交、上次拉取时间、是否落后远端、配置表导出自哪次提交（VERSION.json）；"
+      "有 stale 时先提醒用户更新（qa_setup.py update），旧的说明书和配置表会让期望值判错。",
       session=False, read_only=True, idempotent=True)
 def t_project_list():
-    return {"projects": P.list_projects(), "profile_dirs": P.profile_dirs()}
+    r = {"projects": P.list_projects(), "profile_dirs": P.profile_dirs()}
+    repos = [P.repo_info(x) for x in P.profile_repos()]
+    if repos:
+        r["profile_repos"] = repos
+        stale = [f"{x['repo']}：{x['stale']}" for x in repos if x.get("stale")]
+        if stale:
+            r["hint"] = "配置仓库可能过期，先请用户更新再测：" + " | ".join(stale)
+    return r
 
 
 @tool("session_open", "开测试会话", "占一台设备开测试会话：占用设备 → 分配本地端口并转发 → （拉起游戏）→ 连游戏内的桥并等就绪 → 校验确实是该项目的游戏。"

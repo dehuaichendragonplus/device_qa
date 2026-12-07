@@ -3,6 +3,7 @@
 
     python3 tests/test_offline.py -v
 """
+import contextlib
 import io
 import json
 import os
@@ -23,6 +24,7 @@ FIXTURE_PROFILES = os.path.join(HERE, "fixtures", "profiles")
 os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES   # 项目配置只用夹具 demo.json
 os.environ["DEVICE_QA_NO_AUTODISCOVER"] = "1"        # 不去当前 git 仓库里找项目配置
 os.environ.pop("DEVICE_QA_PROJECT", None)
+os.environ.pop("DEVICE_QA_PROFILE_REPOS", None)
 sys.path.insert(0, ROOT)
 
 import bridge as B  # noqa: E402
@@ -644,6 +646,88 @@ class TestSharedProfileRepo(unittest.TestCase):
         prof = P.load("beta")
         self.assertEqual(prof["time"]["now"], "B.Now")
         self.assertEqual(os.path.realpath(P.project_root(prof)), os.path.realpath(self.repo))   # 软链不把项目根带去公共仓库
+
+
+class TestProfileRepoInstall(unittest.TestCase):
+    """配置仓库：qa_setup install 克隆到默认目录即被自动发现；update 只快进；project_list 带版本与过期提示。"""
+
+    def git(self, repo, *a):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env)
+
+    def write_project(self, repo, proj, now):
+        pd = os.path.join(repo, proj, "profiles")
+        os.makedirs(os.path.join(pd, "features", proj), exist_ok=True)
+        open(os.path.join(repo, proj, ".device-qa-root"), "w").close()
+        with open(os.path.join(pd, "fw-sdk.json"), "w", encoding="utf-8") as f:
+            json.dump({"time": {"now": now}}, f)
+        with open(os.path.join(pd, proj + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"extends": ["fw-sdk"], "package": "com.example." + proj}, f)
+
+    def setUp(self):
+        import profile as P
+        import qa_setup
+        self.P, self.Q = P, qa_setup
+        self.env = {k: os.environ.get(k) for k in ("DEVICE_QA_HOME", "DEVICE_QA_PROFILES", "DEVICE_QA_PROFILE_REPOS")}
+        os.environ["DEVICE_QA_HOME"] = tempfile.mkdtemp(prefix="dq_home_", dir=TMP)
+        os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+        os.environ.pop("DEVICE_QA_PROFILE_REPOS", None)
+        self.origin = tempfile.mkdtemp(prefix="dq_origin_", dir=TMP)
+        self.git(self.origin, "init", "-q", "-b", "main")
+        self.write_project(self.origin, "alpha", "A.Now")
+        with open(os.path.join(self.origin, "VERSION.json"), "w", encoding="utf-8") as f:
+            json.dump({"alpha": {"ref": "origin/main", "commit": "abc", "tables": 3}}, f)
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-q", "-m", "init")
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_install_discover_update(self):
+        P, Q = self.P, self.Q
+        with contextlib.redirect_stdout(io.StringIO()):
+            Q.main(["install", self.origin, "--name", "team", "--no-register"])
+        repo = os.path.join(P.default_repo_home(), "team")
+        self.assertEqual(P.profile_repos(), [repo])
+        names = {p["name"]: p for p in P.list_projects()}
+        self.assertIn("alpha", names)
+        self.assertEqual(names["alpha"]["profile_repo"], repo)
+        self.assertEqual(P.load("alpha")["time"]["now"], "A.Now")
+        info = P.repo_info(repo)
+        self.assertEqual(info["version"]["alpha"]["tables"], 3)
+        self.assertNotIn("stale", info)                              # 刚克隆不算过期
+        # 源头加一个项目 → fetch 后显示落后 → update 快进后能测新项目
+        self.write_project(self.origin, "beta", "B.Now")
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-q", "-m", "beta")
+        self.git(repo, "fetch", "-q")
+        self.assertEqual(P.repo_info(repo)["behind"], 1)
+        self.assertIn("qa_setup.py update", P.repo_info(repo)["stale"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+            Q.main(["update", "--no-tool"])
+        self.assertEqual(cm.exception.code, 0, buf.getvalue())
+        self.assertEqual(P.load("beta")["time"]["now"], "B.Now")
+        # QA 机器上手改了配置 → update 不硬改，报出来
+        with open(os.path.join(repo, "alpha", "profiles", "alpha.json"), "a") as f:
+            f.write("\n")
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            Q.main(["update", "--no-tool"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_env_repos_and_project_list(self):
+        P = self.P
+        os.environ["DEVICE_QA_PROFILE_REPOS"] = self.origin
+        self.assertIn(os.path.join(self.origin, "alpha", "profiles"), P.profile_dirs())
+        import mcp_server
+        r = mcp_server.t_project_list()
+        self.assertIn("alpha", [p["name"] for p in r["projects"]])
+        self.assertEqual(r["profile_repos"][0]["repo"], os.path.abspath(self.origin))
+        self.assertNotIn("hint", r)                                  # 刚提交过、没有上游 → 不算过期
 
 
 if __name__ == "__main__":

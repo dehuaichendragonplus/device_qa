@@ -7,7 +7,10 @@
 配置目录查找顺序（先找到先用，见 profile_dirs）：
   1. 环境变量 DEVICE_QA_PROFILES（多个用 os.pathsep 分隔）；
   2. 当前工作目录所在 git 仓库里的约定位置 PROJECT_PROFILE_DIRS（MCP 服务由 Claude Code 在项目目录里拉起，零配置即可找到）；
-  3. 本仓库 profiles/（只放框架层这类跨项目共用的配置）。
+  3. 配置仓库（多项目共用一个仓库，见 profile_repos）里每个含 .device-qa-root 的 <项目>/profiles：
+     环境变量 DEVICE_QA_PROFILE_REPOS（os.pathsep 分隔）+ 默认目录 $DEVICE_QA_HOME/profile-repos/ 下的每个仓库
+     （qa_setup.py install 克隆到这里）；
+  4. 本仓库 profiles/（只放框架层这类跨项目共用的配置）。
 项目根（配置表、Unity 工程、功能说明书扫描路径都相对它）：配置里的 `root`（相对配置文件所在目录），
 没写就沿配置目录的逻辑路径（不解析软链）往上找第一个含 .device-qa-root 或 .git 的目录。见 project_root。
 extends 先在本配置文件同目录找，找不到再按查找顺序找（多项目各带同名框架层时互不串用）。
@@ -17,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.join(TOOL_DIR, "profiles")
@@ -42,6 +46,8 @@ def profile_dirs(cwd=None):
         top = _git_top(os.path.abspath(cwd or os.getcwd()))
         if top and top != _git_top(TOOL_DIR):
             dirs += [os.path.join(top, rel) for rel in PROJECT_PROFILE_DIRS if os.path.isdir(os.path.join(top, rel))]
+    for repo in profile_repos():
+        dirs += repo_profile_dirs(repo)
     out = []
     for d in dirs + [PROFILE_DIR]:
         if d not in out:
@@ -66,6 +72,104 @@ def _logical_root(base):
         if up == d:
             return None
         d = up
+
+
+def state_dir():
+    """进程间协调与本机状态目录（与 session.STATE_DIR 同一规则）。"""
+    return os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_HOME") or "~/.device-qa"))
+
+
+def default_repo_home():
+    """qa_setup.py install 克隆配置仓库的默认位置；这里的每个子目录都当配置仓库扫描。"""
+    return os.path.join(state_dir(), "profile-repos")
+
+
+def profile_repos():
+    """配置仓库列表：DEVICE_QA_PROFILE_REPOS（os.pathsep 分隔）在前，默认目录下的子目录在后（按名字排序）。"""
+    repos = [os.path.abspath(os.path.expanduser(d)) for d in os.environ.get("DEVICE_QA_PROFILE_REPOS", "").split(os.pathsep) if d]
+    home = default_repo_home()
+    if os.path.isdir(home):
+        repos += [os.path.join(home, d) for d in sorted(os.listdir(home))
+                  if not d.startswith(".") and os.path.isdir(os.path.join(home, d))]
+    out = []
+    for r in repos:
+        if r not in out:
+            out.append(r)
+    return out
+
+
+def repo_profile_dirs(repo):
+    """一个配置仓库里的项目配置目录：每个含 ROOT_MARKER 且有 profiles/ 的一级子目录。"""
+    if not os.path.isdir(repo):
+        return []
+    return [os.path.join(repo, d, "profiles") for d in sorted(os.listdir(repo))
+            if os.path.isfile(os.path.join(repo, d, ROOT_MARKER)) and os.path.isdir(os.path.join(repo, d, "profiles"))]
+
+
+def _git(repo, *args, timeout=30):
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+STALE_HOURS = 24
+
+
+def repo_info(repo):
+    """配置仓库的版本信息（不联网）：当前提交、上次拉取时间、按上次拉取看是否落后远端、VERSION.json。"""
+    info = {"repo": repo}
+    head = _git(repo, "log", "-1", "--format=%h %ci")
+    if head is None:
+        info["git"] = False
+        return info
+    info["head"], info["head_time"] = head.split(" ", 1)
+    # 一次 status 拿分支、落后数（按上次拉取时的远端）、本地改动
+    st = (_git(repo, "status", "--porcelain", "-b") or "").splitlines()
+    if st and st[0].startswith("## "):
+        hdr = st[0][3:]
+        info["branch"] = hdr.split("...")[0].split(" ")[0]
+        m = re.search(r"behind (\d+)", hdr)
+        if "..." in hdr:
+            info["behind"] = int(m.group(1)) if m else 0
+        st = st[1:]
+    if st:
+        info["local_changes"] = len(st)
+    gd = os.path.join(repo, ".git")
+    if os.path.isfile(gd):                      # 工作树 / 子模块：.git 是指向真实目录的文件
+        with open(gd, encoding="utf-8") as f:
+            line = f.read().strip()
+        gd = os.path.join(repo, line[len("gitdir:"):].strip()) if line.startswith("gitdir:") else None
+    # 上次和远端同步：拉取写 FETCH_HEAD；刚克隆还没拉过时用 HEAD 的 reflog（克隆时写入）
+    stamps = [os.path.getmtime(f) for f in (os.path.join(gd, "FETCH_HEAD"), os.path.join(gd, "logs", "HEAD"))
+              if gd and os.path.isfile(f)]
+    if stamps:
+        t = max(stamps)
+        info["last_pull"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+        info["hours_since_pull"] = round((time.time() - t) / 3600, 1)
+    vp = os.path.join(repo, "VERSION.json")
+    if os.path.isfile(vp):
+        try:
+            with open(vp, encoding="utf-8") as f:
+                info["version"] = json.load(f)
+        except ValueError:
+            pass
+    stale = []
+    if info.get("behind"):
+        stale.append(f"落后远端 {info['behind']} 个提交")
+    if info.get("hours_since_pull") is None or info["hours_since_pull"] > STALE_HOURS:
+        stale.append("超过 %d 小时没拉取" % STALE_HOURS if info.get("hours_since_pull") is not None else "没有拉取记录")
+    if stale:
+        info["stale"] = "；".join(stale) + f"。先运行 python3 {os.path.join(TOOL_DIR, 'qa_setup.py')} update"
+    return info
+
+
+def _repo_of(profile_dir):
+    for repo in profile_repos():
+        if os.path.abspath(profile_dir) in [os.path.abspath(d) for d in repo_profile_dirs(repo)]:
+            return repo
+    return None
 
 
 def project_root(prof):
@@ -125,8 +229,12 @@ def list_projects():
                 out.append({"name": name, "path": os.path.join(d, fn), "error": str(e)})
                 continue
             if prof.get("package"):
-                out.append({"name": prof["name"], "package": prof["package"], "path": os.path.join(d, fn),
-                            "adapter": (prof.get("bridge") or {}).get("adapter"), "allow_write": bool(prof.get("allow_write"))})
+                e = {"name": prof["name"], "package": prof["package"], "path": os.path.join(d, fn),
+                     "adapter": (prof.get("bridge") or {}).get("adapter"), "allow_write": bool(prof.get("allow_write"))}
+                repo = _repo_of(d)
+                if repo:
+                    e["profile_repo"] = repo
+                out.append(e)
     return out
 
 
