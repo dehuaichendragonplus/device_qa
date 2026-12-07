@@ -22,7 +22,7 @@
 **游戏侧**：在 `Packages/manifest.json` 加桥包（`#` 后固定到标签或提交），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
 
 ```json
-"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#bridge-v1.8.0"
+"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#bridge-v1.8.1"
 ```
 
 **Mac 侧**：要有 `adb`（Android）和 Python 3。
