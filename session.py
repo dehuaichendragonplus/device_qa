@@ -403,6 +403,7 @@ class Session:
                 if relaunch:
                     time.sleep(5)   # 等旧进程退干净，免得连到正在退出的桥
             self.br = B.Bridge(port=self.port)
+            self.br.storage_config = self.prof.get("storage") if isinstance(self.prof.get("storage"), dict) else None
             self.br.before_call = self._before_call
             self.br.after_call = self._after_call
             try:
@@ -548,6 +549,9 @@ def attach_legacy(dev, br, project, hours=LEASE_HOURS):
         acquire_lease(serial, token, project, hours, note=os.path.basename(sys.argv[0]))
         dev._lease_token = token
         atexit.register(release_lease, serial, token)
+    prof = P.load(project)
+    if isinstance(prof.get("storage"), dict):
+        br.storage_config = prof["storage"]
     port = allocate_port(dev.serial)
     setup_forward(dev, port, B.PORT)
     br.addr = ("127.0.0.1", port)

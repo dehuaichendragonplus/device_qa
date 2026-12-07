@@ -110,7 +110,7 @@ GUIDE = {
 - gm_list(category?) 列出所有 GM 项：category、name（调用时传这个）、member（C# 成员名）、kind（method / property）、type、value（属性当前值）。
 - gm(category, name, value?)：property 带 value 是赋值、不带是读当前值；method 一律不带 value（SRDebugger 的 GM 方法没有参数，传了会被拒绝）。
 - 方法的输入放在同分类的 property 里：先给 property 赋值，再不带 value 调 method。例如背包：ItemId=1 → ItemNum=100 → AddItem；
-  局外：OutGameCount=目标值 → OutGameSetCoins（注意是"设为"不是"加"）。看名字分清"设为"（Set）和"增加"（Add），要"加 N"就先 qa_probes 读当前值。
+  也有 Count=目标值 → SetCoins 这种"设为"型的。看名字分清"设为"（Set）和"增加"（Add），要"加 N"就先 qa_probes 读当前值。
 - 结果多数只进日志，调完 logs_read(grep=...) 看；数值用 qa_probes 读前后值核对。
 - gm 改过的 property 会在 session_close 时改回原值（返回的 restored 里列出）；方法造成的数值变化（金币、关卡等）不能自动撤销，写进报告。
 - 也可以点 GM 面板手动操作：悬浮按钮路径见项目说明；数字框输入要用 sys_input(text=...)，然后点输入法"完成"，再点游戏内 ok。不要按返回键，会取消输入。""",

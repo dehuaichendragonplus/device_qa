@@ -74,24 +74,24 @@ class FakeBridge:
         if cmd == "ping":
             data = {"bridge": "1.7", "adapter": self.adapter, "app_id": "com.example.demo", "features": self.features, "screen": "1220x2712"}
         elif cmd == "gm_list":
-            data = {"items": [{"category": "[常用]背包", "name": "ItemId", "member": "ItemId", "kind": "property", "type": "Int32", "value": 1},
-                              {"category": "[常用]背包", "name": "AddItem", "member": "AddItem", "kind": "method", "type": None}], "count": 2}
+            data = {"items": [{"category": "背包", "name": "ItemId", "member": "ItemId", "kind": "property", "type": "Int32", "value": 1},
+                              {"category": "背包", "name": "AddItem", "member": "AddItem", "kind": "method", "type": None}], "count": 2}
         elif cmd == "gm":
             data = {"invoked": True, "result": a.get("value")}
         elif cmd == "state":
-            data = {"ready": True, "stage": "OutGameHallStage", "coins": 100}
+            data = {"ready": True, "stage": "HallStage", "coins": 100}
         elif cmd == "wait_until":
             data = {"ok": True}
         elif cmd == "storage" and a.get("op") == "dump":
-            data = {"data": {"Knapsack": {"coins": 100 + len(self.cmds)}}}
+            data = {"data": {"Inventory": {"coins": 100 + len(self.cmds)}}}
         elif cmd == "storage" and a.get("op") in ("set", "patch"):
             data = {"note": "已写入"}
         elif cmd == "bi" and a.get("op") == "start":
             data = {"next": 0}
         elif cmd == "bi" and a.get("op") == "since":
-            data = {"events": [{"name": "BiEventCommon:ItemChange", "n": 1}], "next": 1}
+            data = {"events": [{"name": "ItemChange", "n": 1}], "next": 1}
         elif cmd == "logs":
-            data = {"logs": [{"seq": 1, "msg": "hello" + "x" * 2000}, {"seq": 2, "msg": "[用户分层] 分层 2013"}], "next": 3}
+            data = {"logs": [{"seq": 1, "msg": "hello" + "x" * 2000}, {"seq": 2, "msg": "[Segment] current=2013"}], "next": 3}
         return {"id": req["id"], "ok": True, "data": data}
 
     def stop(self):
@@ -158,8 +158,8 @@ class TestSession(unittest.TestCase):
         a, b = _open("devA"), _open("devB")
         try:
             self.assertNotEqual(a.port, b.port)
-            self.assertEqual(a.br.state()["stage"], "OutGameHallStage")
-            self.assertEqual(b.br.state()["stage"], "OutGameHallStage")
+            self.assertEqual(a.br.state()["stage"], "HallStage")
+            self.assertEqual(b.br.state()["stage"], "HallStage")
         finally:
             pa = a.port
             a.close(); b.close()
@@ -203,11 +203,25 @@ class TestSession(unittest.TestCase):
             _open("devF", device=FakeDevice("devF", locked=True))
         self.assertEqual(cm.exception.code, "env_error")
 
+    def test_storage_config_injected(self):
+        """桥 1.8：项目配置的 storage 段随 storage / probe 命令下发（config / storage_config）。"""
+        s = _open("devSC")
+        try:
+            s.br.storage_names()
+            s.br.call("probe", probes={"c": {"storage": "Inventory/coins"}})
+            fake = _BRIDGES[s.port]
+        finally:
+            s.close()
+        st = [a for c, a in fake.cmds if c == "storage"][-1]
+        pr = [a for c, a in fake.cmds if c == "probe"][-1]
+        self.assertEqual(st["config"]["registries"][0]["flavor"], "my-sdk")
+        self.assertEqual(pr["storage_config"]["redact"], ["Account"])
+
     def test_write_gate(self):
         s = _open("devG")
         try:
             with self.assertRaises(S.QAError) as cm:
-                s.br.storage_set("Knapsack/coins", 5)
+                s.br.storage_set("Inventory/coins", 5)
             self.assertEqual(cm.exception.code, "write_denied")
             with self.assertRaises(S.QAError):
                 s.br.reflect("X.y", value=1)
@@ -216,7 +230,7 @@ class TestSession(unittest.TestCase):
             s.close()
         t = _open("devG", test_account=True)
         try:
-            t.br.storage_set("Knapsack/coins", 5)
+            t.br.storage_set("Inventory/coins", 5)
             self.assertTrue(t.irreversible)
         finally:
             r = t.close()
@@ -321,7 +335,7 @@ class TestMcp(unittest.TestCase):
             self.assertFalse(call("ui_state", session_id=sid)[0])
             err, o = call("bridge_call", session_id=sid, cmd="storage", args={"op": "set", "path": "a", "value": 1})
             self.assertTrue(err); self.assertEqual(o["code"], "write_denied"); self.assertIn("session_open", o["next_tools"])
-            err, o = call("logs_read", session_id=sid, grep="用户分层")
+            err, o = call("logs_read", session_id=sid, grep="Segment")
             self.assertEqual(o["count"], 1)
             self.assertEqual(call("logs_read", session_id=sid)[1]["next"], 3)
             err, o = call("qa_events", session_id=sid, kind="bi", op="watch", seconds=0.6, grep="ItemChange")
@@ -357,24 +371,24 @@ class TestMcp(unittest.TestCase):
                 return r.get("isError", False), json.loads(r["content"][0]["text"])
             err, o = call("session_open", project="demo", serial="devGM", launch=False, test_account=True)
             self.assertFalse(err, o); sid = o["session_id"]
-            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddItem", value=100)
+            err, o = call("gm", session_id=sid, category="背包", name="AddItem", value=100)
             self.assertTrue(err); self.assertEqual(o["code"], "bad_args")
             self.assertIn("ItemId", o["data"]["properties"]); self.assertIn("没有参数", o["error"])
-            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddCoins")
+            err, o = call("gm", session_id=sid, category="背包", name="AddCoins")
             self.assertTrue(err); self.assertEqual(o["code"], "gm_not_found"); self.assertIn("AddItem", o["data"]["available"])
             self.assertIn("gm_list", o["next_tools"])
-            err, o = call("gm", session_id=sid, category="[常用]背包", name="ItemId", value=7)
+            err, o = call("gm", session_id=sid, category="背包", name="ItemId", value=7)
             self.assertFalse(err, o)
-            err, o = call("gm", session_id=sid, category="[常用]背包", name="ItemId", value=9)
-            err, o = call("gm", session_id=sid, category="[常用]背包", name="AddItem")
+            err, o = call("gm", session_id=sid, category="背包", name="ItemId", value=9)
+            err, o = call("gm", session_id=sid, category="背包", name="AddItem")
             self.assertFalse(err, o)
             err, o = call("logs_read", session_id=sid, since=0)
             self.assertLess(len(o["logs"][0]["msg"]), 500); self.assertIn("共 2005 字", o["logs"][0]["msg"])
             br = _BRIDGES[M.SESSIONS[sid].port]
             err, o = call("session_close", session_id=sid)
             self.assertFalse(err, o)
-            self.assertIn("GM 属性 [常用]背包/ItemId 改回 1", o["restored"])
-            self.assertEqual(br.cmds[-1], ("gm", {"category": "[常用]背包", "name": "ItemId", "value": 1}))
+            self.assertIn("GM 属性 背包/ItemId 改回 1", o["restored"])
+            self.assertEqual(br.cmds[-1], ("gm", {"category": "背包", "name": "ItemId", "value": 1}))
         finally:
             S.Session._make_device = orig
 

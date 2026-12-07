@@ -29,6 +29,8 @@ class QA:
     def __init__(self, br, prof, device=None):
         self.br = br
         self.prof = prof
+        if getattr(br, "storage_config", None) is None and isinstance(prof.get("storage"), dict):
+            br.storage_config = prof["storage"]
         self.device = device
         self.session = None   # 经 QA.connect / Session 打开时指向会话
 
@@ -152,7 +154,7 @@ class QA:
         return self.br.bi("stop")
 
     def bi_wait(self, name_prefix, since=0, timeout_s=10):
-        """等一条事件名以 name_prefix 开头（如 "BiEventCommon:ItemChange" 或 "ItemChange" 子串）的新 BI。"""
+        """等一条事件名以 name_prefix 开头（如 "ItemChange" 子串）的新 BI。"""
         deadline = time.time() + timeout_s
         while True:
             for e in self.bi_since(since)["events"]:

@@ -306,6 +306,9 @@ class Bridge:
         # 会话层钩子（session.py）：before_call(cmd, args) 可抛异常拦下写操作；after_call(cmd, args, data, err) 记流水 / 还原栈
         self.before_call = None
         self.after_call = None
+        # 项目配置的 storage 段（桥 1.8 起存档注册表 / 落盘 / 打码由执行器下发）：storage 命令带 config、probe 带 storage_config。
+        # 会话层 / QA / attach_legacy 按 profile 设置；旧桥（≤1.7）忽略这个参数，仍按内置规则找存档。
+        self.storage_config = None
         self._lock = threading.RLock()   # 同一连接上请求 / 回包不能交错；多线程（MCP 服务）共用一个 Bridge 时串行
 
     # ---------- 连接 ----------
@@ -349,6 +352,11 @@ class Bridge:
 
     # ---------- 收发 ----------
     def call(self, cmd, timeout=None, **args):
+        if isinstance(self.storage_config, dict):
+            if cmd == "storage":
+                args.setdefault("config", self.storage_config)
+            elif cmd == "probe":
+                args.setdefault("storage_config", self.storage_config)
         with self._lock:
             return self._call_hooked(cmd, timeout, args)
 

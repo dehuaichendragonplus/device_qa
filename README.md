@@ -12,11 +12,18 @@
 | **本仓库**（所有项目共用） | MCP 服务、会话层（设备租约 / 端口分配 / 门禁 / 还原栈）、桥协议客户端、`qa.py` 用例层、代码片段编译、发版扫描、功能说明书扫描器、配置模板、通用手册、skill。**不含任何项目或公司框架的配置** |
 | **项目仓库** `Tools/device_qa/profiles/` | 项目配置 `<项目>.json`（包名、适配器名、数值探针、UI 清场规则、要藏的节点、配置表目录）、功能说明书 `features/<项目>/*.json`；多个项目共用同一套 SDK 时的框架层配置也放这里（或公司内部仓库，经 `DEVICE_QA_PROFILES` 加进来） |
 | **项目仓库**（可选） | 项目专属的冒烟 / 验收脚本、06 游戏操作与 GM 速查 |
-| **游戏包里** | AutoTestBridge（C#，接入在项目的 `Assets/Scripts/AutoTest/`；只进测试用的开发包，Release 不得包含——用 `release_scan.py` 检查） |
+| **本仓库 `unity/`** | 游戏内桥 AutoTestBridge 的 Unity 包 `com.deviceqa.autotest-bridge`（C#，只在 `UNITY_EDITOR \|\| DEVELOPMENT_BUILD` 下编译，Release 包里不存在——发版前用 `release_scan.py` 再扫一遍）。和 MCP 服务同仓库，协议版本一起演进 |
+| **项目仓库**（游戏侧） | 在 `Packages/manifest.json` 引用桥包；写一个 `IGameAdapter`（项目名、Stage、就绪、状态快照、清场） |
 
 ## 接入一个新项目
 
-前提：项目已接入 AutoTestBridge，能出带桥的包；Mac 上有 `adb`（Android）和 Python 3。
+**游戏侧**：在 `Packages/manifest.json` 加桥包（`#` 后固定到标签或提交），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`，出一个 Development Build 的包：
+
+```json
+"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#bridge-v1.8.0"
+```
+
+**Mac 侧**：要有 `adb`（Android）和 Python 3。
 
 ```bash
 git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa   # 位置随意，下文记作 <device-qa>
@@ -77,6 +84,7 @@ python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --keyword
 
 ```bash
 python3 tests/test_offline.py -v      # 离线测试：假桥 + 假设备，不需要真机
+unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑测试（dotnet 8 + 本机 Unity 的 DLL）
 ```
 
 ## 文件
@@ -97,3 +105,5 @@ python3 tests/test_offline.py -v      # 离线测试：假桥 + 假设备，不�
 | `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill |
 | `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计） |
 | `tests/` | 离线测试与夹具（虚构项目 demo） |
+| `unity/com.deviceqa.autotest-bridge/` | 游戏内桥的 Unity 包（Runtime/ 下是桥源码，asmdef `Game.AutoTest`） |
+| `unity/tests/` | 桥包的离线测试（不进 Unity 包） |
