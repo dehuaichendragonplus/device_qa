@@ -7,11 +7,21 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Scripting;
+
+// 没有代码引用本程序集，桥靠反射找适配器：AlwaysLinkAssembly 让 UnityLinker 处理它，Preserve 保住类型和构造函数（防高裁剪等级把它裁掉）。
+[assembly: AlwaysLinkAssembly]
 
 namespace AutoTest
 {
+    [Preserve]
     public sealed class MyGameAdapter : IGameAdapter
     {
+        [Preserve]
+        public MyGameAdapter()
+        {
+        }
+
         public string Name => "MyGame";   // 要和项目配置的 bridge.adapter 一致
 
         // 当前 Stage / 场景名。例：GameManager.Instance.CurrentStage 的类型短名；没有 Stage 概念就用场景名。
