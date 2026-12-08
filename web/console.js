@@ -263,6 +263,11 @@ function renderSessionHead(){
     <div class="row"><a href="#ledger" onclick="LG.f={session:${jsq(m.session_id)}}">在测试台账中查看 →</a></div>`
     : `<div class="hint">AI 还没有用 qa_record 记录结论。</div>`;
 }
+// 桥命令流水单元格：自动换行不出界；超过 300 字符先显示开头，点「展开全部」看完整内容
+function flowCell(v){
+  const t = String(v ?? "");
+  return t.length <= 300 ? esc(t) : `<details><summary style="cursor:pointer;list-style:none">${esc(t.slice(0, 300))}… <a>展开全部（${t.length} 字符）</a></summary>${esc(t)}</details>`;
+}
 function latestResults(rows){ const m = new Map(); rows.forEach(r => m.set(r.id || r.title, r)); return [...m.values()].reverse(); }
 function renderSessionTab(){
   const tabs = [["timeline", `操作时间线（${SV.ev.length}）`], ["results", `测试结论（${latestResults(SV.results).length}）`], ["shots", `截图（${SV.images.length}）`], ["flow", `桥命令流水（${SV.flow.length}）`]];
@@ -281,7 +286,7 @@ function renderSessionTab(){
   } else if(SV.tab === "shots"){
     b.innerHTML = SV.images.length ? `<div class="shots">${SV.images.slice().reverse().map(p => `<figure onclick="lightbox(${jsq(fileUrl(p))}, ${jsq(base(p))})"><img loading="lazy" src="${fileUrl(p)}"><figcaption>${esc(base(p))}</figcaption></figure>`).join("")}</div>` : `<div class="empty">没有截图</div>`;
   } else {
-    b.innerHTML = SV.flow.length ? `<table><tr><th>时间</th><th>桥命令</th><th>参数</th><th>结果</th></tr>${SV.flow.slice().reverse().map(f => `<tr><td class="mono">${fmtHM(f.t)}</td><td>${f.ok ? "" : '<span class="pill bad">失败</span> '}${esc(f.cmd)}</td><td class="mono hint">${esc(typeof f.args === "string" ? f.args : JSON.stringify(f.args))}</td><td class="mono hint">${esc(f.ok ? (typeof f.result === "string" ? f.result : JSON.stringify(f.result)) : f.error)}</td></tr>`).join("")}</table>` : `<div class="empty">没有桥命令</div>`;
+    b.innerHTML = SV.flow.length ? `<table style="table-layout:fixed"><colgroup><col style="width:80px"><col style="width:120px"><col style="width:32%"><col></colgroup><tr><th>时间</th><th>桥命令</th><th>参数</th><th>结果</th></tr>${SV.flow.slice().reverse().map(f => `<tr><td class="mono">${fmtHM(f.t)}</td><td>${f.ok ? "" : '<span class="pill bad">失败</span> '}${esc(f.cmd)}</td><td class="mono hint wrapcell">${flowCell(typeof f.args === "string" ? f.args : JSON.stringify(f.args))}</td><td class="mono hint wrapcell">${flowCell(f.ok ? (typeof f.result === "string" ? f.result : JSON.stringify(f.result)) : f.error)}</td></tr>`).join("")}</table>` : `<div class="empty">没有桥命令</div>`;
   }
 }
 function evidenceHtml(list){

@@ -533,9 +533,9 @@ class Session:
             raise QAError("write_denied", f"{cmd} {args.get('op') or ''} 是写操作，{why}。只在测试账号上做（08 §1）")
 
     def _after_call(self, cmd, args, data, err):
-        rec = {"t": round(time.time(), 3), "cmd": cmd, "args": _brief({k: v for k, v in args.items() if k not in ("dll", "config", "rules")}, 200),
+        rec = {"t": round(time.time(), 3), "cmd": cmd, "args": _brief({k: v for k, v in args.items() if k not in ("dll", "config", "rules")}, 1000),
                "ok": err is None}
-        rec["result" if err is None else "error"] = _brief(data if err is None else str(err), 200)
+        rec["result" if err is None else "error"] = _brief(data if err is None else str(err), 4000)  # 控制台桥命令流水要能看全结果
         self.add_flow(rec)
         if err is not None:
             return
