@@ -440,7 +440,13 @@ async function tool(name, args={}, {quiet=false}={}){
   return r;
 }
 function lightbox(src, cap){ $("#lbImg").src = src; $("#lbCap").textContent = cap || ""; $("#lightbox").classList.add("on"); }
-function openDrawer(title, html, wide){ $("#drawer").style.width = wide ? "min(1080px,96vw)" : ""; $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); $("#drawerBackdrop").classList.add("on"); }
+// Jira 单号 → 工单链接（新标签页打开；没配 Jira 地址时只显示单号）
+const JIRA = {url: ""};
+fetch("/api/jira").then(r => r.json()).then(r => { if(r.url){ JIRA.url = String(r.url).replace(/\/+$/, ""); if(NAV.view){ saveNav(); route(); } } }).catch(() => {});
+function jiraA(k){ if(!k) return ""; return JIRA.url ? `<a href="${esc(JIRA.url)}/browse/${encodeURIComponent(k)}" target="_blank" rel="noopener" title="在 Jira 打开 ${esc(k)}" onclick="event.stopPropagation()">${esc(k)}</a>` : esc(k); }
+// 侧栏可在返回时重开：打开它的函数先设 DR.next = {fn, args}（只认 DR_FNS 里的），openDrawer 记成 DR.last
+const DR = {next: null, last: null};
+function openDrawer(title, html, wide){ DR.last = DR.next; DR.next = null; $("#drawer").style.width = wide ? "min(1080px,96vw)" : ""; $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); $("#drawerBackdrop").classList.add("on"); }
 function closeDrawer(){ $("#drawer").classList.remove("on"); $("#drawerBackdrop").classList.remove("on"); }
 document.addEventListener("keydown", e => { if(e.key === "Escape"){ closeDrawer(); $("#lightbox").classList.remove("on"); } });
 function tipShow(e, html){ const t = $("#tip"); t.innerHTML = html; t.style.display = "block"; const w = t.offsetWidth, h = t.offsetHeight; let x = e.clientX + 14, y = e.clientY + 14; if(x + w > innerWidth - 8) x = e.clientX - w - 14; if(y + h > innerHeight - 8) y = e.clientY - h - 14; t.style.left = x + "px"; t.style.top = y + "px"; }
@@ -458,17 +464,52 @@ const legendHtml = (only) => `<div class="legend">${VORDER.filter(v => !only || 
 /* ======================================================== 路由 */
 const TIMERS = {};
 function stopTimers(){ for(const k in TIMERS){ clearInterval(TIMERS[k]); clearTimeout(TIMERS[k]); delete TIMERS[k]; } }
-function route(){
+/* 返回 / 前进时恢复页面状态：每条浏览记录（history.state.nav）存 视图、滚动位置、筛选与展开、打开着的侧栏。
+   离开前（任何点击的捕获阶段、滚动时）把当前页状态写进当前记录；回到这条记录时先恢复筛选再渲染，渲染完恢复滚动、重开侧栏。 */
+const PAGE = {
+  monitor: [() => ({...MON}), s => Object.assign(MON, s)],
+  ledger: [() => ({f: LG.f, dim: LG.dim, rtab: LG.rtab}), s => Object.assign(LG, s)],
+  jobs: [() => ({project: JL.project, status: JL.status, kind: JL.kind, version: JL.version, text: JL.text}), s => Object.assign(JL, s)],
+  job: [() => ({job: JC.job, f: JC.f, open: [...JC.open]}), s => Object.assign(JC, {job: s.job, f: s.f, open: new Set(s.open || []), det: JC.job === s.job ? JC.det : {}})],
+  versions: [() => ({version: VT.version, sel: [...VT.sel], open: [...VT.open]}), s => Object.assign(VT, {version: s.version, sel: new Set(s.sel || []), open: new Set(s.open || [])})],
+  intel: [() => ({tab: IN.tab, q: IN.q, only: IN.only}), s => Object.assign(IN, s)],
+};
+const DR_FNS = {jcOpen: a => jcOpen(...a), vtMerge: () => vtMerge(), vtCase: a => vtCase(...a), showReport: a => showReport(...a), showAgent: a => showAgent(...a),
+  ledgerDetail: (a, o) => o.vt ? ledgerDetail(a[0], VT.rows) : ledgerDetail(a[0])};
+const NAV = {view: null, restoring: false};
+function saveNav(){
+  if(!NAV.view || NAV.restoring) return;
+  const el = $("#v-" + NAV.view), pg = PAGE[NAV.view];
+  let page = null; try { page = pg ? pg[0]() : null; } catch {}
+  const drawer = $("#drawer").classList.contains("on") ? DR.last : null;
+  try { history.replaceState({...(history.state || {}), nav: {h: location.hash, v: NAV.view, scroll: el?.scrollTop || 0, page, drawer}}, ""); } catch {}
+}
+document.addEventListener("click", saveNav, true);   // 捕获阶段：链接 / 按钮的跳转发生前先存
+let _navT = 0;
+document.addEventListener("scroll", e => { if(e.target?.classList?.contains("view")){ clearTimeout(_navT); _navT = setTimeout(saveNav, 200); } }, true);
+async function restoreNav(st, el){
+  for(let i = 0; i < 30 && el.scrollHeight - el.clientHeight < st.scroll; i++) await new Promise(r => setTimeout(r, 100));   // 等异步数据渲染出来
+  el.scrollTop = st.scroll || 0;
+  const d = st.drawer, fn = d && DR_FNS[d.fn];
+  if(fn){ for(let i = 0; i < 20; i++){ try { DR.next = d; await fn(d.args || [], d); break; } catch { DR.next = null; await new Promise(r => setTimeout(r, 100)); } } }
+}
+async function route(){
   const h = location.hash.slice(1) || "monitor";
   const [v, ...rest] = h.split("/");
   stopTimers(); closeDrawer(); tipHide();
   $("#sidebar")?.classList.remove("open");
   const view = v === "session" ? "session" : (["monitor","ledger","versions","jobs","job","intel","manual","settings","guide"].includes(v) ? v : "monitor");
+  const st = history.state?.nav?.h === location.hash ? history.state.nav : null;   // 回到之前到过的记录
+  NAV.view = view; NAV.restoring = !!st;
+  if(st?.page && PAGE[view]) try { PAGE[view][1](st.page); } catch {}
   $$(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + view));
   $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === ({session: "monitor", job: "jobs"}[view] || view)));
   const dec = i => decodeURIComponent(rest[i] || "");
-  ({versions: () => showVersions(dec(0), dec(1), dec(2)), jobs: () => showJobs(dec(0)), job: () => showJob(dec(0)), monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
-    manual: showManual, settings: () => showSettings(rest[0] || "global"), guide: showGuide})[view]();
+  try {
+    await ({versions: () => showVersions(dec(0), dec(1), dec(2)), jobs: () => showJobs(dec(0)), job: () => showJob(dec(0)), monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
+      manual: showManual, settings: () => showSettings(rest[0] || "global"), guide: showGuide})[view]();
+    if(st && NAV.view === view) await restoreNav(st, $("#v-" + view));
+  } finally { if(NAV.view === view) NAV.restoring = false; }
 }
 addEventListener("hashchange", route);
 </script>

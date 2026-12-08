@@ -94,6 +94,7 @@ function renderAgents(){
       + (dead.length ? `<div class="hint" style="margin-top:6px"><a href="javascript:void 0" onclick="MON.deadAgents=!MON.deadAgents;renderAgents()">${MON.deadAgents ? "收起" : "显示"}已退出的 ${dead.length} 个</a></div>${MON.deadAgents ? dead.map(item).join("") : ""}` : "");
 }
 async function showAgent(key){
+  DR.next = {fn: "showAgent", args: [key]};
   const r = await GET("/api/agent?key=" + encodeURIComponent(key)); if(!r.ok) return;
   const m = r.meta;
   openDrawer(`客户端：${m.name}`, `<div class="kv"><div>进程</div><div>pid ${esc(m.pid)} @ ${esc(m.host)}</div><div>启动</div><div>${fmtT(m.started)}</div><div>最后活动</div><div>${fmtT(m.last_seen)}</div><div>工作目录</div><div class="mono">${esc(m.cwd)}</div></div>
@@ -123,6 +124,7 @@ function sameAs(d){ return d.same_as?.length ? `<div class="hint">与 ${esc(d.sa
 /* ---------- 同一 WiFi 的设备：配对 / 连接 / USB 转无线 / 重连 */
 let WIFI = null;
 async function wifiPanel(keep){
+  DR.next = null;
   if(!keep) openDrawer("无线连接（同一 WiFi 下的手机）", `<div class="empty">正在查找局域网里的设备…</div>`);
   const r = await GET("/api/wifi"); if(!r.ok) return;
   WIFI = r;
@@ -468,7 +470,7 @@ function renderLedgerTable(){
       <td><b>${esc(r.title)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
       <td style="max-width:320px">${r.expected ? `<div><span class="hint">期望</span> ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div><span class="hint">实际</span> ${esc(String(r.actual).slice(0, 80))}</div>` : ""}</td>
       <td>${esc(r.app_version || "")}<div class="hint">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}</td>
-      <td>${r.issue ? ipill(r.issue.status) : ""}${rolePill(r)}${r.issue?.jira ? `<div class="hint">${esc(r.issue.jira)}${r.issue.jira_status ? " · " + esc(r.issue.jira_status) : ""}</div>` : ""}</td>
+      <td>${r.issue ? ipill(r.issue.status) : ""}${rolePill(r)}${r.issue?.jira ? `<div class="hint">${jiraA(r.issue.jira)}${r.issue.jira_status ? " · " + esc(r.issue.jira_status) : ""}</div>` : ""}</td>
       <td>${historyDots(r.history)}</td></tr>`).join("")}</table>`
     : `<div class="empty">${LG.data.total ? "没有符合条件的记录" : "台账还是空的：AI 在测试中每个测试点调用 qa_record 记下结论后，会自动汇总到这里。"}</div>`;
 }
@@ -482,6 +484,7 @@ function historyDots(h){
   return `<span style="display:inline-flex;gap:2px" title="同一测试点最近 ${h.length} 次（新的在左）">${h.slice(0, 10).map(x => `<span class="dot" style="background:${vcol(x.verdict)}"></span>`).join("")}</span>`;
 }
 function ledgerDetail(i, rows){
+  DR.next = {fn: "ledgerDetail", args: [i], vt: !!rows};
   const r = (rows || LG.data.rows)[i], it = r.issue || {};
   const field = (k, v) => v ? `<div>${k}</div><div>${esc(v)}</div>` : "";
   openDrawer(`台账 · ${r.title}`, `
@@ -496,7 +499,7 @@ function ledgerDetail(i, rows){
     ${(r.history || []).length > 1 ? `<h3 style="font-size:13px;margin:14px 0 4px">同一测试点的历次结论</h3><table><tr><th>时间</th><th>结论</th><th>包版本</th><th>会话</th></tr>${r.history.map(h => `<tr><td>${fmtT(h.t)}</td><td>${vpill(h.verdict)}</td><td>${esc(h.app_version || "")}</td><td><a href="#session/${encodeURIComponent(h.session_id)}">${esc(h.session_id)}</a></td></tr>`).join("")}</table>` : ""}
     <h3 style="font-size:13px;margin:16px 0 6px">问题处理<span class="sp"></span></h3>
     ${r.issue && !it.jira ? `<div class="row" style="margin:0 0 8px"><button class="primary" onclick="jiraDraft(${jsq(r.uid)})">一键提 Jira</button><span class="hint">按问题归属岗位指派给项目设置里的 Jira 账户，自动带复现步骤、期望 / 实际、设备、包版本和截图</span></div>` : ""}
-    ${it.jira ? `<div class="hint" style="margin:0 0 8px">Jira <b>${esc(it.jira)}</b>${it.jira_status ? " · " + esc(it.jira_status) : ""}${(it.fix_versions || []).length ? " · 修复版本 " + esc(it.fix_versions.join("、")) : ""}${it.assignee ? " · 指派 " + esc(it.assignee) : ""}</div>` : ""}
+    ${it.jira ? `<div class="hint" style="margin:0 0 8px">Jira <b>${jiraA(it.jira)}</b>${it.jira_status ? " · " + esc(it.jira_status) : ""}${(it.fix_versions || []).length ? " · 修复版本 " + esc(it.fix_versions.join("、")) : ""}${it.assignee ? " · 指派 " + esc(it.assignee) : ""}</div>` : ""}
     ${(it.regress || []).length ? `<table style="margin-bottom:8px"><tr><th>回归</th><th>结论</th><th>包版本</th><th>对 Jira 的操作</th></tr>${it.regress.slice().reverse().map(g => `<tr><td>${fmtT(g.t)}<div class="hint"><a href="#job/${encodeURIComponent(g.job_id)}">${esc(g.job_id)}</a></div></td><td>${vpill(g.verdict)}</td><td>${esc(g.app_version || "")}</td><td class="hint">${esc(g.action || "")}</td></tr>`).join("")}</table>` : ""}
     <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><select id="isRole"><option value="">${r.owner_role ? `AI 判定：${esc(ROLE[r.owner_role] || r.owner_role)}` : "（未判定）"}</option>${Object.entries(ROLE).map(([k, t]) => `<option value="${k}" ${it.role === k ? "selected" : ""}>${t}</option>`).join("")}</select>
       ${r.owner_reason ? `<div></div><div class="hint">AI 判定依据：${esc(r.owner_reason)}</div>` : ""}
@@ -514,6 +517,7 @@ async function saveIssue(uid){
 
 // 一键提 Jira：先预览（可改岗位、标题、描述），确认后创建
 async function jiraDraft(uid, role){
+  DR.next = null;
   const d = await GET(`/api/jira/draft?uid=${encodeURIComponent(uid)}${role ? "&role=" + role : ""}`); if(!d.ok) return;
   openDrawer("提 Jira", `${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
     <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><select id="jdRole" onchange="jiraDraft(${jsq(uid)}, this.value)">${Object.entries(ROLE).map(([k, t]) => `<option value="${k}" ${d.role === k ? "selected" : ""}>${t}</option>`).join("")}</select>
@@ -584,7 +588,7 @@ function jcRow(c, test, j){
   return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}><td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div></td>
     <td>${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
-      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${esc(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
+      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
     <td style="white-space:nowrap" onclick="event.stopPropagation()">${test && x?.problem && !it.jira ? `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>　` : ""}${x ? `<a href="javascript:void 0" onclick="jcOpen(${jsq(x.uid)})" title="侧栏查看用例详情、Jira 提单历史与回归记录">详情</a>` : ""}</td></tr>
     ${open ? `<tr><td colspan="${cols}" style="background:var(--line2)">${jcDetail(x.uid, test)}</td></tr>` : ""}`;
@@ -619,6 +623,7 @@ async function fixNotesHtml(ns){
   return ns.map(c => `<div style="border-left:3px solid var(--accent);padding:2px 8px;margin:6px 0"><div class="hint">${esc(c.author_name || c.author || "")} · ${esc(String(c.created || "").replace("T", " ").slice(0, 16))}</div><div style="white-space:pre-wrap;font-size:12px">${esc(c.body)}</div></div>`).join("");
 }
 async function jcOpen(uid){
+  DR.next = {fn: "jcOpen", args: [uid]};
   if(!JC.det[uid]){ const d = await GET(`/api/ledger/item?uid=${encodeURIComponent(uid)}`); if(!d.ok) return; JC.det[uid] = d; }
   const d = JC.det[uid], r = d.row, x = (JC.r?.issues || []).find(i => i.uid === uid) || {}, it = x.issue || r.issue || {}, test = JC.r?.job?.kind === "test";
   const url = JC.r?.jira_url, jl = k => url ? `<a href="${esc(url)}/browse/${encodeURIComponent(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : esc(k);
@@ -659,13 +664,13 @@ function jcDetail(uid, test, inDrawer){
     ${(cx.impl_notes || []).length || (cx.inconsistencies || []).length ? `<div class="hint" style="margin-top:6px">实现线索（本版本功能情报）</div>${[...(cx.impl_notes || []), ...(cx.inconsistencies || []).map(x => "已知不一致：" + x)].map(x => `<div style="font-size:12px">· ${esc(x)}</div>`).join("")}` : ""}
     ${d.images.length || (r.evidence || []).length ? `<div class="hint" style="margin-top:6px">证据</div><div>${evidenceHtml(r.evidence.map(e => /^\//.test(e) || !/\.(png|jpe?g|webp)$/i.test(e) ? e : (r.dir + "/" + e)))}</div>` : ""}
     ${inDrawer ? "" : jcRegTable(JC.r && (JC.r.issues || []).find(i => i.uid === uid))}
-    ${test ? `<div class="row" style="margin:8px 0 2px">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)})">提 Jira</button>` : ""}${r.issue ? `<button onclick="ledgerDetail(0, [JC.det[${jsq(uid)}].row])">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${esc(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}`;
+    ${test ? `<div class="row" style="margin:8px 0 2px">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)})">提 Jira</button>` : ""}${r.issue ? `<button onclick="ledgerDetail(0, [JC.det[${jsq(uid)}].row])">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${jiraA(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}`;
 }
 function regressOfCard(r){
   const rs = r.regress_of || []; if(!rs.length) return "";
   return `<div class="card" style="margin-bottom:12px"><h2>回归的 Jira 问题${r.jira ? `<span class="sp"></span><button onclick="jiraSync(${jsq(r.job.project)})">回写 Jira</button>` : ""}</h2>
     <table><tr><th>Jira</th><th>Jira 状态</th><th>处理状态</th><th>修复方回复</th><th>最近回归</th></tr>${rs.map(x => { const it = x.issue || {}, last = (it.regress || []).filter(g => g.job_id === r.job.id).slice(-1)[0], ns = x.fix_notes || it.fix_notes || [];
-      return `<tr><td><b>${esc(x.jira)}</b><div class="hint mono">${esc(x.uid)}</div></td><td>${esc(it.jira_status || "")}</td><td>${ipill(it.status)}</td>
+      return `<tr><td><b>${jiraA(x.jira)}</b><div class="hint mono">${esc(x.uid)}</div></td><td>${esc(it.jira_status || "")}</td><td>${ipill(it.status)}</td>
         <td style="max-width:420px">${ns.length ? `<details><summary class="hint" style="cursor:pointer">${ns.length} 条 · ${esc(ns[ns.length - 1].author_name || ns[ns.length - 1].author || "")}</summary>${fixNotesHtml(ns)}</details>` : '<span class="hint">无</span>'}</td>
         <td>${last ? `${vpill(last.verdict)} <span class="hint">${esc(last.action || "")}</span>` : '<span class="hint">还没结论</span>'}</td></tr>`; }).join("")}</table></div>`;
 }
@@ -1311,7 +1316,7 @@ function vtReqCard(q){
     <div class="row" style="margin:0;align-items:flex-start">
       <input type="checkbox" style="margin-top:4px" ${tps.length ? "" : "disabled"} ${ns && ns === keys.length ? "checked" : ""} onchange="vtSelReq(${jsq(q.name)}, this.checked)" title="选这个需求的全部用例">
       <div style="flex:1;min-width:0"><div class="row" style="margin:0"><a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}"><b>${esc(q.title || q.name)}</b></a><span class="hint mono">${esc(q.name)}</span>
-        ${briefPill(q)}${q.jira ? `<span class="pill gray">${esc(q.jira)}</span>` : ""}${q.owner ? `<span class="hint">策划 ${esc(q.owner)}</span>` : ""}</div>
+        ${briefPill(q)}${q.jira ? `<span class="pill gray">${jiraA(q.jira)}</span>` : ""}${q.owner ? `<span class="hint">策划 ${esc(q.owner)}</span>` : ""}</div>
         ${q.error ? `<div style="color:var(--bad)">${esc(q.error)}</div>` : ""}${q.note ? `<div class="hint">${esc(q.note)}</div>` : ""}
         ${q.brief === "missing" ? `<div class="hint" style="margin-top:4px">还没有需求情报和测试用例。</div>` : `
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:16px;margin-top:6px">
@@ -1371,6 +1376,7 @@ async function vtRefreshJob(names){
 // 基础情报随测试更新：AI 记某个用例通过 → 这个用例立即更新进基础说明书；需求的用例全部通过 → 规则字段也更新。这里只读预览
 const BP_ST = {updated: ["已更新", "ok"], pending: ["待测通过", "gray"], stale: ["通过后情报又改了，待重测", "warn"]};
 async function vtMerge(){
+  DR.next = {fn: "vtMerge", args: []};
   const r = await GET(`/api/version/base?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
   const t = r.totals, todo = r.items.filter(i => !i.skip), skip = r.items.filter(i => i.skip);
   const pct = t.test_points ? Math.round(t.updated * 100 / t.test_points) : 0;
@@ -1398,6 +1404,7 @@ async function vtMerge(){
 
 /* ---------- 版本清单编辑（策划） */
 function versionEdit(create){
+  DR.next = null;
   const v = create ? {version: "", title: "", status: "planning", release_date: "", doc: ""} : VT.data.version;
   const reqs = create ? [] : VT.data.requirements.map(q => ({name: q.name, title: q.title || "", jira: q.jira || "", owner: q.owner || "", note: q.note || ""}));
   VT.edit = {create, reqs};
@@ -1473,11 +1480,12 @@ function vtLedgerTable(rows, idx){
   if(!rows.length) return `<div class="empty">本版本还没有这个需求的测试记录。</div>`;
   return `<table><tr><th>时间</th><th>用例</th><th>结论</th><th>实际</th><th>问题处理</th><th>机型 / 包版本</th><th>执行者</th><th>会话</th></tr>${rows.map((r, i) => (idx && !idx.includes(i)) ? "" :
     `<tr style="cursor:pointer" onclick="ledgerDetail(${i}, VT.rows)"><td>${fmtT(r.t)}</td><td><b>${esc(r.title || r.id)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
-      <td style="max-width:320px">${esc((r.actual || "").slice(0, 160))}</td><td>${r.issue ? ipill(r.issue.status) + (r.issue.jira ? `<div class="hint">${esc(r.issue.jira)}</div>` : "") : ""}</td>
+      <td style="max-width:320px">${esc((r.actual || "").slice(0, 160))}</td><td>${r.issue ? ipill(r.issue.status) + (r.issue.jira ? `<div class="hint">${jiraA(r.issue.jira)}</div>` : "") : ""}</td>
       <td>${esc(r.model || r.serial || "")}<div class="hint">${esc(r.app_version || "")}</div></td><td>${esc(r.agent || "")}</td>
       <td><a href="#session/${encodeURIComponent(r.session_id)}" onclick="event.stopPropagation()">${esc(r.session_id)}</a>${r.job_id ? `<div><a class="hint" href="#job/${encodeURIComponent(r.job_id)}" onclick="event.stopPropagation()">任务</a></div>` : ""}</td></tr>`).join("")}</table>`;
 }
 function vtCase(i){
+  DR.next = {fn: "vtCase", args: [i]};
   const t = VT.brief.test_points[i], idx = VT.rows.map((r, j) => r.id === t.id ? j : -1).filter(j => j >= 0);
   const c = {}; idx.forEach(j => c[VT.rows[j].verdict] = (c[VT.rows[j].verdict] || 0) + 1);
   const [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
@@ -1579,6 +1587,7 @@ function mdHtml(md){
   flush(); return out.join("");
 }
 async function showReport(scope){
+  DR.next = {fn: "showReport", args: [scope]};
   const q = Object.entries(scope).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
   openDrawer("测试报告", `<div class="empty">生成中…</div>`, true);
   const r = await GET("/api/report?" + q); if(!r.ok) return closeDrawer();
