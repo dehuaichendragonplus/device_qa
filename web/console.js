@@ -1652,15 +1652,23 @@ function renderJobs(){
 // 项目卡片里再按版本分组：新版本在前，没挂版本的放最后
 const vcmp = (a, b) => { const x = String(a).split(/[.\-]/), y = String(b).split(/[.\-]/);
   for(let i = 0; i < Math.max(x.length, y.length); i++){ const d = (parseInt(x[i]) || 0) - (parseInt(y[i]) || 0); if(d) return d; } return String(a).localeCompare(String(b)); };
+// 回归任务挂到它的主任务下面（主任务在同一组里才挂；被筛掉了就单独列）
+function jlNest(list){
+  const ids = new Set(list.map(j => j.id)), kids = {};
+  list.forEach(j => { if(j.parent_job && ids.has(j.parent_job)) (kids[j.parent_job] = kids[j.parent_job] || []).push(j); });
+  const out = [];
+  list.filter(j => !(j.parent_job && ids.has(j.parent_job))).forEach(j => { out.push([j, false]); (kids[j.id] || []).sort((a, b) => (a.created || 0) - (b.created || 0)).forEach(k => out.push([k, true])); });
+  return out;
+}
 function jlVersionGroups(p, g){
   const vs = {}; g.forEach(j => (vs[j.version || ""] = vs[j.version || ""] || []).push(j));
   return Object.keys(vs).sort((a, b) => !a ? 1 : !b ? -1 : vcmp(b, a)).map(v => { const list = vs[v];
     const act = list.filter(j => ["queued","running"].includes(j.status)).length, wait = list.filter(j => j.status === "waiting").length;
     return `<div class="row" style="margin:14px 0 4px;gap:10px"><b style="font-size:14px">${v ? esc(v) : "未关联版本"}</b><span class="hint">${list.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}${wait ? ` · <span style="color:var(--warn)">待回归闭环 ${wait}</span>` : ""}</span>
         ${v ? `<a class="hint" href="#versions/${encodeURIComponent(p)}/${encodeURIComponent(v)}">版本页 →</a>` : ""}</div>
-      <table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${list.map(j => jobRow(j, false)).join("")}</table>`; }).join("");
+      <table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, false, child)).join("")}</table>`; }).join("");
 }
-function jobRow(j, ver=true){
+function jobRow(j, ver=true, child=false){
   const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = RUNK.includes(j.kind);
   const href = `#job/${encodeURIComponent(j.id)}`;
   const links = [`<a href="${href}">任务详情</a>`,
@@ -1668,7 +1676,7 @@ function jobRow(j, ver=true){
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
     ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("");
-  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
+  return `<tr${child ? ' style="background:var(--panel-hover)"' : ""}><td${child ? ' style="padding-left:34px;position:relative"' : ""}>${child ? '<span class="hint" style="position:absolute;left:14px;top:9px">↳</span>' : ""}<a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job && !child ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
     <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
