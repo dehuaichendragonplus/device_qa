@@ -50,9 +50,11 @@ def profile_dirs(cwd=None):
             dirs += [os.path.join(top, rel) for rel in PROJECT_PROFILE_DIRS if os.path.isdir(os.path.join(top, rel))]
     for repo in profile_repos():
         dirs += repo_profile_dirs(repo)
-    out = []
+    out, seen = [], set()
     for d in dirs + [PROFILE_DIR]:
-        if d not in out:
+        real = os.path.realpath(d)   # 项目里的 profiles 软链和配置仓库里的同一目录只算一次
+        if real not in seen:
+            seen.add(real)
             out.append(d)
     return out
 
@@ -93,9 +95,11 @@ def profile_repos():
     if os.path.isdir(home):
         repos += [os.path.join(home, d) for d in sorted(os.listdir(home))
                   if not d.startswith(".") and os.path.isdir(os.path.join(home, d))]
-    out = []
+    out, seen = [], set()
     for r in repos:
-        if r not in out:
+        real = os.path.realpath(r)   # 默认目录里常是指向同一仓库的软链，按真实路径去重
+        if real not in seen:
+            seen.add(real)
             out.append(r)
     return out
 
@@ -287,8 +291,8 @@ def load(name_or_path, _seen=None):
 #   test_points：结构化测试点列表，每条 {id, title, kind, setup, steps, observe, expect, ref, confirmed_by, note}，
 #                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；否则 explore）。
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
-_FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema")
-_FEATURE_SPECIAL = ("test_points", "probes")
+_FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version")
+_FEATURE_SPECIAL = ("test_points", "probes", "touches")
 FEATURE_RULE = ("期望值判据分三级：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
                 "basis=unconfirmed / plain / explore 只能当实现参考，对应测试点标「探索」，只写观察到什么，不判对错。")
@@ -567,6 +571,7 @@ def load_feature(project, name, version=None):
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
                     "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
+                    "touches": raw.get("touches") or {},
                     "config_warnings": warnings, "rule": FEATURE_RULE,
                     "version": version if version and os.path.dirname(p) in version_dirs(project, version) else None}
     raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(os.path.dirname(c) for c in cands)}）")

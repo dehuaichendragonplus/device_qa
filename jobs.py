@@ -208,13 +208,26 @@ def detail(job_id, with_points=True):
                 g["title"] = b.get("title")
                 g["brief_from"] = "本版本需求情报" if b.get("version") else "基础说明书"
                 g["test_points"] = [tp for tp in b.get("test_points") or [] if tp.get("id") in want]
+                # 完整情报：规则、入口、造数（GM）、探针、日志、BI、已知限制、不一致……执行前通读，期望以它为准
+                g["brief"] = {k: v for k, v in b.items() if k not in ("test_points", "touches", "rule")}
+                g["brief"]["test_point_ids"] = [tp.get("id") for tp in b.get("test_points") or []]
             except Exception as e:  # noqa: BLE001
                 g["error"] = str(e)
         if j["kind"] == "brief":
             vd = P.version_home(j["project"], j["version"]) if j.get("version") else None
             g["write_to"] = os.path.join(vd, feat + ".json") if vd else None
         feats.append(g)
-    return {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    out = {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    if with_points and j["kind"] == "test" and j.get("version"):
+        try:   # 版本背景：本版本的标题、需求文档、需求清单
+            m = P.load_version(j["project"], j["version"])
+            out["version_info"] = {k: m.get(k) for k in ("version", "title", "status", "release_date", "doc")} | {
+                "requirements": [{k: r.get(k) for k in ("name", "title", "owner", "note", "doc")} for r in m["requirements"]]}
+        except Exception:  # noqa: BLE001
+            pass
+    if with_points and j["kind"] == "test":
+        out["rule"] = P.FEATURE_RULE
+    return out
 
 
 def instructions(j):
@@ -223,11 +236,17 @@ def instructions(j):
                 f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
                 "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
                 "已有基础说明书的需求：以基础说明书为底，只改本版本变化的部分。",
+                f"跨版本影响（必做）：每个需求情报写 touches（改动的配置表 / UI 路径 / 成员 / 关键词），再调 feature_list(project='{j['project']}', version='{j.get('version')}', impact=true)；"
+                "真会受本版本改动影响的老用例，按本版本规则改写后直接加进本版本该需求的 test_points（note 写由哪条老用例改写、为什么），"
+                "和本版本冲突的老规则写进 inconsistencies。不改基础说明书和其他版本的情报。",
                 "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些、哪些字段待策划确认。"]
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",
             f"先 guide(topic='feature_test') 看测试流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
-            "按 groups 逐个需求、逐个测试用例执行：用例的 steps / expect / basis 都在 test_points 里；需要更多背景用 feature_brief(project, name, version)。",
+            "本次测试的全部情报都在返回里：version_info 是版本背景；每个 groups[].brief 是该需求的完整情报（规则字段带 basis、入口、造数 setup、"
+            "探针 probes、observe_logs、BI、known_limits、inconsistencies），groups[].test_points 是要执行的用例。先通读每个需求的 brief 再动手，"
+            "期望只按 brief 和用例判（rule 是判定红线），不用再去翻别的版本或基础说明书。",
+            "按 groups 逐个需求、逐个测试用例执行：用例的 setup / steps / observe / expect / basis 都在 test_points 里。",
             "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe。",
             "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]

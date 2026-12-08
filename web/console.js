@@ -807,9 +807,20 @@ async function resetSetting(k){ const r = await POST("/api/settings", {values: {
 const PE = {path: null, mode: "form", obj: null};
 async function setProfiles(){
   const r = await GET("/api/profiles"); if(!r.ok) return;
-  const groups = {}; r.files.forEach(f => (groups[f.repo || f.dir] = groups[f.repo || f.dir] || []).push(f));
+  // 按层级归类：项目层（有 package，每个项目一份）在上，框架层（被项目 extends 的公共层）在下；同名框架层按所在项目目录区分
+  const kinds = [["project", "项目层", "每个项目一份，写包名、入口、探针等项目专属配置"], ["framework", "框架层", "多个项目共用的 SDK / 引擎层，被项目层 extends 继承"]];
+  const roots = [...new Set(r.files.map(f => f.repo || f.dir))];
+  const item = f => `<div class="item ${f.path === PE.path ? "sel" : ""}" onclick="openProfile(${jsq(f.path)})" title="${esc(f.path)}">
+      <div class="t">${esc(f.name)}${f.kind === "framework" ? ` <span class="pill gray">${esc(f.owner)} 目录</span>` : ""}${f.layer ? ` <span class="hint">第 ${esc(f.layer)} 层</span>` : ""}</div>
+      <div class="hint">${f.kind === "project" ? esc(f.package || "") + (f.extends ? " · 继承 " + esc([].concat(f.extends).join("、")) : "")
+                                              : (f.used_by?.length ? "被 " + esc(f.used_by.join("、")) + " 继承" : "同目录没有项目继承它")}</div>
+      ${f.error ? `<div style="color:var(--bad)">${esc(f.error)}</div>` : ""}</div>`;
+  const byName = (a, b) => a.name.localeCompare(b.name) || (a.owner || "").localeCompare(b.owner || "");
   $("#setBody").innerHTML = `<div class="grid" style="grid-template-columns:280px 1fr;align-items:start">
-    <div class="card"><h2>配置文件</h2>${Object.entries(groups).map(([g, fs]) => `<div class="hint mono" style="margin:8px 0 4px;word-break:break-all">${esc(g)}</div><div class="list">${fs.map(f => `<div class="item ${f.path === PE.path ? "sel" : ""}" onclick="openProfile(${jsq(f.path)})"><div class="t">${esc(f.name)}${f.package ? "" : ' <span class="pill gray">框架层</span>'}</div><div class="hint">${esc(f.package || (f.layer ? "第 " + f.layer + " 层" : ""))}${f.extends ? " · 继承 " + esc([].concat(f.extends).join(",")) : ""}</div>${f.error ? `<div style="color:var(--bad)">${esc(f.error)}</div>` : ""}</div>`).join("")}</div>`).join("")}</div>
+    <div class="card"><h2>配置文件</h2>
+      ${roots.length ? `<div class="hint mono" style="margin:-4px 0 6px;word-break:break-all">${roots.map(esc).join("<br>")}</div>` : ""}
+      ${kinds.map(([k, label, tip]) => { const fs = r.files.filter(f => (f.kind || (f.package ? "project" : "framework")) === k).sort(byName);
+        return fs.length ? `<div style="margin:12px 0 4px;font-weight:600">${label} <span class="hint">${fs.length} 个</span></div><div class="hint" style="margin-bottom:6px">${tip}</div><div class="list">${fs.map(item).join("")}</div>` : ""; }).join("")}</div>
     <div class="card" id="peBody"><div class="empty">选左边一个配置文件</div></div></div>`;
   if(PE.path) openProfile(PE.path);
 }

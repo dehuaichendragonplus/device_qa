@@ -30,6 +30,7 @@ import profile as P  # noqa: E402
 import session as S  # noqa: E402
 import settings as SET  # noqa: E402
 import record as R  # noqa: E402
+import impact as I  # noqa: E402
 import jobs as J  # noqa: E402
 
 VERSION = "0.2.0"
@@ -802,9 +803,18 @@ def t_qa_job(op, job_id=None, summary=None, status="done"):
 
 @tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。"
       "带 version：列这个版本的需求（版本清单 + 每个需求的情报来源：version=本版本专属 / base=沿用基础说明书 / missing=待生成）；"
-      "不带 version 时另返回 versions（项目已有的版本清单）。",
-      {"project": d(STR, "项目名"), "version": d(STR, "版本号，如 1.5.0（可选）")}, ["project"], session=False, read_only=True, idempotent=True)
-def t_feature_list(project, version=None):
+      "不带 version 时另返回 versions（项目已有的版本清单）。"
+      "impact=true（要带 version）：跨版本影响扫描——本版本各需求情报改动的配置表 / UI 路径 / touches 声明的成员和关键词，"
+      "碰到了基础说明书和其他版本的哪些测试用例、哪些规则字段；写版本需求情报时必须跑一遍，受影响的用例改写进本版本的 test_points。",
+      {"project": d(STR, "项目名"), "version": d(STR, "版本号，如 1.5.0（可选）"),
+       "impact": d(BOOL, "带 version 时做跨版本影响扫描"), "names": {"type": "array", "items": STR, "description": "impact 时只扫这几个需求"}},
+      ["project"], session=False, read_only=True, idempotent=True)
+def t_feature_list(project, version=None, impact=False, names=None):
+    if version and impact:
+        return {"project": project, "version": version, "impact": I.scan(project, version, names),
+                "how": "hits 是「引用了同一样东西」的候选，不代表一定受影响，逐条判断：会被本版本改动影响的老用例，按本版本规则改写"
+                       "（新 id、新期望、steps 补本版本前置）后直接加进该需求情报的 test_points，note 写「由 <原需求>/<原用例 id> 改写」；"
+                       "老情报里规则字段的说法和本版本冲突的写进 inconsistencies。不要改基础说明书和其他版本的情报。"}
     if version:
         return {"project": project, "version": P.load_version(project, version)}
     return {"project": project, "features": P.list_features(project), "versions": P.list_versions(project), "dirs": P.feature_dirs(project)}

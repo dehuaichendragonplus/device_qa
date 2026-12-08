@@ -320,7 +320,14 @@ def _profile_files():
                 repo = P._repo_of(d)
                 if repo:
                     item["repo"] = repo
+                # 层级：有 package 的是项目层，没有的是框架层（被同目录的项目配置 extends）
+                item["kind"] = "project" if item.get("package") else "framework"
+                item["owner"] = os.path.basename(os.path.dirname(d)) if os.path.basename(d) == "profiles" else os.path.basename(d)
                 out.append(item)
+    for it in out:
+        if it["kind"] == "framework":
+            it["used_by"] = sorted(x["name"] for x in out if x["dir"] == it["dir"] and x["kind"] == "project"
+                                   and it["name"] in (x.get("extends") if isinstance(x.get("extends"), list) else [x.get("extends")]))
     return out
 
 

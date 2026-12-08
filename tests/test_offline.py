@@ -967,6 +967,17 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(({q["name"]: q for q in v["requirements"]}["shop"]["brief"], v["totals"]["test_points"]), ("version", 3))
             self.assertEqual(len(self.ai("feature_brief", project="demo", name="shop", version="1.2.0")["test_points"]), 3)
             self.assertEqual(len(self.ai("feature_brief", project="demo", name="shop")["test_points"]), 2)
+            # 跨版本影响扫描（只给写情报的 AI 用）：本版本 shop 情报用到 shop 表 + 声明改了「圣诞页签」，命中别的需求里引用它们的老用例
+            home = {"title": "大厅", "entry": {"value": "大厅 Root/Top/ShopBtn", "source": "code"},
+                    "test_points": [{"id": "home_shop_price", "title": "大厅商店气泡价格", "expect": {"from_config": {"table": "shop", "field": "price"}}},
+                                    {"id": "home_xmas", "title": "圣诞页签入口"}, {"id": "home_other", "title": "签到"}]}
+            st, _ = self.post("/api/feature", {"project": "demo", "name": "home", "text": json.dumps(home), "create": True})
+            self.assertEqual(st, 200)
+            with open(os.path.join(d, "features", "demo", "versions", "1.2.0", "shop.json"), "w", encoding="utf-8") as f:
+                json.dump(dict(vb, touches={"keywords": ["圣诞页签"]}), f, ensure_ascii=False)
+            imp = self.ai("feature_list", project="demo", version="1.2.0", impact=True)["impact"]["shop"]
+            self.assertEqual({(h["feature"], h["id"]) for h in imp["hits"]}, {("home", "home_shop_price"), ("home", "home_xmas")})
+            self.assertNotIn("touches", self.ai("feature_brief", project="demo", name="shop", version="1.2.0")["fields"])
             # QA 选内容建任务
             st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "xmas"}]})
             self.assertEqual(st, 400)                                                   # 没有情报的需求不能测
@@ -982,6 +993,9 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((j["id"], j["status"]), (jid, "running"))
             self.assertEqual({tp["id"] for tp in j["groups"][0]["test_points"]}, {"shop_open", "shop_price"})
             self.assertTrue(j["instructions"])
+            self.assertEqual(j["groups"][0]["brief"]["doc"], "商店需求")                  # 执行的 AI 拿到该需求完整情报
+            self.assertEqual(j["groups"][0]["brief"]["test_point_ids"], ["shop_open", "shop_price", "shop_xmas_tab"])
+            self.assertEqual((j["version_info"]["title"], j["rule"]), ("12 月版本", __import__("profile").FEATURE_RULE))
             sid = self.ai("session_open", project="demo", serial="devJob", launch=False, test_account=True)["session_id"]
             r1 = self.ai("qa_record", session_id=sid, title="商店能打开", verdict="pass", id="shop_open", feature="shop")
             self.assertEqual((r1["job_id"], r1["job_progress"]), (jid, "1/2"))
