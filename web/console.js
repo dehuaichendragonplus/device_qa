@@ -552,9 +552,14 @@ function jcRows(r){
   return j.items.map(it => { const k = `${it.feature}/${it.id}`, x = by[k], d = p.items[k];
     return {key: k, feature: it.feature, id: it.id, title: it.title || x?.title || it.id, verdict: x?.verdict || d?.verdict || "", t: x?.t || d?.t, x}; });
 }
-const JCF = [["all", "全部", () => true], ["unclosed", "没闭环", c => JC.loose?.has(c.key)], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict)],
-  ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v]), ["todo", "待测", c => !c.verdict],
-  ["filed", "已提单", c => !!c.x?.issue?.jira], ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed"], ["unfiled", "有问题未提单", c => c.x?.problem && !c.x?.issue?.jira]];
+// 用例表筛选分两组：「结论」看这次测出了什么；「问题处理」看问题处理到哪一步（没闭环 = 未提单 + 已提单 + 待回归 + 重开）
+const JC_CLOSED = ["verified", "invalid", "dup"];
+const JCF = [["all", "全部", () => true, "verdict"], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict), "verdict"],
+  ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v, "verdict"]), ["todo", "待测", c => !c.verdict, "verdict"],
+  ["unclosed", "没闭环", c => JC.loose?.has(c.key), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
+  ["filed", "已提单待修", c => JC.loose?.has(c.key) && !!c.x?.issue?.jira && !["fixed", "reopened"].includes(c.x?.issue?.status), "issue"],
+  ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed", "issue"], ["reopened", "回归未通过", c => c.x?.issue?.status === "reopened", "issue"],
+  ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"]];
 function jobCasesCard(r){
   const j = r.job, p = j.progress, rows = jcRows(r), test = j.kind === "test", kids = r.children || [];
   // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
@@ -562,14 +567,15 @@ function jobCasesCard(r){
   if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", open: new Set(), det: {}});
   JC.r = r;
   const fixed = rows.filter(c => c.x?.issue?.status === "fixed").length;
-  const tabs = JCF.map(([k, t, fn]) => [k, t, rows.filter(fn).length]).filter(([k, , n]) => k === "all" || n);
+  const tabs = JCF.map(([k, t, fn, g]) => [k, t, rows.filter(fn).length, g]).filter(([k, , n]) => k === "all" || n);
   if(!tabs.some(([k]) => k === JC.f)) JC.f = "all";
   const fn = JCF.find(([k]) => k === JC.f)[2], shown = rows.filter(fn);
   return `<div class="card" id="jobCases" style="margin-bottom:12px"><h2>测试用例 ${p.done} / ${p.total}<span class="sp"></span>
       ${test ? `${r.jira ? `<button onclick="jiraSync(${jsq(j.project)})" title="查 Jira 状态，已解决的变成待回归；回写已有的回归结论">同步 Jira</button>` : `<a class="hint" href="#settings/jira">配置 Jira 对接 →</a>`}
       <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button>` : ""}</h2>
     ${stackBar(p.counts, p.total, 10)}
-    <div class="row" style="margin:10px 0 6px"><span class="seg">${tabs.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>
+    <div class="row" style="margin:10px 0 6px;flex-wrap:wrap;row-gap:6px">${[["verdict", "结论"], ["issue", "问题处理"]].map(([g, gl]) => { const ts = tabs.filter(t => t[3] === g);
+        return ts.length ? `<span class="hint">${gl}</span><span class="seg">${ts.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>` : ""; }).join("")}
       ${kids.length ? `<span class="hint">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${["queued","running"].includes(k.status) ? `<b style="color:var(--warn)">${esc(JSTAT[k.status][0])}，没闭环</b>` : esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</span>` : ""}</div>
     ${shown.length ? `<table><tr><th>用例</th><th>结论</th>${test ? "<th>归属</th><th>问题处理</th>" : ""}<th>时间</th><th></th></tr>${shown.map(c => jcRow(c, test, j)).join("")}</table>` : `<div class="hint">没有这一类的用例</div>`}</div>`;
 }
