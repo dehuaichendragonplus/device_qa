@@ -573,7 +573,7 @@ def version_save(project, version, data, create=False):
         if create:
             raise ApiError(f"版本 {version} 已存在", 409)
         path = cur["path"]
-        keep = {k: cur[k] for k in ("merged_at", "merged_features") if cur.get(k)}   # 合入基础说明书的记录不随编辑丢
+        keep = {k: cur[k] for k in ("merged_at", "merged_features", "merge_review") if cur.get(k)}   # 合入基础说明书的记录不随编辑丢
     except FileNotFoundError:
         if not create:
             raise ApiError("没有这个版本", 404)
@@ -592,7 +592,13 @@ def version_save(project, version, data, create=False):
     bak = _backup(path)
     tmp = _write_text(path, json.dumps(obj, ensure_ascii=False, indent=2))
     os.replace(tmp, path)
-    return {"saved": path, "backup": bak}
+    out = {"saved": path, "backup": bak}
+    if obj["status"] in BM.AUTO_STATUS:   # 测试完成 / 已上线：有改动就送 AI 审核合入基础情报，不用 QA 手动确认
+        try:
+            out["auto_merge"] = J.auto_merge(project, version, by=f"版本状态改为「{P.VERSION_STATUS[obj['status']]}」")
+        except Exception as e:  # noqa: BLE001
+            out["auto_merge_error"] = str(e)
+    return out
 
 
 def _job_rows():
@@ -633,7 +639,7 @@ def job_detail(job_id):
     return {"job": d, **J.state(d), "prompt": J.prompt(d), "log": J.log_tail(d), "status": J.STATUS, "kinds": J.KINDS,
             "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d),
             "issues": job_issues(d) if d["kind"] == "test" else [], "jira": JF.configured(d["project"]), "jira_url": (SET.get("jira_url") or "").rstrip("/"),
-            "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
+            "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "fix_notes": it.get("fix_notes") or [], "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
             "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]]}
 
 
@@ -770,8 +776,11 @@ def merge_preview(project, version):
 
 
 def merge_apply(b):
+    """人工兜底：AI 否决 / 审核失败后，人核实过可以强制合入。"""
     project, version = _need(b.get("project"), "项目名"), _need(b.get("version"), "版本号")
-    return _jw(BM.apply, project, version, b.get("names") or None)
+    res = _jw(BM.apply, project, version, b.get("names") or None, "控制台（人工确认）")
+    _jw(BM.set_review, project, version, status="overridden", reason=b.get("reason") or "人工核实后合入", by="控制台")
+    return res
 
 
 def job_create(b):

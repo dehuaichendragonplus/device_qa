@@ -464,10 +464,10 @@ def check_name(kind, v):
 
 
 # ---------------------------------------------------------------- 版本：features/<项目>/versions/<版本>/
-# version.json：{"version", "title", "status": planning|developing|testing|released, "release_date", "doc",
+# version.json：{"version", "title", "status": planning|developing|testing|tested|released, "release_date", "doc",
 #                "requirements": [{"name", "title", "jira", "owner", "note"}]}
 # 同目录下 <需求>.json 是这个版本的需求情报（格式同功能说明书）；没有时沿用 features/<项目>/<需求>.json，都没有 = 待生成。
-VERSION_STATUS = {"planning": "策划中", "developing": "开发中", "testing": "测试中", "released": "已上线"}
+VERSION_STATUS = {"planning": "策划中", "developing": "开发中", "testing": "测试中", "tested": "测试完成", "released": "已上线"}
 
 
 def version_dirs(project, version=None):

@@ -779,13 +779,15 @@ _JOB = {}   # 本进程领取的测试任务
 
 @tool("qa_job", "测试任务", "控制台里 QA 选好的测试内容（某项目某版本的需求 / 测试用例）。"
       "op=next 领取任务（给 job_id 领那一个，否则领最早排队的；返回每个测试用例的完整内容和 instructions，照着执行）；"
-      "op=get 看任务与进度；op=finish 收尾（summary 写结论概要；status=failed 表示没法完成）；op=list 列排队中 / 执行中的任务。"
+      "op=get 看任务与进度；op=merge 「审核并合入基础情报」任务的审核结论（decision=approve 合入 / reject 否决，reason 写依据）；op=finish 收尾（summary 写结论概要；status=failed 表示没法完成）；op=list 列排队中 / 执行中的任务。"
       "领取后 qa_record 自动带上 job_id，控制台实时显示进度。",
-      {"op": {"type": "string", "enum": ["next", "get", "finish", "list"], "description": "操作"},
+      {"op": {"type": "string", "enum": ["next", "get", "merge", "finish", "list"], "description": "操作"},
        "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
+       "decision": {"type": "string", "enum": ["approve", "reject"], "description": "merge 时：approve 通过并合入 / reject 否决"},
+       "reason": d(STR, "merge 时：审核要点；否决必须逐条写清原因"),
        "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"}},
       ["op"], session=False)
-def t_qa_job(op, job_id=None, summary=None, status="done"):
+def t_qa_job(op, job_id=None, summary=None, status="done", decision=None, reason=None):
     try:
         if op == "list":
             return {"jobs": [{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created")} | {"items": len(j["items"])}
@@ -805,6 +807,8 @@ def t_qa_job(op, job_id=None, summary=None, status="done"):
             raise S.QAError("bad_args", "缺 job_id（本进程还没领取任务）")
         if op == "get":
             return J.detail(job_id)
+        if op == "merge":
+            return J.merge_decide(job_id, decision or "", reason or "", (R.AGENT or {}).get("name") or "AI")
         if op == "finish":
             j = J.finish(job_id, summary or "", status or "done")
             if _JOB.get("id") == job_id:
@@ -819,7 +823,7 @@ def t_qa_job(op, job_id=None, summary=None, status="done"):
             return out
     except (J.JobError, FileNotFoundError, ValueError) as e:
         raise S.QAError("bad_args", str(e))
-    raise S.QAError("bad_args", f"op 只能是 next / get / finish / list：{op!r}")
+    raise S.QAError("bad_args", f"op 只能是 next / get / merge / finish / list：{op!r}")
 
 
 @tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。"

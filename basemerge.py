@@ -1,6 +1,9 @@
 """版本上线后把本版本的需求情报合入基础说明书，让基础说明书一直是「最新的、确认过的底稿」。
 
-规则（确定性合并，不靠 AI 判断；先 plan 出逐字段差异给人核对，确认后 apply 写盘）：
+规则（确定性合并，不靠 AI 判断；plan 出逐字段差异，apply 写盘）：
+  不需要 QA 手动确认：版本状态到「测试完成 / 已上线」时、以及这个版本的 AI 任务收尾时，jobs.auto_merge 建一个
+  「审核并合入基础情报」任务交给 AI Agent：Agent 看差异 + checks() 标出的风险点，判定通过就 apply，不通过写明原因留给人处理。
+  差异记进基础说明书的 history，git 仓库里可回退。
   - 规则 / 配置 / 入口等字段：本版本有的用本版本的值；值没变（忽略 confirmed_by）时，本版本没确认而基础说明书确认过的，保留原确认。
     值变了的用本版本的（本版本里有确认就带过来，没有就是待确认——旧确认不会被带到新规则上）。基础说明书有、本版本没写的字段保留。
   - 测试用例：同 id 的用本版本的（值没变时同样保留原确认）；本版本新增的追加；
@@ -210,8 +213,60 @@ def apply(project, version, names=None, by="控制台"):
     return {"merged": done, "superseded_in": [o["name"] for o in pl["others"]], "merged_at": today}
 
 
+AUTO_STATUS = ("tested", "released")   # 测试完成 / 已上线的版本自动合入
+
+
+def pending(pl):
+    """plan 结果里还有没有要写的东西（新功能、有差异的需求、要标取代的老用例）。"""
+    return any(not it.get("skip") and (it.get("new_base") or it.get("diffs")) for it in pl["items"]) or bool(pl["others"])
+
+
+def fingerprint(pl):
+    """这次要合的内容的指纹：AI 审过（尤其是否决过）的同一份改动不重复审。"""
+    import hashlib
+    body = [(it["name"], it.get("new_base"), it.get("diffs")) for it in pl["items"] if not it.get("skip")] + \
+           [(o["name"], o["diffs"]) for o in pl["others"]]
+    return hashlib.sha1(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def checks(pl):
+    """给 AI 审核的风险提示（只列事实，判断交给 AI）。"""
+    out = []
+    for it in pl["items"]:
+        if it.get("skip"):
+            continue
+        ds = it.get("diffs") or []
+        lost = [d["key"] for d in ds if d.get("confirm") == "原确认作废，需重新确认"]
+        if lost:
+            out.append({"feature": it["name"], "kind": "confirmed_changed", "keys": lost,
+                        "note": "基础说明书里策划确认过的字段 / 用例被本版本改了值、本版本没有确认"})
+        dep = [d["key"] for d in ds if d["change"] in ("deprecated", "replaced")]
+        if dep and len(dep) >= max(3, it["counts"]["test_points"] // 3):
+            out.append({"feature": it["name"], "kind": "mass_deprecate", "keys": dep, "note": f"一次废弃 / 替换了 {len(dep)} 个老用例"})
+        if it.get("carried"):
+            out.append({"feature": it["name"], "kind": "carried", "note": "这是沿用老情报后按代码刷新的，只应改操作信息，期望字段有变化要警惕"})
+        if it.get("new_base") and not it["counts"]["test_points"]:
+            out.append({"feature": it["name"], "kind": "empty_new", "note": "新功能情报没有测试用例"})
+    for o in pl["others"]:
+        out.append({"feature": o["name"], "kind": "superseded_other", "keys": [d["key"] for d in o["diffs"]],
+                    "note": "别的功能的用例会被标「被取代」，确认改写关系是对的"})
+    return out
+
+
+def set_review(project, version, **review):
+    """version.json 记 AI 审核状态：merge_review = {status: reviewing|approved|rejected|overridden|failed, job, fp, reason, by, t}。"""
+    m = P.load_version(project, version)
+    raw = _read(m["path"])
+    raw["merge_review"] = {**review, "t": time.strftime("%Y-%m-%d %H:%M:%S")}
+    _write(m["path"], raw)
+    return raw["merge_review"]
+
+
 def preview(project, version, names=None):
     """给控制台看的差异（不含合并后的整份 JSON）。"""
     pl = plan(project, version, names)
-    return {**pl, "items": [{k: v for k, v in it.items() if k != "merged"} for it in pl["items"]],
+    m = P.load_version(project, version)
+    return {**pl, "pending": pending(pl), "auto_status": list(AUTO_STATUS), "checks": checks(pl), "fingerprint": fingerprint(pl),
+            "merge_review": m.get("merge_review"),
+            "items": [{k: v for k, v in it.items() if k != "merged"} for it in pl["items"]],
             "others": [{k: v for k, v in o.items() if k != "raw"} for o in pl["others"]]}

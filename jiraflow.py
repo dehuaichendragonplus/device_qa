@@ -91,6 +91,28 @@ def issue(key):
     return _req("GET", f"/rest/api/2/issue/{key}?fields=status,fixVersions,resolution,resolutiondate,assignee,summary")
 
 
+DQA_MARK = "【device-qa"
+
+
+def comments(key):
+    """工单的全部评论（旧的在前）。"""
+    res = _req("GET", f"/rest/api/2/issue/{key}/comment?maxResults=200")
+    out = []
+    for c in res.get("comments") or []:
+        a = c.get("author") or {}
+        out.append({"id": c.get("id"), "author": a.get("name") or a.get("key") or "", "author_name": a.get("displayName") or a.get("name") or "",
+                    "created": c.get("created") or "", "body": c.get("body") or ""})
+    return out
+
+
+def fix_notes(key):
+    """修复方（程序 / 策划 / 美术或他们的修复 AI）给回归的回复：device-qa 最近一次评论之后、非 device-qa 写的评论。
+    第一次回归时 device-qa 还没评论过，取全部非 device-qa 评论；被重开后只取重开之后的新回复。"""
+    cs = comments(key)
+    last = max((i for i, c in enumerate(cs) if c["body"].lstrip().startswith(DQA_MARK)), default=-1)
+    return [{**c, "body": c["body"][:4000]} for c in cs[last + 1:] if not c["body"].lstrip().startswith(DQA_MARK)]
+
+
 def comment(key, text):
     return _req("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
 
@@ -403,10 +425,19 @@ def sync(project=None):
         return {**out, "skipped": "还没配置 Jira"}
     rows = {r["uid"]: r for r in R.ledger()}
     for uid, it in R.issues().items():
-        if not it.get("jira") or it.get("status") not in ("filed", "reopened"):
+        if not it.get("jira") or it.get("status") not in ("filed", "reopened", "fixed"):
             continue
         row = rows.get(uid) or {}
         if project and row.get("project") != project:
+            continue
+        if it.get("status") == "fixed":   # 已解决待回归：只刷新修复方的回复，回归前可能又补了说明
+            try:
+                ns = fix_notes(it["jira"])
+                out["checked"] += 1
+                if ns != (it.get("fix_notes") or []):
+                    R.issue_set(uid, by="Jira 同步", fix_notes=ns)
+            except JiraError as e:
+                out["errors"].append(f"{it['jira']} 取评论失败：{e}")
             continue
         try:
             f = (issue(it["jira"]).get("fields") or {})
@@ -418,6 +449,10 @@ def sync(project=None):
         fv = [v.get("name") for v in f.get("fixVersions") or [] if v.get("name")]
         extra = {"jira_status": st, "fix_versions": fv, "resolved_at": f.get("resolutiondate") or ""}
         if st in project_conf(row.get("project"))["resolved"]:
+            try:   # 修复方的回复（修复说明、怎么验证、影响范围）给回归测试用
+                extra["fix_notes"] = fix_notes(it["jira"])
+            except JiraError as e:
+                out["errors"].append(f"{it['jira']} 取评论失败：{e}")
             R.issue_set(uid, status="fixed", by="Jira 同步", **extra)
             out["resolved"].append(it["jira"])
         elif st != it.get("jira_status"):
@@ -452,8 +487,17 @@ def regress_items(project, job_id=None, uids=None):
             continue
         if job_id and (it.get("job_id") or r.get("job_id")) != job_id:
             continue
+        notes = it.get("fix_notes") or []
+        if configured(project):
+            try:   # 建回归任务时再取一次，拿到最新的回复
+                notes = fix_notes(it["jira"])
+                if notes != (it.get("fix_notes") or []):
+                    R.issue_set(r["uid"], by="Jira 同步", fix_notes=notes)
+            except JiraError:
+                pass
         out.append({"feature": r.get("feature") or "", "id": r.get("id"), "title": r.get("title"), "uid": r["uid"], "jira": it["jira"],
                     "fix_versions": it.get("fix_versions") or [], "resolved_at": it.get("resolved_at") or "",
+                    "fix_notes": [{k: c.get(k) for k in ("author", "author_name", "created", "body")} for c in notes],
                     "original": {k: r.get(k) for k in ("verdict", "expected", "actual", "steps", "evidence", "app_version", "basis")}})
     return out
 
@@ -485,21 +529,26 @@ def apply_regressions(jobs_mod=None):
                    "session_id": r.get("session_id")}
             ver = " ".join(x for x in (r.get("app_version"), f"({r['app_code']})" if r.get("app_code") else "") if x) or "—"
             where = f"设备 {r.get('model') or ''} {r.get('serial') or ''}，包版本 {ver}，测试会话 {r.get('session_id')}，回归任务 {j['id']}"
+            # 回复修复方：@ 写修复说明的人，带上回归 AI 按修复说明逐条验证的结果（qa_record 的 note）
+            notes = (R.issues().get(uid) or {}).get("fix_notes") or item.get("fix_notes") or []
+            authors = list(dict.fromkeys(c.get("author") for c in notes if c.get("author")))
+            at = (" ".join(f"[~{a}]" for a in authors) + " ") if authors else ""
+            reply = f"\n对修复说明的回复：\n{r['note']}" if notes and r.get("note") else ""
             try:
                 if v in ("pass", "fail", "mismatch") and not version_ok(r.get("app_version"), item.get("fix_versions")):
                     rec["action"] = f"包版本 {r.get('app_version')} 低于修复版本 {'、'.join(item.get('fix_versions'))}，未动 Jira"
                     R.issue_set(uid, by="回归", regress=rec)
                     out["noted"].append(item["jira"])
                 elif v == "pass":
-                    comment(item["jira"], f"【device-qa 回归通过】{r.get('title') or r.get('id')}\n实际：{r.get('actual') or '与期望一致'}\n{where}")
+                    comment(item["jira"], f"【device-qa 回归通过】{at}{r.get('title') or r.get('id')}\n实际：{r.get('actual') or '与期望一致'}{reply}\n{where}")
                     tn = transition(item["jira"], conf["close"])
                     rec["action"] = f"评论 + 流转「{tn}」"
                     R.issue_set(uid, status="verified", by="回归", regress=rec)
                     out["closed"].append(item["jira"])
                 elif v in ("fail", "mismatch"):
                     steps = "\n".join(f"# {s}" for s in r.get("steps") or [])
-                    comment(item["jira"], f"【device-qa 回归未通过】{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
-                                          f"实际：{r.get('actual') or '—'}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}\n本次回归的完整测试数据见附件 dqa_regress_*.zip")
+                    comment(item["jira"], f"【device-qa 回归未通过】{at}{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
+                                          f"实际：{r.get('actual') or '—'}{reply}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}\n本次回归的完整测试数据见附件 dqa_regress_*.zip")
                     att = attach(item["jira"], _images(r) + [bundle(r, tag="regress")[0]])
                     tn = transition(item["jira"], conf["reopen"])
                     rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 个附件，含回归数据包）' if att else ''} + 流转「{tn}」"

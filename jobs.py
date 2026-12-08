@@ -8,7 +8,9 @@
 三类任务：kind="test"（执行测试用例）、kind="brief"（让 AI 按需求文档生成这个版本的需求情报，写到 versions/<版本>/<需求>.json）、
 kind="regress"（Jira 已解决的问题回归复测，挂在原测试任务下，结论由 jiraflow 回写 Jira）、
 kind="refresh"（本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM 造数 / 探针这些「怎么操作」的信息，期望和确认不动，
-写成本版本的情报，带 carried_from）。
+写成本版本的情报，带 carried_from）、
+kind="merge"（审核并合入基础情报：版本测试完成 / 上线、或本版本任务收尾时自动创建；AI 审核差异后 qa_job(op="merge") 通过即合入，
+不通过写原因留给人，同一份改动不重复审）。
 """
 import contextlib
 import json
@@ -27,7 +29,7 @@ import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
-KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
+KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试", "merge": "审核并合入基础情报"}
 ACTIVE = ("queued", "running")
 
 
@@ -95,11 +97,11 @@ def _resolve_items(project, version, items, kind):
         for it in items:
             if not it.get("uid") or not it.get("jira") or not it.get("id"):
                 raise JobError("回归项要有台账编号 uid、Jira 单号和用例 id")
-            out.append({k: it.get(k) for k in ("feature", "id", "title", "uid", "jira", "fix_versions", "resolved_at", "original")})
+            out.append({k: it.get(k) for k in ("feature", "id", "title", "uid", "jira", "fix_versions", "resolved_at", "fix_notes", "original")})
         return out
     for it in items:
         feat = P.check_name("需求名", (it or {}).get("feature") or "")
-        if kind in ("brief", "refresh"):
+        if kind in ("brief", "refresh", "merge"):
             out.append({"feature": feat, "title": it.get("title") or feat})
             continue
         try:
@@ -176,6 +178,99 @@ def finish(job_id, summary="", status="done"):
         j["summary"] = summary or ""
         j["finished"] = round(time.time(), 3)
         j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status]})
+        j = _save(j)
+    if j.get("kind") == "merge":
+        if not j.get("merge_decision"):   # 没给结论就收尾：记下，人可以在控制台看
+            _set_review(j, status="failed", reason=f"AI 没有给出审核结论就收尾了：{summary or '—'}")
+        return j
+    return _after_job(j)
+
+
+# ---------------------------------------------------------------- 基础情报：AI 审核后自动合入
+def _set_review(j, **kw):
+    import basemerge as BM
+    try:
+        BM.set_review(j["project"], j["version"], job=j["id"], **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def auto_merge(project, version, by="自动"):
+    """版本测试完成 / 已上线且有要合的改动：建一个「审核并合入基础情报」任务交给 AI（配了 AI 启动命令就直接拉起）。
+    同一份改动已被 AI 否决过、或已有审核任务在跑，就不再建。返回 None 或 {job, launched, launch_error, reused}。"""
+    import basemerge as BM
+    pl = BM.plan(project, version)
+    if pl.get("status") not in BM.AUTO_STATUS or not BM.pending(pl):
+        return None
+    fp = BM.fingerprint(pl)
+    rv = P.load_version(project, version).get("merge_review") or {}
+    if rv.get("fp") == fp and rv.get("status") == "rejected":
+        return {"rejected": rv}
+    act = [x for x in list_jobs(project, version) if x.get("kind") == "merge" and x.get("status") in ACTIVE]
+    if act:
+        return {"job": act[0], "reused": True}
+    items = [{"feature": it["name"], "title": it.get("title")} for it in pl["items"] if not it.get("skip") and (it.get("new_base") or it.get("diffs"))] \
+        or [{"feature": o["name"]} for o in pl["others"]]
+    j = create(project, version, items, "merge", by=by)
+    BM.set_review(project, version, status="reviewing", job=j["id"], fp=fp, by=by)
+    out = {"job": j, "launched": False}
+    if SET.get("agent_command"):
+        try:
+            out["job"] = launch(j["id"])
+            out["launched"] = True
+        except Exception as e:  # noqa: BLE001
+            out["launch_error"] = str(e)
+    return out
+
+
+def merge_decide(job_id, decision, reason="", by="AI"):
+    """AI 审核结论：approve → 按当前差异合入（差异和审核时不一致要先重新 get）；reject → 记原因，不合入，同一份改动不再自动送审。"""
+    import basemerge as BM
+    if decision not in ("approve", "reject"):
+        raise JobError("decision 只能是 approve / reject")
+    if decision == "reject" and not (reason or "").strip():
+        raise JobError("否决要写原因（哪个需求、哪个字段 / 用例、为什么不能合）")
+    j = get(job_id)
+    if j.get("kind") != "merge":
+        raise JobError("只有「审核并合入基础情报」任务能给审核结论")
+    if j["status"] not in ACTIVE:
+        raise JobError(f"任务状态是「{STATUS.get(j['status'])}」，不能再给结论")
+    pl = BM.plan(j["project"], j["version"])
+    fp = BM.fingerprint(pl)
+    seen = j.get("reviewed_fp")
+    if seen and seen != fp:
+        raise JobError("审核期间情报又改了：重新 qa_job(op='get') 看最新差异再给结论")
+    res = None
+    if decision == "approve":
+        res = BM.apply(j["project"], j["version"], by=f"AI 审核通过（任务 {job_id}）" + (f"：{reason}" if reason else ""))
+        BM.set_review(j["project"], j["version"], status="approved", job=job_id, fp=fp, reason=reason or "", by=by)
+        what = f"AI 审核通过，已合入：{'、'.join(res['merged']) or '—'}" + (f"；标取代用例：{'、'.join(res['superseded_in'])}" if res["superseded_in"] else "")
+    else:
+        BM.set_review(j["project"], j["version"], status="rejected", job=job_id, fp=fp, reason=reason, by=by)
+        what = f"AI 审核不通过，未合入：{reason}"
+    with _lock():
+        j = get(job_id)
+        j["merge_decision"] = {"decision": decision, "reason": reason or "", "fp": fp, "t": round(time.time(), 3)}
+        j["events"].append({"t": time.time(), "what": what})
+        _save(j)
+    return {"decision": decision, "merged": res, "note": what}
+
+
+def _after_job(j):
+    """版本任务收尾后：版本已测试完成 / 已上线、情报有改动，就送 AI 审核合入基础情报。失败只记事件，不影响收尾。"""
+    if not j.get("project") or not j.get("version"):
+        return j
+    try:
+        r = auto_merge(j["project"], j["version"], by=f"任务 {j['id']} 收尾")
+        if not r:
+            return j
+        what = (f"基础情报有改动，但同一份改动 AI 已否决过：{r['rejected'].get('reason')}" if r.get("rejected")
+                else f"基础情报有改动，已送 AI 审核：任务 {r['job']['id']}" + ("（复用进行中的）" if r.get("reused") else ""))
+    except Exception as e:  # noqa: BLE001
+        what = f"基础情报送审失败：{e}"
+    with _lock():
+        j = get(j["id"])
+        j["events"].append({"t": time.time(), "what": what})
         return _save(j)
 
 
@@ -212,6 +307,12 @@ def detail(job_id, with_points=True):
     for it in j["items"]:
         groups.setdefault(it["feature"], []).append(it)
     feats = []
+    if j["kind"] == "regress":   # 修复方的回复以最新同步的为准（建任务之后 Jira 上可能又补了说明）
+        iss = R.issues()
+        for it in j["items"]:
+            ns = (iss.get(it.get("uid")) or {}).get("fix_notes")
+            if ns:
+                it["fix_notes"] = [{k: c.get(k) for k in ("author", "author_name", "created", "body")} for c in ns]
     for feat, its in groups.items():
         g = {"feature": feat, "items": its}
         if with_points and j["kind"] in ("test", "regress") and feat:
@@ -240,6 +341,14 @@ def detail(job_id, with_points=True):
                 g["carried_from"] = src.get("from") if src["kind"] == "inherit" else (src.get("carried_from") or "base")
         feats.append(g)
     out = {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    if j["kind"] == "merge" and j.get("version"):   # 要审的差异 + 风险提示；记下 AI 看到的指纹，结论时比对
+        import basemerge as BM
+        out["merge_plan"] = BM.preview(j["project"], j["version"])
+        if j["status"] in ACTIVE:
+            with _lock():
+                jj = get(job_id)
+                jj["reviewed_fp"] = out["merge_plan"]["fingerprint"]
+                _save(jj)
     if j["kind"] == "brief":   # 补基础情报用：写到哪、已经有哪些
         out["base_dir"] = base_dir(j["project"])
         out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
@@ -276,16 +385,32 @@ def _regress_instructions(j):
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「回归测试」任务：项目 {j['project']}，{len(j['items'])} 个 Jira 已解决的问题要复测（原任务 {j.get('parent_job') or '—'}）。",
             f"先 guide(topic='feature_test') 看流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
-            "每个 groups[].items 是一个问题：jira 单号、original（原来的期望 / 实际 / 复现步骤 / 证据 / 包版本）、fix_versions（修复版本）；"
+            "每个 groups[].items 是一个问题：jira 单号、original（原来的期望 / 实际 / 复现步骤 / 证据 / 包版本）、fix_versions（修复版本）、fix_notes（修复方的回复）；"
             "有需求情报的，groups[].test_points 是原用例，brief 是完整情报。",
+            "items[].fix_notes 是修复方（程序 / 策划 / 美术或他们的修复 AI）在 Jira 上的回复：改了什么、怎么验证、影响范围。先读它，"
+            "按里面给的验证方法和测试点复测，并把它提到的影响范围顺带测一遍；修复说明和原期望冲突时以需求情报为准，冲突本身写进结论。",
             "先确认设备上的包含这次修复：包版本应 ≥ fix_versions；装的是旧包就记 blocked（actual 写「包版本 X 低于修复版本 Y」），不要判 fail。",
             "复测：先按原用例 / original.steps 复现原问题，再按 Jira 描述核对；期望以需求情报和原期望为准。",
+            "有 fix_notes 的问题，qa_record 的 note 写给修复方的回复：逐条回应修复说明里的验证点 / 影响范围（验证点 → 实测结果），"
+            "控制台会把它连同结论评论到 Jira 并 @ 写修复说明的人。",
             "每个问题记一次 qa_record：id、feature 用 items 里的原值（job_id 自动带上）；修好了 verdict=pass，仍有问题 fail / mismatch（actual 写现在的现象、带截图证据、steps 写复现步骤），"
             "环境不满足 blocked。结论记下后控制台自动回写 Jira：通过 → 评论并关闭；未通过 → 评论并重新打开。你不要自己操作 Jira。",
             "全部做完：session_close，再 qa_job(op='finish', summary=每个单号的回归结论)。"]
 
 
 def instructions(j):
+    if j["kind"] == "merge":
+        return [f"这是「审核并合入基础情报」任务：项目 {j['project']} 版本 {j.get('version')} 已测试完成 / 上线，要把本版本的需求情报合入基础说明书"
+                "（之后的版本都沿用它当底稿）。合并按固定规则由代码执行，你负责把关：这份改动能不能进基础说明书。",
+                "merge_plan.items 是每个需求的逐字段 / 逐用例差异（新功能整份成为基础说明书），merge_plan.others 是别的功能里会被标「被取代」的用例，"
+                "merge_plan.checks 是代码标出的风险点（只是事实，判断归你）。需要时用 feature_brief(project, 需求) 看基础说明书原文、"
+                "feature_brief(project, 需求, version) 看本版本情报，对照版本需求文档、配置表、代码核实。",
+                "不通过的情形：本版本情报里明显写错 / 写漏的规则或用例（和需求文档、配置表、代码对不上）；改写关系错了（被取代 / 废弃的不是同一个玩法）；"
+                "沿用刷新的情报改了期望字段；新功能情报残缺（没用例、关键规则缺失）；测试残留（GM 强开、测试档期、测试白名单）会被带进基础说明书。",
+                "策划确认过的字段被改值、本版本没确认（confirm=原确认作废）本身不是否决理由——合入后会变成待确认；只要改动本身有依据就通过，在 reason 里点名哪些需要策划重新确认。",
+                "给结论：qa_job(op='merge', job_id, decision='approve', reason=审核要点) 立即合入；"
+                "或 decision='reject', reason=逐条写清哪个需求、哪个字段 / 用例、为什么、该谁改。不要自己改基础说明书或版本情报。",
+                "最后 qa_job(op='finish', summary=结论概要)。"]
     if j["kind"] == "regress":
         return _regress_instructions(j)
     if j["kind"] == "refresh":

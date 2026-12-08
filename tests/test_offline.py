@@ -853,6 +853,12 @@ class TestControlRoom(unittest.TestCase):
         r = self.M.call_tool(_tool, a)
         return json.loads(r["content"][-1]["text"])
 
+    def ai_err(self, _tool, **a):
+        """调工具应当失败：返回错误文本。"""
+        r = self.M.call_tool(_tool, a)
+        self.assertTrue(r.get("isError"), r)
+        return r["content"][-1]["text"]
+
     def test_ai_session_monitored_and_ledger(self):
         self.M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "some-agent", "version": "9"}}})
         o = self.ai("session_open", project="demo", serial="devRoom", launch=False, test_account=True)
@@ -1150,7 +1156,49 @@ class TestControlRoom(unittest.TestCase):
             self.assertTrue(v["version"]["merged_at"])
             # 同一版本可再次合入（幂等：没有新差异）
             st, pv = self.get("/api/version/merge?project=demo&version=1.0.0")
-            self.assertEqual(pv["items"][0]["diffs"], [])
+            self.assertEqual((pv["items"][0]["diffs"], pv["pending"]), ([], False))
+            # 自动合入：1.1.0 测试中只预览不写；改成「测试完成」时建「审核并合入基础情报」任务交给 AI，QA 不用确认
+            w(os.path.join(fd, "versions", "1.1.0", "shop.json"), {"title": "商店", "rule": {"value": "3 天", "source": "requirement"},
+                                                                   "test_points": [{"id": "shop_open", "title": "能打开"}]})
+            st, pv = self.get("/api/version/merge?project=demo&version=1.1.0")
+            self.assertTrue(pv["pending"])
+            self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "testing", "requirements": [{"name": "shop"}]}})
+            st, sv = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
+            mj = sv["auto_merge"]["job"]["id"]
+            self.assertEqual(sv["auto_merge"]["job"]["kind"], "merge")
+            self.assertEqual(r(os.path.join(fd, "shop.json"))["rule"]["value"], "5 天")      # AI 审核前不写
+            st, sv2 = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
+            self.assertEqual((sv2["auto_merge"]["job"]["id"], sv2["auto_merge"]["reused"]), (mj, True))   # 不重复建
+            md = self.ai("qa_job", op="get", job_id=mj)
+            self.assertTrue(md["merge_plan"]["pending"])
+            self.assertTrue(any("approve" in x for x in md["instructions"]))
+            # AI 否决：不合入；同一份改动收尾再触发也不重复送审
+            self.assertIn("原因", self.ai_err("qa_job", op="merge", job_id=mj, decision="reject"))
+            self.ai("qa_job", op="merge", job_id=mj, decision="reject", reason="rule 3 天和需求文档的 4 天对不上")
+            self.ai("qa_job", op="finish", job_id=mj, summary="否决")
+            self.assertEqual(r(os.path.join(fd, "shop.json"))["rule"]["value"], "5 天")
+            st, v = self.get("/api/version?project=demo&version=1.1.0")
+            self.assertEqual(v["version"]["merge_review"]["status"], "rejected")
+            st, sv3 = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
+            self.assertIn("rejected", sv3["auto_merge"])
+            # 情报改好后，测试任务收尾自动重新送审；AI 通过即合入
+            w(os.path.join(fd, "versions", "1.1.0", "shop.json"), {"title": "商店", "rule": {"value": "4 天", "source": "requirement"},
+                                                                   "test_points": [{"id": "shop_open", "title": "能打开"}]})
+            st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "kind": "test", "items": [{"feature": "shop"}]})
+            self.assertEqual(st, 200, jt)
+            self.ai("qa_job", op="finish", job_id=jt["job"]["id"], summary="ok")
+            st, jd = self.get("/api/job?id=" + jt["job"]["id"])
+            self.assertTrue(any("已送 AI 审核" in (e.get("what") or "") for e in jd["job"]["events"]))
+            mj2 = [x for x in self.get("/api/jobs?project=demo&version=1.1.0")[1]["jobs"] if x["kind"] == "merge" and x["status"] == "queued"][0]["id"]
+            self.ai("qa_job", op="get", job_id=mj2)
+            res = self.ai("qa_job", op="merge", job_id=mj2, decision="approve", reason="和需求文档一致；rule 原确认作废，需策划重新确认")
+            self.assertEqual(res["merged"]["merged"], ["shop"])
+            base = r(os.path.join(fd, "shop.json"))
+            self.assertEqual((base["rule"]["value"], base["updated_in"]), ("4 天", "1.1.0"))
+            self.assertIn("AI 审核通过", base["history"][-1]["by"])
+            self.ai("qa_job", op="finish", job_id=mj2, summary="通过")
+            st, v = self.get("/api/version?project=demo&version=1.1.0")
+            self.assertEqual(v["version"]["merge_review"]["status"], "approved")
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
@@ -1159,7 +1207,7 @@ class TestControlRoom(unittest.TestCase):
         import shutil as sh
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import jiraflow as JF
-        J = {"issues": {}, "comments": [], "transitions": [], "attachments": 0, "created": [], "att_names": []}
+        J = {"issues": {}, "comments": [], "transitions": [], "attachments": 0, "created": [], "att_names": [], "clog": []}
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -1179,6 +1227,10 @@ class TestControlRoom(unittest.TestCase):
                     return self._send(401, {"errorMessages": ["未授权"]})
                 if self.path == "/rest/api/2/myself":
                     return self._send(200, {"name": "qa-bot", "displayName": "QA 机器人"})
+                mc = re.match(r"/rest/api/2/issue/([A-Z]+-\d+)/comment", self.path)
+                if mc:
+                    return self._send(200, {"comments": [{"id": str(i), "author": {"name": a, "displayName": a}, "created": f"2026-12-08T10:{i:02d}:00", "body": b}
+                                                         for i, (k, a, b) in enumerate(J["clog"]) if k == mc.group(1)]})
                 m = re.match(r"/rest/api/2/issue/([A-Z]+-\d+)(/transitions)?", self.path)
                 if m and m.group(2):
                     return self._send(200, {"transitions": [{"id": "11", "name": "关闭", "to": {"name": "Closed"}}, {"id": "12", "name": "重新打开", "to": {"name": "Reopened"}}]})
@@ -1198,6 +1250,7 @@ class TestControlRoom(unittest.TestCase):
                 m = re.match(r"/rest/api/2/issue/([A-Z]+-\d+)/(comment|transitions|attachments)", self.path)
                 if m and m.group(2) == "comment":
                     J["comments"].append((m.group(1), json.loads(body)["body"]))
+                    J["clog"].append((m.group(1), "qa-bot", json.loads(body)["body"]))
                     return self._send(201, {})
                 if m and m.group(2) == "transitions":
                     tid = json.loads(body)["transition"]["id"]
@@ -1265,7 +1318,10 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(self.post("/api/regress", {"project": "demo", "job_id": jid})[0], 400)
             # 开发解决 → 待回归 → 回归任务（挂在原任务下）
             J["issues"]["FAKE-1"].update(status="已解决", fix=["1.0.0"])
+            J["clog"].append(("FAKE-1", "zhang.dev", "修复说明：价格读错了表。验证：进商店看第 1 档价格；影响范围：礼包价格也走这个表"))
             self.assertEqual(self.post("/api/jira/sync", {})[1]["sync"]["resolved"], ["FAKE-1"])
+            st, lg = self.get("/api/ledger?project=demo")
+            self.assertEqual([c["author"] for c in {x["uid"]: x for x in lg["rows"]}[uid]["issue"]["fix_notes"]], ["zhang.dev"])   # 同步取回修复方回复
             st, rg = self.post("/api/regress", {"project": "demo", "job_id": jid})
             self.assertEqual(st, 200, rg)
             rid = rg["job"]["id"]
@@ -1276,14 +1332,19 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((g["kind"], g["parent_job"], g["groups"][0]["items"][0]["jira"]), ("regress", jid, "FAKE-1"))
             self.assertEqual(g["groups"][0]["items"][0]["original"]["actual"], "199")
             self.assertEqual([t["id"] for t in g["groups"][0]["test_points"]], ["shop_price"])
+            self.assertIn("影响范围", g["groups"][0]["items"][0]["fix_notes"][0]["body"])      # 回归 AI 拿到修复说明
+            self.assertTrue(any("fix_notes" in x for x in g["instructions"]))
             # 回归未通过 → 评论 + 重新打开
             sid2 = self.ai("session_open", project="demo", serial="devJira", launch=False, test_account=True)["session_id"]
-            self.ai("qa_record", session_id=sid2, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="还是 199", owner_role="dev")
+            self.ai("qa_record", session_id=sid2, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="还是 199", owner_role="dev",
+                    note="第 1 档价格：仍是 199，未修好；礼包价格：正常 99")
             self.ai("session_close", session_id=sid2)
             fin = self.ai("qa_job", op="finish", job_id=rid, summary="FAKE-1 未通过")
             self.assertEqual(fin["jira"]["reopened"], ["FAKE-1"])
             self.assertEqual((J["transitions"][-1], J["issues"]["FAKE-1"]["status"]), (("FAKE-1", "12"), "Reopened"))
             self.assertIn("回归未通过", J["comments"][-1][1])
+            self.assertIn("[~zhang.dev]", J["comments"][-1][1])                                 # @ 写修复说明的人
+            self.assertIn("对修复说明的回复：\n第 1 档价格：仍是 199", J["comments"][-1][1])
             self.assertTrue(any(n.startswith(b"dqa_regress_") for n in J["att_names"]))           # 回归未通过也附本次回归的数据包
             self.assertEqual(self.post("/api/jira/sync", {})[1]["regress"]["reopened"], [])     # 幂等：不重复评论
             self.assertEqual(len(J["comments"]), 1)
@@ -1292,7 +1353,10 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((it["status"], len(it["regress"])), ("reopened", 1))
             # 再次解决 → 再回归 → 通过：评论 + 关闭
             J["issues"]["FAKE-1"]["status"] = "Resolved"
+            J["clog"].append(("FAKE-1", "li.dev", "第二次修复：第 1 档改读新表，验证同上"))
             self.post("/api/jira/sync", {})
+            st, lg = self.get("/api/ledger?project=demo")
+            self.assertEqual([c["author"] for c in {x["uid"]: x for x in lg["rows"]}[uid]["issue"]["fix_notes"]], ["li.dev"])   # 只取重开之后的回复
             st, rg2 = self.post("/api/regress", {"project": "demo", "job_id": jid})
             rid2 = rg2["job"]["id"]
             self.ai("qa_job", op="next", job_id=rid2)

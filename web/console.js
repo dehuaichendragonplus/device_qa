@@ -7,20 +7,26 @@ async function showMonitor(){
   if(!el.dataset.built){
     el.dataset.built = 1;
     el.innerHTML = `
+      <div class="page-head">
+        <h1>监控室</h1>
+        <span class="sp"></span>
+        <button onclick="wifiPanel()" title="连接同一 WiFi 下的手机">无线连接</button>
+        <button onclick="loadDeviceWall(true)">刷新设备</button>
+      </div>
       <div class="kpis" id="monKpis"></div>
-      <div class="card" id="monJobs" style="margin-bottom:12px;display:none"></div>
-      <div class="grid" style="grid-template-columns:320px 1fr;align-items:start">
-        <div class="grid">
-          <div class="card"><h2>设备<span class="sp"></span><button onclick="wifiPanel()" title="连接同一 WiFi 下的手机">无线连接</button><button onclick="loadDeviceWall(true)">刷新</button></h2><div id="devWall" class="list"><div class="empty">正在查设备…</div></div></div>
-          <div class="card"><h2>AI 客户端<span class="hint">（接入 MCP 的 Agent 进程）</span></h2><div id="agentList" class="list"></div></div>
-        </div>
+      <div class="card" id="monJobs" style="margin-bottom:14px;display:none"></div>
+      <div class="grid" style="grid-template-columns:1fr 310px;align-items:start">
         <div class="card">
           <h2>测试会话<span class="sp"></span>
             <select id="monProject" onchange="MON.project=this.value;renderSessions()"><option value="">全部项目</option></select>
             <select id="monState" onchange="MON.state=this.value;renderSessions()"><option value="">全部状态</option><option value="running">进行中</option><option value="interrupted">异常中断</option><option value="closed">已结束</option></select>
-            <input type="text" id="monText" placeholder="搜索会话 / 设备 / 执行者" oninput="MON.text=this.value;renderSessions()" style="width:200px">
+            <input type="text" id="monText" placeholder="搜索会话 / 设备 / 执行者" oninput="MON.text=this.value;renderSessions()" style="width:190px">
           </h2>
           <div id="sessTable" style="overflow:auto"></div>
+        </div>
+        <div class="grid">
+          <div class="card"><h2>设备池<span class="sp"></span><button class="link" onclick="loadDeviceWall(true)">刷新</button></h2><div id="devWall" class="list"><div class="empty">正在查设备…</div></div></div>
+          <div class="card"><h2>AI 客户端</h2><div id="agentList" class="list"></div></div>
         </div>
       </div>`;
   }
@@ -32,14 +38,14 @@ let MONDATA = null;
 async function loadMonitor(){
   const r = await GET("/api/monitor"); if(!r.ok) return; MONDATA = r;
   const st = r.stats;
-  $("#liveBadge").className = "pill " + (st.running ? "ok" : "gray");
-  $("#liveBadge").innerHTML = st.running ? `<span class="dot live" style="background:var(--ok)"></span>${st.running} 个会话进行中` : "没有进行中的会话";
+  $("#liveBadge").className = "live-box " + (st.running ? "ok" : "");
+  $("#liveBadge").innerHTML = st.running ? `<span class="dot live" style="background:var(--ok)"></span>${st.running} 个会话进行中` : `<span class="dot" style="background:var(--muted)"></span>当前空闲`;
   const kp = $("#monKpis"); if(!kp) return;
   kp.innerHTML = [
     ["进行中的会话", st.running, st.running ? "AI 正在测试" : "当前空闲"],
     ["在线 AI 客户端", st.agents_alive, "接入 MCP 的进程"],
     ["今日会话", st.today, "含已结束"],
-    ["异常中断", st.interrupted, st.interrupted ? "进程退出前没关会话，需人工核对设备状态" : "无"],
+    ["异常中断", st.interrupted, st.interrupted ? "需核对设备状态" : "无异常"],
   ].map(([l, v, s], i) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${i === 3 && v ? "color:var(--bad)" : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
   const mj = $("#monJobs");
   if(mj){ mj.style.display = r.jobs?.length ? "" : "none"; if(r.jobs?.length) mj.innerHTML = `<h2>进行中的测试任务<span class="sp"></span><a class="hint" href="#jobs">全部任务 →</a></h2>` + jobStrip(r.jobs); }
@@ -308,33 +314,43 @@ function evRow(e, i, open){
 }
 
 /* ======================================================== 测试台账 */
-const LG = {f: {}, dim: "project", data: null};
+const LG = {f: {}, dim: "project", data: null, rtab: "dist"};
 const PROBLEM = ["fail", "mismatch", "blocked"];
 function showLedger(){
   const el = $("#v-ledger");
   el.innerHTML = `
-    <div class="card" style="margin-bottom:12px">
+    <div class="page-head">
+      <h1>测试台账</h1>
+      <span class="hint" id="lgScope"></span>
+      <span class="sp"></span>
+      <a id="lgCsv" class="pill" href="#" download>导出 CSV</a>
+    </div>
+    <div class="card" style="margin-bottom:14px;padding:12px 16px">
       <div class="row" style="margin:0">
         <select id="lgProject"><option value="">全部项目</option></select>
         <select id="lgFeature"><option value="">全部功能</option></select>
         <select id="lgVerdict"><option value="">全部结论</option><option value="fail,mismatch,blocked">有问题（失败 / 不一致 / 受阻）</option>${VORDER.map(v => `<option value="${v}">${VERD[v][0]}</option>`).join("")}</select>
         <select id="lgIssue"><option value="">全部处理状态</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
         <select id="lgVersion"><option value="">全部包版本</option></select>
-        <input type="text" id="lgModel" placeholder="机型 / 设备" style="width:110px">
-        <label class="hint">从<input type="date" id="lgSince"></label><label class="hint">到<input type="date" id="lgUntil"></label>
+        <input type="text" id="lgModel" placeholder="机型" style="width:100px">
+        <input type="date" id="lgSince" title="开始日期"><input type="date" id="lgUntil" title="结束日期">
         <input type="text" id="lgText" class="grow" placeholder="搜索标题、期望、实际、备注、Jira…">
         <button class="primary" onclick="ledgerApply()">查询</button><button onclick="LG.f={};ledgerFill();loadLedger()">重置</button>
-        <a id="lgCsv" class="pill" href="#" download>导出 CSV</a>
       </div>
-      <div class="hint" id="lgScope" style="margin-top:6px"></div>
     </div>
     <div id="lgLive"></div>
     <div class="kpis" id="lgKpis"></div>
-    <div class="grid" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);margin-bottom:12px">
+    <div class="grid" style="grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);margin-bottom:14px">
       <div class="card"><h2>每日测试趋势<span class="sp"></span>${legendHtml()}</h2><div class="chart" id="lgTrend"></div></div>
-      <div class="card"><h2>结论分布</h2><div id="lgDist"></div><h2 style="margin-top:16px">问题处理进度</h2><div id="lgIssues"></div></div>
+      <div class="card">
+        <div class="subtabs" style="margin-bottom:10px">
+          <button class="${LG.rtab === "dist" ? "on" : ""}" onclick="LG.rtab='dist';renderLedgerRight()">结论分布</button>
+          <button class="${LG.rtab === "issues" ? "on" : ""}" onclick="LG.rtab='issues';renderLedgerRight()">问题进度</button>
+          <button class="${LG.rtab === "groups" ? "on" : ""}" onclick="LG.rtab='groups';renderLedgerRight()">分类对比</button>
+        </div>
+        <div id="lgRightBody"></div>
+      </div>
     </div>
-    <div class="card" style="margin-bottom:12px"><h2>分类对比<span class="seg" id="lgDims"></span><span class="sp"></span><span class="hint">条越长＝测得越多；按「有问题数」排序；点一行只看这一类</span></h2><div id="lgGroups" class="hbars"></div></div>
     <div class="card"><h2>台账明细<span class="hint" id="lgCount"></span></h2><div id="lgTable" style="overflow:auto"></div></div>`;
   $$("#v-ledger select, #v-ledger input[type=date]").forEach(x => x.addEventListener("change", ledgerApply));
   $("#lgText").addEventListener("keydown", e => { if(e.key === "Enter") ledgerApply(); });
@@ -382,35 +398,41 @@ function renderLedgerStats(){
   const st = LG.data.stats, o = st.overall, c = o.counts;
   const probs = PROBLEM.reduce((s, v) => s + (c[v] || 0), 0);
   $("#lgKpis").innerHTML = [
-    ["测试点记录", o.total, "每个会话里同一测试点取最后一次"],
-    ["通过率", pct(o.pass_rate), `通过 ${c.pass || 0} / 有判定 ${o.judged}（不含观察、受阻、跳过）`, o.pass_rate != null && o.pass_rate < 0.9 ? "var(--v-fail)" : ""],
+    ["测试点记录", o.total, "同会话同测试点取最后一次"],
+    ["通过率", pct(o.pass_rate), `通过 ${c.pass || 0} / 有判定 ${o.judged}`, o.pass_rate != null && o.pass_rate < 0.9 ? "var(--v-fail)" : ""],
     ["有问题", probs, `失败 ${c.fail || 0} · 不一致 ${c.mismatch || 0} · 受阻 ${c.blocked || 0}`, probs ? "var(--v-fail)" : ""],
-    ["待处理问题", o.open_issues, "还没提单 / 定性的问题", o.open_issues ? "var(--warn)" : ""],
+    ["待处理问题", o.open_issues, "还没提单 / 定性", o.open_issues ? "var(--warn)" : ""],
   ].map(([l, v, s, col]) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${col ? "color:" + col : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
-  // 结论分布：一条 100% 堆叠条 + 可点击的图例
-  $("#lgDist").innerHTML = o.total ? `${stackBar(c, o.total, 18)}<div class="list" style="margin-top:10px">${VORDER.filter(v => c[v]).map(v => `
-    <div class="row" style="margin:0;cursor:pointer" onclick="LG.f.verdict='${v}';ledgerFill();ledgerApply()"><span style="width:90px">${vpill(v)}</span>
-      <span style="flex:1"><span style="display:block;height:8px;border-radius:2px;background:${vcol(v)};width:${c[v] / o.total * 100}%"></span></span>
-      <b style="width:48px;text-align:right">${c[v]}</b><span class="hint" style="width:52px;text-align:right">${(c[v] / o.total * 100).toFixed(1)}%</span></div>`).join("")}</div>` : `<div class="empty">没有数据</div>`;
-  // 问题处理进度
-  const iss = st.issues, itot = Object.values(iss).reduce((a, b) => a + b, 0);
-  $("#lgIssues").innerHTML = itot ? Object.keys(ISSUE).filter(k => iss[k]).map(k => `<div class="row" style="margin:3px 0;cursor:pointer" onclick="LG.f.issue='${k}';ledgerFill();ledgerApply()">
-      <span style="width:110px">${ipill(k)}</span><span style="flex:1"><span style="display:block;height:8px;border-radius:2px;background:var(--muted);opacity:.55;width:${iss[k] / itot * 100}%"></span></span><b style="width:40px;text-align:right">${iss[k]}</b></div>`).join("")
-    : `<div class="hint">没有需要处理的问题（失败、不一致、受阻的条目会自动进入「待处理」）。</div>`;
-  // 分类对比
-  const DIMS = {project:"项目", feature:"功能", app_version:"包版本", model:"机型", agent:"执行者"};
-  $("#lgDims").innerHTML = Object.entries(DIMS).map(([k, t]) => `<button class="${k === LG.dim ? "on" : ""}" onclick="LG.dim='${k}';renderLedgerStats()">${t}</button>`).join("");
-  const g = st.dims[LG.dim], items = g?.items || [], max = Math.max(1, ...items.map(x => x.total));
-  const fkey = {project:"project", feature:"feature", app_version:"version", model:"model"}[LG.dim];
-  $("#lgGroups").innerHTML = items.length ? items.map((x, i) => `<div class="hb" data-i="${i}" ${fkey && x.key !== "（未填）" ? `onclick="LG.f.${fkey}=${jsq(x.key)};ledgerFill();ledgerApply()"` : ""}>
-      <span class="n" title="${esc(x.key)}">${esc(x.key)}</span>
-      <span class="bar" style="width:${x.total / max * 100}%">${VORDER.filter(v => x.counts[v]).map(v => `<span style="flex:${x.counts[v]};background:${vcol(v)}"></span>`).join("")}</span>
-      <span class="m">${x.total} 个 · 通过率 ${pct(x.pass_rate)}${x.problems ? ` · <b style="color:var(--v-fail)">${x.problems} 问题</b>` : ""}</span></div>`).join("") + (g.more ? `<div class="hint">还有 ${g.more} 类没显示，加筛选条件缩小范围</div>` : "")
-    : `<div class="empty">没有数据</div>`;
-  $$("#lgGroups .hb").forEach(el => { const x = items[+el.dataset.i];
-    el.addEventListener("mousemove", e => tipShow(e, verdictTip(x.key, x.counts, `<div class="hint" style="margin-top:4px">通过率 ${pct(x.pass_rate)} · 待处理 ${x.open_issues}</div>`)));
-    el.addEventListener("mouseleave", tipHide); });
+  renderLedgerRight();
   drawTrend(st.days);
+}
+function renderLedgerRight(){
+  if(!LG.data) return;
+  const st = LG.data.stats, o = st.overall, c = o.counts, body = $("#lgRightBody"); if(!body) return;
+  $$("#v-ledger .subtabs button").forEach((b, i) => b.classList.toggle("on", ["dist","issues","groups"][i] === LG.rtab));
+  if(LG.rtab === "dist"){
+    body.innerHTML = o.total ? `${stackBar(c, o.total, 14)}<div class="list" style="margin-top:12px">${VORDER.filter(v => c[v]).map(v => `
+      <div class="row" style="margin:0;cursor:pointer" onclick="LG.f.verdict='${v}';ledgerFill();ledgerApply()"><span style="width:86px">${vpill(v)}</span>
+        <span style="flex:1"><span style="display:block;height:8px;border-radius:999px;background:${vcol(v)};width:${c[v] / o.total * 100}%"></span></span>
+        <b style="width:44px;text-align:right">${c[v]}</b><span class="hint" style="width:50px;text-align:right">${(c[v] / o.total * 100).toFixed(1)}%</span></div>`).join("")}</div>` : `<div class="empty">没有数据</div>`;
+  } else if(LG.rtab === "issues"){
+    const iss = st.issues, itot = Object.values(iss).reduce((a, b) => a + b, 0);
+    body.innerHTML = itot ? `<div class="list">${Object.keys(ISSUE).filter(k => iss[k]).map(k => `<div class="row" style="margin:0;cursor:pointer" onclick="LG.f.issue='${k}';ledgerFill();ledgerApply()">
+        <span style="width:110px">${ipill(k)}</span><span style="flex:1"><span style="display:block;height:8px;border-radius:999px;background:var(--muted);opacity:.55;width:${iss[k] / itot * 100}%"></span></span><b style="width:40px;text-align:right">${iss[k]}</b></div>`).join("")}</div>`
+      : `<div class="empty">没有需要处理的问题</div>`;
+  } else {
+    const DIMS = {project:"项目", feature:"功能", app_version:"包版本", model:"机型", agent:"执行者"};
+    const g = st.dims[LG.dim], items = g?.items || [], max = Math.max(1, ...items.map(x => x.total));
+    const fkey = {project:"project", feature:"feature", app_version:"version", model:"model"}[LG.dim];
+    body.innerHTML = `<div class="row" style="margin:0 0 8px"><span class="seg">${Object.entries(DIMS).map(([k, t]) => `<button class="${k === LG.dim ? "on" : ""}" onclick="LG.dim='${k}';renderLedgerRight()">${t}</button>`).join("")}</span><span class="hint">点击行筛选</span></div>
+      <div class="hbars" style="max-height:190px;overflow:auto">${items.length ? items.map((x, i) => `<div class="hb" data-i="${i}" ${fkey && x.key !== "（未填）" ? `onclick="LG.f.${fkey}=${jsq(x.key)};ledgerFill();ledgerApply()"` : ""}>
+        <span class="n" title="${esc(x.key)}">${esc(x.key)}</span>
+        <span class="bar" style="width:${x.total / max * 100}%">${VORDER.filter(v => x.counts[v]).map(v => `<span style="flex:${x.counts[v]};background:${vcol(v)}"></span>`).join("")}</span>
+        <span class="m">${x.total} · ${pct(x.pass_rate)}${x.problems ? ` · <b style="color:var(--v-fail)">${x.problems}</b>` : ""}</span></div>`).join("") : `<div class="empty">没有数据</div>`}</div>`;
+    $$("#lgRightBody .hb").forEach(el => { const x = items[+el.dataset.i];
+      el.addEventListener("mousemove", e => tipShow(e, verdictTip(x.key, x.counts, `<div class="hint" style="margin-top:4px">通过率 ${pct(x.pass_rate)} · 待处理 ${x.open_issues}</div>`)));
+      el.addEventListener("mouseleave", tipHide); });
+  }
 }
 function drawTrend(days){
   const el = $("#lgTrend");
@@ -584,6 +606,10 @@ function jcHistVal(k, v){
   if(k === "resolved_at") return typeof v === "number" ? fmtT(v) : v;
   return Array.isArray(v) ? v.join("、") : String(v);
 }
+async function fixNotesHtml(ns){
+  if(!(ns || []).length) return '<div class="hint">还没有修复方的回复。修复的人在 Jira 上评论修复说明（改了什么、怎么验证、影响范围）后，「同步 Jira」会取回来，回归时 AI 按它复测并逐条回复。</div>';
+  return ns.map(c => `<div style="border-left:3px solid var(--accent);padding:2px 8px;margin:6px 0"><div class="hint">${esc(c.author_name || c.author || "")} · ${esc(String(c.created || "").replace("T", " ").slice(0, 16))}</div><div style="white-space:pre-wrap;font-size:12px">${esc(c.body)}</div></div>`).join("");
+}
 async function jcOpen(uid){
   if(!JC.det[uid]){ const d = await GET(`/api/ledger/item?uid=${encodeURIComponent(uid)}`); if(!d.ok) return; JC.det[uid] = d; }
   const d = JC.det[uid], r = d.row, x = (JC.r?.issues || []).find(i => i.uid === uid) || {}, it = x.issue || r.issue || {}, test = JC.r?.job?.kind === "test";
@@ -597,6 +623,7 @@ async function jcOpen(uid){
     ${hist.length ? `<table><tr><th>时间</th><th>操作人</th><th>变化</th></tr>${hist.map(h => `<tr><td class="hint" style="white-space:nowrap">${fmtT(h.t)}</td><td>${esc(h.by || "")}</td>
       <td>${Object.entries(h).filter(([k, v]) => !["t", "by"].includes(k) && v !== "" && v != null && !(Array.isArray(v) && !v.length)).map(([k, v]) => `<span class="hint">${esc(ISSUE_KEYS[k] || k)}</span> ${k === "jira" ? `<b>${jl(v)}</b>` : k === "job_id" ? `<a href="#job/${encodeURIComponent(v)}" onclick="closeDrawer()">${esc(v)}</a>` : esc(jcHistVal(k, v))}`).join("　") || '<span class="hint">—</span>'}</td></tr>`).join("")}</table>`
       : '<div class="hint">还没有处理记录：提 Jira、改状态 / 归属、同步 Jira、回归回写都会记在这里。</div>'}
+    <h3 style="font-size:13px;margin:16px 0 4px">修复方回复（${(it.fix_notes || []).length}）<span class="hint">　回归时 AI 按它复测，并在结论评论里逐条回复、@ 回复人</span></h3>${fixNotesHtml(it.fix_notes)}
     <h3 style="font-size:13px;margin:16px 0 4px">回归记录（${regs.length} 条结论 / ${gs.length} 个回归任务）</h3>
     ${gs.length ? jcRegTable(x).replace(/^<div class="hint"[^>]*>[^<]*<\/div>/, "") : '<div class="hint">还没有回归任务：Jira 进入「已解决」后点「同步 Jira」，再「回归已解决的问题」。</div>'}
     ${regs.filter(g => !gs.some(j => j.id === g.job_id)).length ? `<div class="hint" style="margin-top:6px">不属于上面任务的回归结论</div>${regs.filter(g => !gs.some(j => j.id === g.job_id)).map(g => `<div style="font-size:12px">${fmtT(g.t)} ${vpill(g.verdict)} ${esc(g.app_version || "")} ${esc(g.action || "")}</div>`).join("")}` : ""}`, true);
@@ -629,8 +656,10 @@ function jcDetail(uid, test, inDrawer){
 function regressOfCard(r){
   const rs = r.regress_of || []; if(!rs.length) return "";
   return `<div class="card" style="margin-bottom:12px"><h2>回归的 Jira 问题${r.jira ? `<span class="sp"></span><button onclick="jiraSync(${jsq(r.job.project)})">回写 Jira</button>` : ""}</h2>
-    <table><tr><th>Jira</th><th>Jira 状态</th><th>处理状态</th><th>最近回归</th></tr>${rs.map(x => { const it = x.issue || {}, last = (it.regress || []).filter(g => g.job_id === r.job.id).slice(-1)[0];
-      return `<tr><td><b>${esc(x.jira)}</b><div class="hint mono">${esc(x.uid)}</div></td><td>${esc(it.jira_status || "")}</td><td>${ipill(it.status)}</td><td>${last ? `${vpill(last.verdict)} <span class="hint">${esc(last.action || "")}</span>` : '<span class="hint">还没结论</span>'}</td></tr>`; }).join("")}</table></div>`;
+    <table><tr><th>Jira</th><th>Jira 状态</th><th>处理状态</th><th>修复方回复</th><th>最近回归</th></tr>${rs.map(x => { const it = x.issue || {}, last = (it.regress || []).filter(g => g.job_id === r.job.id).slice(-1)[0], ns = x.fix_notes || it.fix_notes || [];
+      return `<tr><td><b>${esc(x.jira)}</b><div class="hint mono">${esc(x.uid)}</div></td><td>${esc(it.jira_status || "")}</td><td>${ipill(it.status)}</td>
+        <td style="max-width:420px">${ns.length ? `<details><summary class="hint" style="cursor:pointer">${ns.length} 条 · ${esc(ns[ns.length - 1].author_name || ns[ns.length - 1].author || "")}</summary>${fixNotesHtml(ns)}</details>` : '<span class="hint">无</span>'}</td>
+        <td>${last ? `${vpill(last.verdict)} <span class="hint">${esc(last.action || "")}</span>` : '<span class="hint">还没结论</span>'}</td></tr>`; }).join("")}</table></div>`;
 }
 
 /* ======================================================== 功能库（基础说明书） */
@@ -646,11 +675,13 @@ async function showIntel(project, feature){
   const pr = await GET("/api/profiles"); if(!pr.ok) return;
   const projs = (pr.projects || []).filter(p => !p.error).map(p => p.name);
   IN.project = project || IN.project || localStorage.getItem("dqa.project") || projs[0] || "";
-  if(!IN.project){ el.innerHTML = `<div class="empty">没有可用的项目配置。到「设置 → 全局设置」添加配置目录或配置仓库。</div>`; return; }
+  if(!IN.project){ el.innerHTML = `<div class="empty">没有可用的项目配置。到「系统设置 → 全局设置」添加配置目录或配置仓库。</div>`; return; }
   localStorage.setItem("dqa.project", IN.project);
   if(feature) return showIntelFeature(IN.project, feature);
-  el.innerHTML = `<div class="row" style="margin:0 0 10px"><b>项目</b><select id="inProj" onchange="location.hash='#intel/'+encodeURIComponent(this.value)">${projs.map(p => `<option ${p === IN.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
-      <span class="hint">功能说明书 = 测试情报：入口、规则、造数方法、测试点和期望值依据；结合测试台账看覆盖。</span></div>
+  el.innerHTML = `<div class="page-head"><h1>功能库</h1>
+      <select id="inProj" onchange="location.hash='#intel/'+encodeURIComponent(this.value)">${projs.map(p => `<option ${p === IN.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <span class="hint">基础功能说明书与测试覆盖</span><span class="sp"></span>
+      <a href="#settings/features" onclick="FE.project=${jsq(IN.project)}">编辑说明书 →</a></div>
     <div id="inBody"><div class="empty">加载中…</div></div>`;
   const r = await GET("/api/intel?project=" + encodeURIComponent(IN.project)); if(!r.ok) return; IN.data = r;
   renderIntel();
@@ -664,21 +695,12 @@ function renderIntel(){
   const incBy = {}; d.inconsistencies.forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
   const penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1);
   const covRate = t.test_points ? t.tested / t.test_points : null;
-  const untested = t.test_points - t.tested;
   $("#inBody").innerHTML = `
     <div class="kpis">
-      <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">另有导航地图 app_map</div></div>
-      <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
-      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${d.pending.length ? "color:var(--warn)" : ""}">${d.pending.length}</div><div class="s">字段的期望还没人确认</div></div>
-      <div class="kpi"><div class="l">三方不一致</div><div class="v" style="${d.inconsistencies.length ? "color:var(--v-fail)" : ""}">${d.inconsistencies.length}</div><div class="s">需求 / 配置 / 表现对不上</div></div>
-    </div>
-    <div class="grid" style="grid-template-columns:1fr 1fr;margin-bottom:12px">
-      <div class="card"><h2>测试点的期望值依据</h2>${basisBar(t.basis, 18)}
-        <div class="list" style="margin-top:10px">${Object.entries(BASIS).map(([k, [n, c, desc]]) => `<div class="row" style="margin:0"><b style="width:10px;height:10px;border-radius:3px;background:${c};display:inline-block"></b><span style="width:80px">${n}</span><b style="width:44px;text-align:right">${t.basis[k] || 0}</b><span class="hint" style="flex:1">${desc}</span></div>`).join("")}</div></div>
-      <div class="card"><h2>测试覆盖（按最近一次结论）</h2>
-        ${t.test_points ? `<div class="sbar" style="height:18px">${VORDER.filter(v => t.last[v]).map(v => `<span style="width:${t.last[v] / t.test_points * 100}%;background:${vcol(v)}"></span>`).join("")}<span style="flex:1;background:var(--line2)"></span></div>` : ""}
-        <div class="legend" style="margin-top:10px">${VORDER.filter(v => t.last[v]).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]} ${t.last[v]}</span>`).join("")}<span><b style="background:var(--line2);border:1px solid var(--line)"></b>未测 ${untested}</span></div>
-        <div class="hint" style="margin-top:8px">按测试点 id 和台账对应；AI 用 qa_record 记结论时带上说明书里的测试点 id 和功能名，覆盖才算得上。</div></div>
+      <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">含全局导航 app_map</div></div>
+      <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div>${basisBar(t.basis, 6)}</div>
+      <div class="kpi"><div class="l">测试覆盖</div><div class="v">${pct(covRate)}</div><div class="s">已测 ${t.tested} / ${t.test_points}</div>${t.test_points ? `<div class="sbar" style="height:6px">${VORDER.filter(v => t.last[v]).map(v => `<span style="width:${t.last[v] / t.test_points * 100}%;background:${vcol(v)}"></span>`).join("")}</div>` : ""}</div>
+      <div class="kpi"><div class="l">待确认 / 不一致</div><div class="v" style="${d.pending.length || d.inconsistencies.length ? "color:var(--warn)" : ""}">${d.pending.length + d.inconsistencies.length}</div><div class="s">待确认 ${d.pending.length} · 不一致 ${d.inconsistencies.length}</div></div>
     </div>
     <div class="card"><div class="subtabs" id="inTabs"></div>
       <div class="row" id="inTools"></div><div id="inList"></div></div>`;
@@ -1166,7 +1188,8 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
   route();
   setInterval(async () => { if(location.hash.startsWith("#monitor") || !location.hash || document.visibilityState !== "visible") return;
     const m = await fetch("/api/monitor").then(x => x.json()).catch(() => null); if(!m?.ok) return; MONDATA = m; const n = m.stats.running;
-    $("#liveBadge").className = "pill " + (n ? "ok" : "gray"); $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : "没有进行中的会话";
+    $("#liveBadge").className = "live-box " + (n ? "ok" : "");
+    $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : `<span class="dot" style="background:var(--muted)"></span>当前空闲`;
     // 台账页：AI 记了新结论（或别处登记了问题）就自动刷新；正在台账里编辑时不打断
     if(location.hash.startsWith("#ledger")) renderLedgerLive();
     if(location.hash.startsWith("#ledger") && LG.data && m.stats.ledger_sig !== LG.sig && !document.activeElement?.closest?.("#lgTable")){
@@ -1175,7 +1198,7 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
 })();
 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
-const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], released:["已上线","ok"]};
+const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], tested:["测试完成","ok"], released:["已上线","ok"]};
 const BRIEF_SRC = {version:["本版本情报","ok"], inherit:["沿用老情报","gray"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
 const JKIND = {test: "执行测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试"};
 const RUNK = ["test", "regress"];   // 真机执行类任务：有会话、台账、报告
@@ -1202,14 +1225,15 @@ async function showVersions(project, version, feature){
   VT.version = version || ""; VT.feature = feature || "";
   const r = await GET(`/api/versions?project=${encodeURIComponent(VT.project)}`); if(!r.ok) return;
   VT.list = r;
-  el.innerHTML = `<div class="grid" style="grid-template-columns:260px 1fr;align-items:start">
-    <div class="card"><h2>项目</h2><select style="width:100%" onchange="location.hash='#versions/'+encodeURIComponent(this.value)">${projects.map(p => `<option ${p === VT.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
-      <h2 style="margin-top:14px">版本<span class="sp"></span><button onclick="versionEdit(true)">新建版本</button></h2>
+  el.innerHTML = `<div class="page-head"><h1>版本测试</h1>
+      <select onchange="location.hash='#versions/'+encodeURIComponent(this.value)">${projects.map(p => `<option ${p === VT.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <span class="sp"></span><button onclick="versionEdit(true)">新建版本</button><a href="#jobs/${encodeURIComponent(VT.project)}">全部任务 →</a></div>
+    <div class="grid" style="grid-template-columns:240px 1fr;align-items:start">
+    <div class="card"><h2>版本列表</h2>
       <div class="list">${r.versions.map(v => `<a class="item ${v.version === VT.version ? "sel" : ""}" style="display:block;color:inherit;text-decoration:none" href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(v.version)}">
         <div class="row" style="margin:0"><span class="t">${esc(v.version)}</span><span style="flex:1"></span>${v.status ? `<span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status])[0])}</span>` : ""}</div>
-        <div class="hint">${esc(v.title || "")}${v.error ? `<span style="color:var(--bad)">${esc(v.error)}</span>` : ` · ${v.requirements} 个需求`}${v.release_date ? " · " + esc(v.release_date) : ""}</div></a>`).join("") || `<div class="hint">还没有版本。点「新建版本」，把这个版本要做的需求列进去。</div>`}</div>
-      <div class="hint" style="margin-top:10px;word-break:break-all">版本清单和本版本的需求情报存在 ${esc((r.dirs || [])[0] || "")}/&lt;版本&gt;/ 下，和项目配置同一个仓库。</div></div>
-    <div id="vtBody">${VT.version ? `<div class="empty">加载 ${esc(VT.version)}…</div>` : `<div class="card"><div class="empty">左边选一个版本，或新建版本。<br>策划：把版本要做的需求列进版本清单，再让 AI 按需求文档生成每个需求的情报和测试用例；<br>QA：勾选整个版本或其中的需求 / 用例，点「开始测试」交给 AI 执行。</div></div>`}</div></div>`;
+        <div class="hint">${esc(v.title || "")}${v.error ? `<span style="color:var(--bad)">${esc(v.error)}</span>` : ` · ${v.requirements} 个需求`}${v.release_date ? " · " + esc(v.release_date) : ""}</div></a>`).join("") || `<div class="hint">还没有版本</div>`}</div></div>
+    <div id="vtBody">${VT.version ? `<div class="empty">加载 ${esc(VT.version)}…</div>` : `<div class="card"><div class="empty">在左侧选择一个版本，或点击右上角「新建版本」。</div></div>`}</div></div>`;
   if(VT.version) feature ? showVtFeature() : loadVersion();
 }
 
@@ -1219,6 +1243,19 @@ async function loadVersion(keepScroll){
   if(r.jobs.some(j => ["queued","running"].includes(j.status))){ clearTimeout(TIMERS.vt); TIMERS.vt = setTimeout(() => { if(location.hash.startsWith("#versions/") && !VT.feature) loadVersion(true); }, 5000); }
 }
 function vtAllKeys(){ const out = []; VT.data.requirements.forEach(q => q.test_points.forEach(t => out.push(vtKey(q.name, t.id)))); return out; }
+function vtRunBadge(d){
+  const t = d.totals, jobs = d.jobs || [];
+  const running = jobs.some(j => j.status === "running"), queued = jobs.some(j => j.status === "queued");
+  const probs = (t.last.fail || 0) + (t.last.mismatch || 0) + (t.last.blocked || 0);
+  const parts = [];
+  if(t.test_points > 0 && t.tested >= t.test_points){
+    if(probs || t.pending || t.inconsistencies) parts.push(`<span class="pill warn" title="全量用例已测过一轮，但仍有 ${probs} 个问题、${t.pending} 个待确认字段、${t.inconsistencies} 处不一致">已全量跑完 · 待处理</span>`);
+    else parts.push(`<span class="pill ok">全部用例通过</span>`);
+  }
+  if(running) parts.push(`<span class="pill ok"><span class="dot live" style="background:var(--ok)"></span>AI 执行中</span>`);
+  else if(queued) parts.push(`<span class="pill gray">有待领取任务</span>`);
+  return parts.join(" ");
+}
 function renderVersion(){
   const d = VT.data, v = d.version, t = d.totals;
   if($("#vtDev")) VT.form = {dev: $("#vtDev").value, test: $("#vtTest").checked, note: $("#vtNote").value};   // 定时刷新不丢已填的内容
@@ -1228,10 +1265,10 @@ function renderVersion(){
   const all = vtAllKeys(), nsel = all.filter(k => VT.sel.has(k)).length;
   $("#vtBody").innerHTML = `
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
-      <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
+      <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
       <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief)).map(q => q.name);
         return n.length ? `<button onclick='vtRefreshJob(${JSON.stringify(n).replace(/'/g, "&#39;")})' title="本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针">刷新沿用的情报（${n.length}）</button>` : ""; })()}
-      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="版本上线后，把本版本的情报合入基础说明书">${v.merged_at ? `已合入基础情报（${esc(v.merged_at)}）` : "合入基础情报"}</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="测试完成 / 上线后由 AI 审核并自动合入基础说明书，不用 QA 确认；点开看审核与合入记录">${mergeLabel(v)}</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
       <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
       ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
     <div class="kpis">
@@ -1322,27 +1359,48 @@ async function vtRefreshJob(names){
   if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
-// 版本上线后：把本版本的情报合入基础说明书（先看差异再确认）
+// 基础情报：版本测试完成 / 上线、或本版本 AI 任务收尾时，自动建「审核并合入基础情报」任务，AI 审核通过即合入，QA 不用确认；
+// 这里只读查看，AI 否决 / 审核失败时才给人兜底按钮
 const MG_CH = {added: ["新增", "ok"], changed: ["修改", "warn"], replaced: ["替换", "warn"], deprecated: ["废弃", "gray"], superseded: ["被取代", "gray"]};
+const MR_ST = {reviewing: ["AI 审核中", "warn"], approved: ["AI 审核通过", "ok"], rejected: ["AI 审核不通过", "bad"], overridden: ["人工确认合入", "ok"], failed: ["AI 未给结论", "bad"]};
+function mergeLabel(v){
+  const rv = v.merge_review || {};
+  if(rv.status === "reviewing") return "基础情报：AI 审核中";
+  if(rv.status === "rejected" || rv.status === "failed") return `⚠ 基础情报：${MR_ST[rv.status][0]}`;
+  return v.merged_at ? `基础情报已合入（${esc(v.merged_at)}）` : "基础情报：测试完成后 AI 审核合入";
+}
 async function vtMerge(){
   const r = await GET(`/api/version/merge?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
-  const todo = r.items.filter(i => !i.skip), skip = r.items.filter(i => i.skip);
-  const dl = ds => ds.length ? `<table><tr><th>类型</th><th>内容</th><th>变化</th><th>确认</th></tr>${ds.map(d => { const [cl, ck] = MG_CH[d.change] || [d.change, "gray"];
+  const todo = r.items.filter(i => !i.skip && (i.new_base || i.diffs.length)), skip = r.items.filter(i => i.skip);
+  const auto = (r.auto_status || []).includes(r.status), rv = r.merge_review || {};
+  const dl = ds => `<table><tr><th>类型</th><th>内容</th><th>变化</th><th>确认</th></tr>${ds.map(d => { const [cl, ck] = MG_CH[d.change] || [d.change, "gray"];
       return `<tr><td>${d.what === "field" ? "字段" : d.what === "probe" ? "探针" : "用例"}</td><td><b class="mono">${esc(d.key)}</b>${d.title ? `<div class="hint">${esc(d.title)}</div>` : ""}${d.old_id ? `<div class="hint">替换原用例 ${esc(d.old_id)}</div>` : ""}${d.by ? `<div class="hint">由 ${esc(d.by)} 取代</div>` : ""}</td>
-        <td><span class="pill ${ck}">${cl}</span>${d.old !== undefined ? `<div class="hint wrapcell">原：${esc(d.old)}</div>` : ""}${d.new !== undefined ? `<div class="hint wrapcell">新：${esc(d.new)}</div>` : ""}</td><td class="hint">${esc(d.confirm || "")}</td></tr>`; }).join("")}</table>` : `<div class="hint">和基础说明书一致，只记录合入版本</div>`;
-  openDrawer(`合入基础情报：${VT.project} ${VT.version}`, `
-    <div class="hint" style="margin-bottom:8px">把本版本写的需求情报合入基础说明书，之后的版本沿用时拿到的就是最新规则。值变了的字段 / 用例沿用本版本的确认状态（本版本没确认的要重新确认），值没变的保留原确认；
-      被改写或删除的老用例标「已废弃」，不物理删除。${r.status !== "released" ? `<b style="color:var(--warn)">本版本还没标「已上线」，通常上线后再合入。</b>` : ""}${r.merged_at ? `<br>上次合入：${esc(r.merged_at)}` : ""}</div>
+        <td><span class="pill ${ck}">${cl}</span>${d.old !== undefined ? `<div class="hint wrapcell">原：${esc(d.old)}</div>` : ""}${d.new !== undefined ? `<div class="hint wrapcell">新：${esc(d.new)}</div>` : ""}</td><td class="hint">${esc(d.confirm || "")}</td></tr>`; }).join("")}</table>`;
+  const sameFp = rv.fp && rv.fp === r.fingerprint;
+  const review = rv.status ? `<div class="card" style="margin-bottom:10px"><h2>AI 审核<span class="pill ${MR_ST[rv.status]?.[1] || "gray"}">${esc(MR_ST[rv.status]?.[0] || rv.status)}</span>
+      ${rv.job ? `<a class="hint" href="#job/${encodeURIComponent(rv.job)}">任务 ${esc(rv.job)}</a>` : ""}<span class="hint">　${esc(rv.t || "")}</span></h2>
+      ${rv.reason ? `<div class="wrapcell">${esc(rv.reason)}</div>` : ""}${rv.status === "rejected" && !sameFp ? `<div class="hint">情报已改过，下次 AI 任务收尾或保存版本时会重新送审</div>` : ""}</div>` : "";
+  const state = !r.pending ? `<span class="pill ok">基础说明书已是最新</span>`
+    : !auto ? `<span class="pill gray">版本到「测试完成 / 已上线」时自动送 AI 审核合入，下面是届时要审的改动</span>`
+    : rv.status === "reviewing" && sameFp ? `<span class="pill warn">AI 正在审核下面这些改动</span>`
+    : `<span class="pill warn">有待合入的改动，下次 AI 任务收尾或保存版本时自动送审</span>`;
+  const chk = (r.checks || []).length ? `<div class="card" style="margin-bottom:10px"><h2>风险提示<span class="hint">　代码标出，交给 AI 判断</span></h2>${r.checks.map(c => `<div class="hint">· <b>${esc(c.feature)}</b>：${esc(c.note)}${c.keys?.length ? `（${esc(c.keys.join("、"))}）` : ""}</div>`).join("")}</div>` : "";
+  const manual = r.pending && auto && (rv.status === "rejected" || rv.status === "failed") && sameFp;
+  openDrawer(`基础情报合入：${VT.project} ${VT.version}`, `
+    <div class="hint" style="margin-bottom:8px">基础情报由测试流程自动维护：版本状态改为「测试完成 / 已上线」时、以及这个版本的 AI 任务收尾时，自动建「审核并合入基础情报」任务，
+      <b>AI Agent 对照需求文档 / 配置 / 代码审核差异，通过即合入，QA 不用确认</b>；AI 否决时写明原因，改好情报后自动重新送审。
+      值没变的保留原确认，值变了的沿用本版本的确认状态；被改写或删除的老用例标「已废弃」；每次合入记进基础说明书 history，git 可回退。${r.merged_at ? `上次合入：${esc(r.merged_at)}` : ""}</div>
+    <div style="margin-bottom:10px">${state}</div>
+    ${review}${chk}
     ${todo.map(i => `<div class="card" style="margin-bottom:10px"><h2>${esc(i.title || i.name)}<span class="hint mono">　${esc(i.name)}</span>${i.new_base ? '<span class="pill ok">新功能，新建基础说明书</span>' : ""}${i.carried ? '<span class="pill gray">刷新过的沿用情报</span>' : ""}</h2>${i.new_base ? `<div class="hint">本版本新功能：整份情报成为基础说明书（${i.counts.fields} 个字段、${i.counts.test_points} 个用例）</div>` : dl(i.diffs)}</div>`).join("")}
     ${r.others.map(o => `<div class="card" style="margin-bottom:10px"><h2>${esc(o.name)}<span class="hint">　其他功能里被本版本改写取代的用例</span></h2>${dl(o.diffs)}</div>`).join("")}
     ${skip.length ? `<div class="hint">不合入：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
-    <div class="row" style="margin-top:12px"><button class="primary" ${todo.length ? "" : "disabled"} onclick="vtMergeApply()">确认合入 ${todo.length} 个需求</button><button onclick="closeDrawer()">取消</button></div>`, true);
+    <div class="row" style="margin-top:12px">${manual ? `<button onclick="vtMergeForce()" title="AI 否决或没给结论时的兜底：人核实过否决理由不成立后强制合入">人工核实后合入</button>` : ""}<button onclick="closeDrawer()">关闭</button></div>`, true);
 }
-async function vtMergeApply(){
-  if(!confirm("确认把这些改动写入基础说明书？（git 仓库里可以回退）")) return;
-  const r = await POST("/api/version/merge", {project: VT.project, version: VT.version}); if(!r.ok) return;
-  toast(`已合入 ${r.merged.length} 个需求${r.superseded_in.length ? `，并在 ${esc(r.superseded_in.join("、"))} 里标了被取代的用例` : ""}`, "ok", 6000);
-  closeDrawer(); loadVersion(true);
+async function vtMergeForce(){
+  const reason = prompt("AI 否决了这份改动。写一句为什么仍要合入（记进审核记录）："); if(!reason) return;
+  const r = await POST("/api/version/merge", {project: VT.project, version: VT.version, reason}); if(!r.ok) return;
+  toast(`已合入 ${r.merged.length} 个需求`, "ok", 5000); closeDrawer(); loadVersion(true);
 }
 
 /* ---------- 版本清单编辑（策划） */
@@ -1378,7 +1436,12 @@ async function versionSave(){
   const version = $("#veVer").value.trim(); if(!version) return toast("填版本号", "bad");
   const data = {title: $("#veTitle").value, status: $("#veStatus").value, release_date: $("#veDate").value, doc: $("#veDoc").value, requirements: VT.edit.reqs};
   const r = await POST("/api/version", {project: VT.project, version, data, create: VT.edit.create}); if(!r.ok) return;
-  toast("已保存", "ok", 2500); closeDrawer();
+  const am = r.auto_merge;
+  const amMsg = r.auto_merge_error ? `已保存，但送 AI 审核基础情报失败：${esc(r.auto_merge_error)}`
+    : !am ? "已保存"
+    : am.rejected ? `已保存。基础情报的这份改动 AI 之前否决过：${esc(am.rejected.reason || "")}`
+    : `已保存，基础情报有改动，已交给 AI 审核后合入（任务 ${esc(am.job.id)}${am.launched ? "，AI 已拉起" : am.reused ? "，复用进行中的" : "，等待 AI 领取"}）`;
+  toast(amMsg, r.auto_merge_error || am?.rejected ? "bad" : "ok", am || r.auto_merge_error ? 7000 : 2500); closeDrawer();
   if(VT.edit.create) location.hash = `#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(version)}`; else showVersions(VT.project, VT.version);
 }
 
@@ -1543,13 +1606,14 @@ const JL = {project: "", status: "", kind: "", version: "", text: "", data: null
 async function showJobs(project){
   if(project !== undefined && project !== null) JL.project = project;
   const el = $("#v-jobs");
-  el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row" style="margin:0">
+  el.innerHTML = `<div class="page-head"><h1>测试任务</h1><span class="hint" id="jlCount"></span><span class="sp"></span><a href="#versions">版本测试 →</a></div>
+    <div class="card" style="margin-bottom:14px;padding:12px 16px"><div class="row" style="margin:0">
       <select id="jlProject"><option value="">全部项目</option></select>
       <select id="jlStatus"><option value="">全部状态</option>${Object.entries(JSTAT).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
-      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option><option value="regress">回归测试</option></select>
+      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option><option value="regress">回归测试</option><option value="merge">审核并合入基础情报</option></select>
       <select id="jlVersion"><option value="">全部版本</option></select>
       <input type="text" id="jlText" class="grow" placeholder="搜索任务标题、任务号、需求名、执行者…">
-      <span class="hint" id="jlCount"></span></div></div>
+    </div></div>
     <div class="kpis" id="jlKpis"></div><div id="jlBody"><div class="empty">加载中…</div></div>`;
   ["jlProject", "jlStatus", "jlKind", "jlVersion"].forEach(id => $("#" + id).addEventListener("change", e => {
     JL[id.slice(2).toLowerCase()] = e.target.value;
