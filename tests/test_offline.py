@@ -1271,6 +1271,7 @@ class TestControlRoom(unittest.TestCase):
             rid = rg["job"]["id"]
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual([c["id"] for c in jd["children"]], [rid])
+            self.assertEqual([[g["id"] for g in x["regress_jobs"]] for x in jd["issues"] if x["uid"] == uid], [[rid]])   # 问题行列出回归任务历史
             g = self.ai("qa_job", op="next", job_id=rid)
             self.assertEqual((g["kind"], g["parent_job"], g["groups"][0]["items"][0]["jira"]), ("regress", jid, "FAKE-1"))
             self.assertEqual(g["groups"][0]["items"][0]["original"]["actual"], "199")

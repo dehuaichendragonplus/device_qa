@@ -698,6 +698,17 @@ def jira_sync(b=None):
 def job_issues(j):
     """一个测试任务的全部结论（同一用例只取最新一条），带问题归属、Jira 与回归记录；回归任务里的结论不重复列。"""
     out, seen = [], set()
+    # 每个问题被哪些回归任务回归过（含还没出结论的），按创建时间排
+    rj = {}
+    for x in J.list_jobs(j["project"], None, 1000):
+        if x.get("kind") != "regress":
+            continue
+        for it in x.get("items") or []:
+            if it.get("uid"):
+                rj.setdefault(it["uid"], []).append({"id": x["id"], "title": x.get("title"), "status": x.get("status"), "created": x.get("created"),
+                                                     "finished": x.get("finished"), "serial": x.get("serial")})
+    for v in rj.values():
+        v.sort(key=lambda k: k.get("created") or 0)
     for r in R.ledger():   # 新的在前
         it = r.get("issue") or {}
         if (it.get("job_id") or r.get("job_id")) != j["id"]:
@@ -708,7 +719,8 @@ def job_issues(j):
         seen.add(k)
         out.append({"uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"), "verdict": r.get("verdict"),
                     "role": it.get("role") or r.get("owner_role"), "owner_reason": r.get("owner_reason"), "issue": it,
-                    "problem": r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira")), "t": r.get("t")})
+                    "problem": r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira")), "t": r.get("t"),
+                    "regress_jobs": rj.get(r["uid"], [])})
     return out
 
 

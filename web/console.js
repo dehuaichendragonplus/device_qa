@@ -554,10 +554,25 @@ function jcRow(c, test, j){
   return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}><td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div></td>
     <td>${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
-      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${esc(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${last ? `<div class="hint">回归 ${(it.regress || []).length} 次：${esc(VERD[last.verdict]?.[0] || last.verdict)} · ${esc(last.action || "")}</div>` : ""}` : '<span class="hint">—</span>'}</td>` : ""}
+      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${esc(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
     <td style="white-space:nowrap" onclick="event.stopPropagation()">${test && x?.problem && !it.jira ? `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>` : ""}</td></tr>
     ${open ? `<tr><td colspan="${cols}" style="background:var(--line2)">${jcDetail(x.uid, test)}</td></tr>` : ""}`;
+}
+// 一个问题的回归任务历史：每个回归任务（含还没出结论的）+ 该任务对这条问题的回归结论与对 Jira 的操作
+function jcRegs(x){
+  const recs = x?.issue?.regress || [];
+  return (x?.regress_jobs || []).map((g, i) => ({...g, n: i + 1, rec: recs.filter(r => r.job_id === g.id).slice(-1)[0]}));
+}
+function jcRegLine(x){
+  const gs = jcRegs(x); if(!gs.length) return "";
+  return `<div class="hint" style="margin-top:2px" onclick="event.stopPropagation()">回归 ${gs.length} 次：${gs.map(g => `<a href="#job/${encodeURIComponent(g.id)}" title="${esc(g.title || "")}">#${g.n}</a> ${g.rec ? esc(VERD[g.rec.verdict]?.[0] || g.rec.verdict) : esc((JSTAT[g.status] || [g.status])[0])}`).join("　")}</div>`;
+}
+function jcRegTable(x){
+  const gs = jcRegs(x); if(!gs.length) return "";
+  return `<div class="hint" style="margin-top:6px">回归任务历史（${gs.length}）</div><table style="margin-top:2px"><tr><th>#</th><th>回归任务</th><th>任务状态</th><th>创建</th><th>回归结论</th><th>包版本</th><th>对 Jira 的操作</th></tr>${gs.slice().reverse().map(g => `<tr>
+    <td>${g.n}</td><td><a href="#job/${encodeURIComponent(g.id)}">${esc(g.title || g.id)}</a><div class="hint mono">${esc(g.id)}</div></td><td>${(([t, k]) => `<span class="pill ${k}">${esc(t)}</span>`)(JSTAT[g.status] || [g.status, "gray"])}</td>
+    <td class="hint" style="white-space:nowrap">${fmtT(g.created)}</td><td>${g.rec ? vpill(g.rec.verdict) : '<span class="hint">还没结论</span>'}</td><td>${esc(g.rec?.app_version || "")}</td><td class="hint">${esc(g.rec?.action || "")}</td></tr>`).join("")}</table>`;
 }
 function jcRender(){ const el = $("#jobCases"); if(el && JC.r) el.outerHTML = jobCasesCard(JC.r); }
 async function jcToggle(uid){
@@ -581,7 +596,7 @@ function jcDetail(uid, test){
     ${Object.keys(probes).length ? `<div class="hint" style="margin-top:6px">相关探针</div>${Object.entries(probes).map(([n, p]) => `<div class="mono" style="font-size:12px">${esc(n)}${n in (cx.readings || {}) ? ` = <b>${esc(fmt(cx.readings[n]))}</b>` : ""} <span class="hint">${esc(p?.reflect || (p ? fmt(p) : ""))}</span></div>`).join("")}` : ""}
     ${(cx.impl_notes || []).length || (cx.inconsistencies || []).length ? `<div class="hint" style="margin-top:6px">实现线索（本版本功能情报）</div>${[...(cx.impl_notes || []), ...(cx.inconsistencies || []).map(x => "已知不一致：" + x)].map(x => `<div style="font-size:12px">· ${esc(x)}</div>`).join("")}` : ""}
     ${d.images.length || (r.evidence || []).length ? `<div class="hint" style="margin-top:6px">证据</div><div>${evidenceHtml(r.evidence.map(e => /^\//.test(e) ? e : (r.dir + "/" + e)))}</div>` : ""}
-    ${(it.regress || []).length ? `<div class="hint" style="margin-top:6px">回归记录</div>${it.regress.slice().reverse().map(g => `<div style="font-size:12px">${fmtT(g.t)} ${vpill(g.verdict)} ${esc(g.app_version || "")} ${esc(g.action || "")}${g.job_id ? ` <a href="#job/${encodeURIComponent(g.job_id)}">回归任务</a>` : ""}</div>`).join("")}` : ""}
+    ${jcRegTable(JC.r && (JC.r.issues || []).find(i => i.uid === uid))}
     ${test ? `<div class="row" style="margin:8px 0 2px">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)})">提 Jira</button>` : ""}${r.issue ? `<button onclick="ledgerDetail(0, [JC.det[${jsq(uid)}].row])">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${esc(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}`;
 }
 function regressOfCard(r){
