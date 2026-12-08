@@ -1513,7 +1513,7 @@ async function vtQuickStart(){
 function jobsTable(jobs, opts={}){
   if(!jobs?.length) return `<div class="hint">还没有任务。</div>`;
   const ver = opts.version !== false, list = opts.limit ? jobs.slice(0, opts.limit) : jobs;
-  return `<table><tr><th>任务</th>${ver ? "<th>版本</th>" : ""}<th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${list.map(j => jobRow(j, ver)).join("")}</table>`;
+  return `<table><tr><th>任务</th>${ver ? "<th>版本</th>" : ""}<th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, ver, child)).join("")}</table>`;
 }
 // 监控室顶部：进行中的任务一行一个（完整列表在「测试任务」页）
 function jobStrip(jobs){
