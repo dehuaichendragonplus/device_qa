@@ -157,6 +157,31 @@ def _open(serial, **kw):
     return S.Session("demo", serial=serial, device=dev, **kw).open(launch=False)
 
 
+class TestJsonKeep(unittest.TestCase):
+    """写回基础说明书时保留原文件格式：没变的部分原样照抄，git diff 只出改了的行。"""
+
+    def test_only_changed_lines(self):
+        import jsonkeep as JK
+        src = ('{\n  "name": "x",\n  "tables": [\n    {"table": "a", "key": {"id": 1}},\n    {"table": "b"}\n  ],\n'
+               '  "test_points": [\n    {\n      "id": "t1",\n      "title": "一"\n    },\n    {\n      "id": "t2",\n      "title": "二"\n    }\n  ]\n}\n')
+        obj = json.loads(src)
+        obj["test_points"][1]["deprecated"] = "1.0.4 删除"
+        obj["test_points"].append({"id": "t3", "title": "三"})
+        obj["tables"].append({"table": "c"})
+        out = JK.dumps_like(src, obj)
+        self.assertEqual(json.loads(out), obj)
+        self.assertIn('    {"table": "a", "key": {"id": 1}},\n    {"table": "b"},\n    {"table": "c"}\n', out)   # 单行风格保留、新项跟随
+        self.assertIn('      "title": "二",\n      "deprecated": "1.0.4 删除"\n    },', out)
+        self.assertIn('    {\n      "id": "t3",\n      "title": "三"\n    }\n  ]', out)                       # 新用例跟随多行风格
+        self.assertEqual(JK.dumps_like(src, json.loads(src)), src)                                                # 没改原样不动
+        # 按 id 对位：中间替换一个用例，别的不动
+        obj = json.loads(src)
+        obj["test_points"][0] = {"id": "t9", "title": "九"}
+        out = JK.dumps_like(src, obj)
+        self.assertEqual(json.loads(out), obj)
+        self.assertIn('    {\n      "id": "t2",\n      "title": "二"\n    }', out)
+
+
 class TestSession(unittest.TestCase):
     def test_ports_distinct_and_stable(self):
         a, b = _open("devA"), _open("devB")

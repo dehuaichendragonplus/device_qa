@@ -24,6 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile as P  # noqa: E402
+import jsonkeep as JK  # noqa: E402
 
 _DROP = ("touches", "carried_from", "refreshed", "version", "removes")
 _KEEP_BASE = ("history", "updated_in", "status", "doc")   # 基础说明书自己的来历 / 说明不被版本覆盖（基础没有时才用版本的）
@@ -192,11 +193,20 @@ def plan(project, version, names=None):
 
 
 def _write(p, obj):
+    """写回时保留原文件格式（jsonkeep：没变的部分原样照抄），git diff 只出真正改了的行；保留不了就用标准缩进。"""
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    text = None
+    if os.path.isfile(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                text = JK.dumps_like(f.read(), obj)
+        except Exception:  # noqa: BLE001
+            text = None
+    if text is None:
+        text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+        f.write(text)
     os.replace(tmp, p)
 
 
