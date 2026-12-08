@@ -1487,8 +1487,16 @@ async function showVtFeature(){
   if(!b.ok){   // 还没有情报是正常状态（刚加进版本清单的需求），不弹报错；别的错误原样显示
     const missing = /没有功能说明书|not found|No such file/i.test(b.error || "");
     const q = (VT.data?.requirements || []).find(x => x.name === feature) || {};
-    body.innerHTML = back + `<div class="card"><div class="empty">${missing ? "这个需求还没有需求情报和测试用例。" : `读需求情报失败：${esc(b.error || "")}`}
-      ${missing ? `<div style="margin-top:10px"><button class="primary" onclick="vtBriefJob(${jsq(feature)}, ${jsq(q.title || feature)}, false)">让 AI 生成情报</button></div>` : ""}</div></div>`;
+    // 已经有生成 / 刷新这个需求情报的任务：直接给那个任务，不再让人重复点生成
+    const jl = missing ? await GET(`/api/jobs?project=${encodeURIComponent(project)}&version=${encodeURIComponent(version)}`, {quiet: true}) : {};
+    const bjs = (jl.jobs || []).filter(j => ["brief", "refresh"].includes(j.kind) && (j.features || []).includes(feature) && j.status !== "cancelled");
+    const live = bjs.find(j => ["queued", "running"].includes(j.status)), last = bjs[0];
+    if(!$("#vtBody") || VT.feature !== feature) return;
+    const act = live ? `<div style="margin-top:6px">情报正在由任务「${esc(live.title)}」生成（${esc((JSTAT[live.status] || [live.status])[0])}）</div>
+        <div style="margin-top:10px"><button class="primary" onclick="location.hash='#job/${encodeURIComponent(live.id)}'">查看生成任务 →</button></div>`
+      : `${last ? `<div class="hint" style="margin-top:6px">上次的生成任务「<a href="#job/${encodeURIComponent(last.id)}">${esc(last.title)}</a>」${esc((JSTAT[last.status] || [last.status])[0])}，但没写出情报</div>` : ""}
+        <div style="margin-top:10px"><button class="primary" onclick="vtBriefJob(${jsq(feature)}, ${jsq(q.title || feature)}, false)">${last ? "重新让 AI 生成情报" : "让 AI 生成情报"}</button></div>`;
+    body.innerHTML = back + `<div class="card"><div class="empty">${missing ? "这个需求还没有需求情报和测试用例。" + act : `读需求情报失败：${esc(b.error || "")}`}</div></div>`;
     return; }
   const br = b.brief, tps = br.test_points || [], rows = lg.ok ? lg.rows : [];
   VT.rows = rows; VT.brief = br;
