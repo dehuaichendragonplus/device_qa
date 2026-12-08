@@ -6,6 +6,7 @@
   - 进度 = 台账里带这个 job_id 的结论，控制台实时显示。
 
 三类任务：kind="test"（执行测试用例）、kind="brief"（让 AI 按需求文档生成这个版本的需求情报，写到 versions/<版本>/<需求>.json）、
+kind="regress"（Jira 已解决的问题回归复测，挂在原测试任务下，结论由 jiraflow 回写 Jira）、
 kind="refresh"（本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM 造数 / 探针这些「怎么操作」的信息，期望和确认不动，
 写成本版本的情报，带 carried_from）。
 """
@@ -26,7 +27,7 @@ import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
-KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报"}
+KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
 ACTIVE = ("queued", "running")
 
 
@@ -90,6 +91,12 @@ def _resolve_items(project, version, items, kind):
     if not items:
         raise JobError("没有选测试内容")
     out = []
+    if kind == "regress":   # 回归：items 来自 jiraflow.regress_items，原样带上 Jira 单号、原问题、修复版本
+        for it in items:
+            if not it.get("uid") or not it.get("jira") or not it.get("id"):
+                raise JobError("回归项要有台账编号 uid、Jira 单号和用例 id")
+            out.append({k: it.get(k) for k in ("feature", "id", "title", "uid", "jira", "fix_versions", "resolved_at", "original")})
+        return out
     for it in items:
         feat = P.check_name("需求名", (it or {}).get("feature") or "")
         if kind in ("brief", "refresh"):
@@ -117,19 +124,23 @@ def _resolve_items(project, version, items, kind):
     return uniq
 
 
-def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台"):
+def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台", parent_job=None):
     if kind not in KINDS:
         raise JobError(f"任务类型只能是 {list(KINDS)}")
     P.load(project)   # 项目要存在
     if version:
         P.load_version(project, version)
     its = _resolve_items(project, version, items, kind)
-    feats = list(dict.fromkeys(x["feature"] for x in its))
+    feats = list(dict.fromkeys(x["feature"] or "（无功能）" for x in its))
+    if kind == "regress":
+        feats = [x["jira"] for x in its]
     jid = time.strftime("j%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     auto = (f"{version} " if version else "") + ("、".join(feats[:3]) + (f" 等 {len(feats)} 个需求" if len(feats) > 3 else ""))
     job = {"id": jid, "kind": kind, "project": project, "version": version, "title": title or f"{KINDS[kind]}：{auto}",
            "items": its, "serial": serial or None, "test_account": bool(test_account), "note": note or "",
            "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
+    if parent_job:
+        job["parent_job"] = parent_job
     with _lock():
         _save(job)
     return job
@@ -203,7 +214,7 @@ def detail(job_id, with_points=True):
     feats = []
     for feat, its in groups.items():
         g = {"feature": feat, "items": its}
-        if with_points and j["kind"] == "test":
+        if with_points and j["kind"] in ("test", "regress") and feat:
             try:
                 b = P.load_feature(j["project"], feat, j.get("version"))
                 want = {x.get("id") for x in its}
@@ -240,7 +251,7 @@ def detail(job_id, with_points=True):
                 "requirements": [{k: r.get(k) for k in ("name", "title", "owner", "note", "doc")} for r in m["requirements"]]}
         except Exception:  # noqa: BLE001
             pass
-    if with_points and j["kind"] == "test":
+    if with_points and j["kind"] in ("test", "regress"):
         out["rule"] = P.FEATURE_RULE
     return out
 
@@ -261,7 +272,22 @@ def generated_bases(j):
     return out
 
 
+def _regress_instructions(j):
+    dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
+    return [f"这是「回归测试」任务：项目 {j['project']}，{len(j['items'])} 个 Jira 已解决的问题要复测（原任务 {j.get('parent_job') or '—'}）。",
+            f"先 guide(topic='feature_test') 看流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
+            "每个 groups[].items 是一个问题：jira 单号、original（原来的期望 / 实际 / 复现步骤 / 证据 / 包版本）、fix_versions（修复版本）；"
+            "有需求情报的，groups[].test_points 是原用例，brief 是完整情报。",
+            "先确认设备上的包含这次修复：包版本应 ≥ fix_versions；装的是旧包就记 blocked（actual 写「包版本 X 低于修复版本 Y」），不要判 fail。",
+            "复测：先按原用例 / original.steps 复现原问题，再按 Jira 描述核对；期望以需求情报和原期望为准。",
+            "每个问题记一次 qa_record：id、feature 用 items 里的原值（job_id 自动带上）；修好了 verdict=pass，仍有问题 fail / mismatch（actual 写现在的现象、带截图证据、steps 写复现步骤），"
+            "环境不满足 blocked。结论记下后控制台自动回写 Jira：通过 → 评论并关闭；未通过 → 评论并重新打开。你不要自己操作 Jira。",
+            "全部做完：session_close，再 qa_job(op='finish', summary=每个单号的回归结论)。"]
+
+
 def instructions(j):
+    if j["kind"] == "regress":
+        return _regress_instructions(j)
     if j["kind"] == "refresh":
         return [f"这是「按最新代码刷新情报」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求本版本没有改动，沿用老情报；"
                 "只按最新代码 / 预制体刷新「怎么操作」的信息，不改「应该怎样」。",
@@ -293,7 +319,8 @@ def instructions(j):
             "探针 probes、observe_logs、BI、known_limits、inconsistencies），groups[].test_points 是要执行的用例。先通读每个需求的 brief 再动手，"
             "期望只按 brief 和用例判（rule 是判定红线），不用再去翻别的版本或基础说明书。",
             "按 groups 逐个需求、逐个测试用例执行：用例的 setup / steps / observe / expect / basis 都在 test_points 里。",
-            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe。",
+            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe；"
+            "fail / mismatch / blocked 要带 owner_role（dev 程序 / planner 策划 / art 美术 / qa QA）和 owner_reason，提单时按它指派给对应岗位。",
             "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]
 

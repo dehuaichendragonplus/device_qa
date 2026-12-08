@@ -260,7 +260,15 @@ def find_session_dir(sid):
 # ---------------------------------------------------------------- 测试台账
 # 台账 = 所有会话 results.jsonl 的汇总（同一会话里同一测试点 id 记多次，以最后一次为准）；
 # 问题处理状态（是否提单、Jira 号、负责人、备注）由人在控制台里登记，存在 _ledger/issues.json，按条目 uid 关联。
-ISSUE_STATUS = {"open": "待处理", "filed": "已提单", "fixed": "已修复待验证", "verified": "已验证关闭", "invalid": "不是问题", "dup": "重复"}
+ISSUE_STATUS = {"open": "待处理", "filed": "已提单", "fixed": "已解决待回归", "reopened": "回归未通过已重开", "verified": "回归通过已关闭",
+                "invalid": "不是问题", "dup": "重复"}
+# 问题归属岗位：AI 记结论时判定（qa_record owner_role），QA 可在台账改；一键提单按项目设置里的岗位 → Jira 账户指派
+ROLES = {"dev": "程序", "planner": "策划", "art": "美术", "qa": "QA"}
+ROLE_GUIDE = ("owner_role 判定：dev 程序 = 功能逻辑错、崩溃 / 卡死、表现和配置表或已确认需求不符（配置对、实现错）、埋点缺失；"
+              "planner 策划 = 配置表的值和需求文档对不上、需求没定义或互相矛盾、数值明显不合理（mismatch 多半归策划确认）；"
+              "art 美术 = 资源缺失 / 错图、显示错位、动效特效异常、文字超框；"
+              "qa QA = 用例或情报本身写错、期望过时、测试环境 / 账号 / 设备问题（不提单给开发，修情报）。拿不准时选最可能的并在 owner_reason 写依据。")
+_ISSUE_KEYS = ("status", "jira", "owner", "note", "role", "job_id", "jira_status", "fix_versions", "resolved_at", "assignee")
 PROBLEM_VERDICTS = ("fail", "mismatch", "blocked")
 
 
@@ -272,21 +280,34 @@ def issues():
     return read_json(_issues_path(), {}) or {}
 
 
-def issue_set(uid, status=None, jira=None, owner=None, note=None, by=""):
+def issue_set(uid, status=None, jira=None, owner=None, note=None, by="", **extra):
+    """登记 / 更新一个问题。extra 可带 role、job_id、jira_status、fix_versions、resolved_at、assignee；regress=一条回归记录（追加）。"""
     if status is not None and status not in ISSUE_STATUS:
         raise ValueError(f"状态只能是 {list(ISSUE_STATUS)}")
+    if extra.get("role") and extra["role"] not in ROLES:
+        raise ValueError(f"岗位只能是 {list(ROLES)}")
+    regress = extra.pop("regress", None)
+    vals = {"status": status, "jira": jira, "owner": owner, "note": note, **{k: v for k, v in extra.items() if k in _ISSUE_KEYS}}
     with _lock:
         cur = issues()
         it = dict(cur.get(uid) or {})
-        for k, v in (("status", status), ("jira", jira), ("owner", owner), ("note", note)):
-            if v is not None:
-                it[k] = str(v).strip()
+        changed = {}
+        for k, v in vals.items():
+            if v is None:
+                continue
+            v = v if isinstance(v, (list, dict, int, float)) else str(v).strip()
+            if it.get(k) != v:
+                changed[k] = v
+            it[k] = v
+        if regress:
+            it["regress"] = (it.get("regress") or []) + [regress]
         it["updated"] = time.time()
         if by:
             it["updated_by"] = by
-        hist = it.setdefault("history", [])
-        hist.append({"t": it["updated"], **{k: v for k, v in (("status", status), ("jira", jira), ("owner", owner), ("note", note)) if v is not None}})
-        it["history"] = hist[-50:]
+        if changed or regress:
+            hist = it.setdefault("history", [])
+            hist.append({"t": it["updated"], "by": by, **changed, **({"regress": regress.get("verdict")} if regress else {})})
+            it["history"] = hist[-50:]
         cur[uid] = it
         write_json(_issues_path(), cur)
     return it

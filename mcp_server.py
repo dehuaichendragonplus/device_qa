@@ -732,12 +732,17 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / unconfirmed / explore"),
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
-       "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）")},
+       "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
+       "owner_role": {"type": "string", "enum": list(R.ROLES), "description": "fail / mismatch / blocked 时必填：问题归哪个岗位（提单时按它指派）。" + R.ROLE_GUIDE},
+       "owner_reason": d(STR, "owner_role 的判定依据（一句话）")},
       ["title", "verdict"], idempotent=True)
-def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None):
+def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None,
+                owner_role=None, owner_reason=None):
     s = _s(session_id)
     if verdict not in VERDICTS:
         raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
+    if owner_role and owner_role not in R.ROLES:
+        raise S.QAError("bad_args", f"owner_role 只能是 {list(R.ROLES)}")
     job_id = job_id or _JOB.get("id")
     job = None
     if job_id:
@@ -749,7 +754,8 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         evidence = [s.last_image]
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
            "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
-           "job_id": job_id, "test_version": (job or {}).get("version")}
+           "job_id": job_id, "test_version": (job or {}).get("version"),
+           "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
     s.__dict__.setdefault("_results", []).append(rec)
     R.result(s, rec)
@@ -758,6 +764,8 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         latest[r["id"]] = r["verdict"]
     counts = {v: list(latest.values()).count(v) for v in VERDICTS if v in latest.values()}
     out = {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
+    if verdict in R.PROBLEM_VERDICTS and not owner_role:
+        out["hint"] = "有问题的结论请带 owner_role（dev / planner / art / qa）和 owner_reason，提单时按它指派给对应岗位。"
     if job:
         pg = J.progress(job)
         out.update(job_id=job_id, job_status=job["status"], job_progress=f"{pg['done']}/{pg['total']}")
@@ -801,7 +809,14 @@ def t_qa_job(op, job_id=None, summary=None, status="done"):
             j = J.finish(job_id, summary or "", status or "done")
             if _JOB.get("id") == job_id:
                 _JOB.clear()
-            return {"job_id": job_id, "status": j["status"], "progress": J.progress(j)}
+            out = {"job_id": job_id, "status": j["status"], "progress": J.progress(j)}
+            if j.get("kind") == "regress":   # 回归结论回写 Jira（控制台也会定时做，这里只是让它更快）
+                import jiraflow as JF
+                try:
+                    out["jira"] = JF.apply_regressions() if JF.configured() else "还没配置 Jira，回归结论没有回写"
+                except Exception as e:  # noqa: BLE001
+                    out["jira"] = f"回写 Jira 失败：{e}（控制台会重试）"
+            return out
     except (J.JobError, FileNotFoundError, ValueError) as e:
         raise S.QAError("bad_args", str(e))
     raise S.QAError("bad_args", f"op 只能是 next / get / finish / list：{op!r}")

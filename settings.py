@@ -32,7 +32,16 @@ SPEC = {
     "agent_cwd": ("DEVICE_QA_AGENT_CWD", "path", "", "AI 工作目录",
                   "拉起的 Agent 在哪个目录里跑（它能读到那里的代码和 CLAUDE.md / AGENTS.md）。留空 = 项目根目录，找不到就用用户目录。", "立即"),
     "console_port": ("DEVICE_QA_CONSOLE_PORT", "int", 8765, "控制台端口", "可视化控制台监听的本机端口。", "重启控制台"),
+    # Jira 对接（控制台「设置 → Jira 对接」里编辑）：一键提单、同步状态、回归后自动评论 / 流转
+    "jira_url": ("DEVICE_QA_JIRA_URL", "str", "", "Jira 地址", "如 https://jira.example.com（Jira Server / Data Center）。", "立即"),
+    "jira_user": ("DEVICE_QA_JIRA_USER", "str", "", "Jira 用户名",
+                  "填了就用「用户名 + 密码 / API Token」基本认证；留空则把下面的 Token 当个人访问令牌（PAT，Bearer）。", "立即"),
+    "jira_token": ("DEVICE_QA_JIRA_TOKEN", "secret", "", "Jira Token", "个人访问令牌或密码，只存在本机 settings.json，控制台不回显。", "立即"),
+    "jira_projects": ("DEVICE_QA_JIRA_PROJECTS", "json", {}, "各项目的 Jira 对接",
+                      "{项目: {key 项目键, issue_type 问题类型, roles {dev 程序, planner 策划, art 美术, qa QA: Jira 账户名}, "
+                      "resolved 视为已解决的状态, close 关闭用的流转, reopen 重新打开用的流转, labels}}", "立即"),
 }
+SECRET = "********"   # describe() 里代替密钥；保存时收到它表示「不改」
 
 
 def home():
@@ -69,6 +78,8 @@ def _parse_env(kind, raw):
         return int(raw)
     if kind == "float":
         return float(raw)
+    if kind == "json":
+        return json.loads(raw)
     return raw
 
 
@@ -85,6 +96,11 @@ def _coerce(kind, v):
         return float(v)
     if kind == "path":
         return os.path.expanduser(str(v or "").strip())
+    if kind == "json":
+        v = json.loads(v) if isinstance(v, str) else v
+        if not isinstance(v, dict):
+            raise ValueError("应是对象")
+        return v
     return str(v or "").strip()
 
 
@@ -117,9 +133,12 @@ def describe():
     f = _file()
     out = []
     for k, (env, kind, default, title, desc, when) in SPEC.items():
+        val, fv = get(k), f.get(k)
+        if kind == "secret":   # 不回显密钥
+            val, fv = (SECRET if val else ""), (SECRET if fv else None)
         out.append({"key": k, "env": env, "type": kind, "title": title, "desc": desc, "applies": when,
-                    "value": get(k), "source": source(k), "file_value": f.get(k), "default": default,
-                    "env_value": os.environ.get(env) or None})
+                    "value": val, "source": source(k), "file_value": fv, "default": default,
+                    "env_value": (SECRET if kind == "secret" and os.environ.get(env) else os.environ.get(env)) or None})
     return {"path": path(), "home": home(), "items": out}
 
 
@@ -129,7 +148,9 @@ def save(values):
     for k, v in (values or {}).items():
         if k not in SPEC:
             raise ValueError(f"未知设置项 {k}")
-        if v is None or v == "" and SPEC[k][1] not in ("str", "path"):
+        if SPEC[k][1] == "secret" and v == SECRET:
+            continue   # 界面回传的掩码：不改
+        if v is None or v == "" and SPEC[k][1] not in ("str", "path", "secret"):
             cur.pop(k, None)
             continue
         try:

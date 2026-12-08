@@ -1,0 +1,326 @@
+"""台账问题 ↔ Jira：一键提单（按岗位指派）、同步工单状态、回归结论自动评论 / 流转。
+
+  1. 提单：台账里有问题的结论（fail / mismatch / blocked）→ 按问题归属岗位（AI 在 qa_record 时判的 owner_role，QA 可改）
+     在项目设置里找 Jira 账户指派，带上复现步骤、期望 / 实际、设备与包版本、证据截图 → 问题状态「已提单」，记下来源测试任务。
+  2. 同步：查已提单 / 已重开的工单，状态进了项目设置的 resolved 列表 → 问题「已解决待回归」，记修复版本。
+  3. 回归：原测试任务里生成 kind=regress 的回归任务，AI 复测；结论记下后（apply_regressions）：
+       通过 → Jira 评论「回归通过」+ 流转关闭 → 问题「回归通过已关闭」；
+       失败 / 不一致 → Jira 评论现象与证据 + 流转重新打开 → 问题「回归未通过已重开」；
+       受阻 / 观察 / 包版本低于修复版本 → 不动 Jira，只在问题上记一条回归记录。
+Jira 只由这里（控制台进程 / qa_job finish）按固定规则操作，执行回归的 AI 不直接碰 Jira。
+"""
+import base64
+import json
+import mimetypes
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import record as R  # noqa: E402
+import settings as SET  # noqa: E402
+
+VERD = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置不一致", "observe": "观察", "blocked": "受阻", "skip": "跳过"}
+DEFAULT_RESOLVED = ["已解决", "Resolved", "已修复", "Done"]
+
+
+class JiraError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 配置
+def project_conf(project):
+    conf = (SET.get("jira_projects") or {}).get(project) or {}
+    return {"key": conf.get("key") or "", "issue_type": conf.get("issue_type") or "Bug", "roles": conf.get("roles") or {},
+            "resolved": conf.get("resolved") or DEFAULT_RESOLVED, "close": conf.get("close") or "关闭",
+            "reopen": conf.get("reopen") or "重新打开", "labels": conf.get("labels") or ["device-qa"]}
+
+
+def configured(project=None):
+    if not (SET.get("jira_url") and SET.get("jira_token")):
+        return False
+    return bool(project_conf(project)["key"]) if project else True
+
+
+def _need(project=None):
+    if not (SET.get("jira_url") and SET.get("jira_token")):
+        raise JiraError("还没配置 Jira：到「设置 → Jira 对接」填 Jira 地址和 Token")
+    if project and not project_conf(project)["key"]:
+        raise JiraError(f"项目 {project} 还没配 Jira 项目键：到「设置 → Jira 对接」填写")
+
+
+# ---------------------------------------------------------------- HTTP
+def _req(method, path, body=None, raw=None, headers=None, timeout=30):
+    _need()
+    url = SET.get("jira_url").rstrip("/") + path
+    h = {"Accept": "application/json"}
+    user, tok = SET.get("jira_user"), SET.get("jira_token")
+    h["Authorization"] = ("Basic " + base64.b64encode(f"{user}:{tok}".encode()).decode()) if user else f"Bearer {tok}"
+    data = raw
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        h["Content-Type"] = "application/json"
+    h.update(headers or {})
+    rq = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(rq, timeout=timeout) as r:
+            txt = r.read().decode("utf-8", "replace")
+            return json.loads(txt) if txt.strip() else {}
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf-8", "replace")[:500]
+        try:
+            j = json.loads(msg)
+            msg = "；".join(j.get("errorMessages") or []) + " " + json.dumps(j.get("errors") or {}, ensure_ascii=False)
+        except ValueError:
+            pass
+        raise JiraError(f"Jira 返回 {e.code}：{msg.strip()}")
+    except (urllib.error.URLError, OSError) as e:
+        raise JiraError(f"连不上 Jira：{e}")
+
+
+def myself():
+    return _req("GET", "/rest/api/2/myself")
+
+
+def issue(key):
+    return _req("GET", f"/rest/api/2/issue/{key}?fields=status,fixVersions,resolution,resolutiondate,assignee,summary")
+
+
+def comment(key, text):
+    return _req("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
+
+
+def transition(key, name):
+    """按流转名或目标状态名流转；name 可用「/」写多个备选。"""
+    ts = _req("GET", f"/rest/api/2/issue/{key}/transitions").get("transitions") or []
+    want = [x.strip() for x in str(name).split("/") if x.strip()]
+    for w in want:
+        for t in ts:
+            if w in (t.get("name"), (t.get("to") or {}).get("name")):
+                _req("POST", f"/rest/api/2/issue/{key}/transitions", {"transition": {"id": t["id"]}})
+                return t.get("name")
+    raise JiraError(f"{key} 当前没有「{name}」这个流转，可用的：{'、'.join(t.get('name', '') for t in ts) or '无'}")
+
+
+def attach(key, paths):
+    done = []
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                content = f.read()
+        except OSError:
+            continue
+        bnd = uuid.uuid4().hex
+        ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
+        body = (f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{os.path.basename(p)}\"\r\n"
+                f"Content-Type: {ctype}\r\n\r\n").encode() + content + f"\r\n--{bnd}--\r\n".encode()
+        _req("POST", f"/rest/api/2/issue/{key}/attachments", raw=body,
+             headers={"Content-Type": f"multipart/form-data; boundary={bnd}", "X-Atlassian-Token": "no-check"})
+        done.append(os.path.basename(p))
+    return done
+
+
+# ---------------------------------------------------------------- 提单
+def _row(uid):
+    for r in R.ledger():
+        if r.get("uid") == uid:
+            return r
+    raise JiraError(f"台账里没有 {uid}")
+
+
+def _images(row, n=5):
+    out = []
+    for e in row.get("evidence") or []:
+        e = str(e)
+        p = e if os.path.isabs(e) else os.path.join(row.get("dir") or "", e)
+        if re.search(r"\.(png|jpe?g|webp)$", p, re.I) and os.path.isfile(p):
+            out.append(p)
+    return out[:n]
+
+
+def role_of(row):
+    return ((row.get("issue") or {}).get("role") or row.get("owner_role") or "dev")
+
+
+def draft(uid, role=None):
+    """一键提单的预览：标题、描述、指派给谁、附哪些截图。"""
+    row = _row(uid)
+    conf = project_conf(row.get("project"))
+    role = role or role_of(row)
+    if role not in R.ROLES:
+        raise JiraError(f"岗位只能是 {list(R.ROLES)}")
+    who = (conf["roles"] or {}).get(role) or ""
+    ver = " ".join(x for x in (row.get("app_version"), f"({row['app_code']})" if row.get("app_code") else "") if x)
+    summary = f"[{row.get('feature') or row.get('project')}] {row.get('title') or row.get('id')}"
+    if row.get("verdict") == "mismatch":
+        summary += "（需求 / 配置 / 表现不一致）"
+    lines = [f"*测试结论*：{VERD.get(row.get('verdict'), row.get('verdict'))}",
+             f"*问题归属*：{R.ROLES[role]}" + (f"（AI 判定依据：{row['owner_reason']}）" if row.get("owner_reason") else ""),
+             f"*功能 / 用例*：{row.get('feature') or '—'} / {row.get('id')}",
+             f"*期望*：{row.get('expected') or '—'}" + (f"（依据：{row['basis']}）" if row.get("basis") else ""),
+             f"*实际*：{row.get('actual') or '—'}"]
+    if row.get("steps"):
+        lines.append("*复现步骤*：")
+        lines += [f"# {s}" for s in row["steps"]]
+    lines += [f"*设备*：{row.get('model') or ''} {row.get('serial') or ''} {row.get('platform') or ''}".rstrip(),
+              f"*包版本*：{ver or '—'}" + (f"　*测试版本*：{row['test_version']}" if row.get("test_version") else ""),
+              f"*测试会话*：{row.get('session_id')}" + (f"　*测试任务*：{row['job_id']}" if row.get("job_id") else "") + f"　*台账编号*：{uid}"]
+    if row.get("note"):
+        lines.append(f"*备注*：{row['note']}")
+    other = [str(e) for e in row.get("evidence") or [] if not re.search(r"\.(png|jpe?g|webp)$", str(e), re.I)]
+    if other:
+        lines.append("*日志 / 证据*：")
+        lines.append("{noformat}\n" + "\n".join(other)[:3000] + "\n{noformat}")
+    lines.append("_由 device-qa AI 真机测试提单_")
+    return {"uid": uid, "project": row.get("project"), "jira_project": conf["key"], "issue_type": conf["issue_type"], "role": role,
+            "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)],
+            "configured": configured(row.get("project")),
+            "missing": [] if who else [f"项目 {row.get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
+
+
+def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
+    row = _row(uid)
+    if (row.get("issue") or {}).get("jira"):
+        raise JiraError(f"这个问题已经提过单：{row['issue']['jira']}")
+    _need(row.get("project"))
+    d = draft(uid, role)
+    conf = project_conf(row.get("project"))
+    fields = {"project": {"key": conf["key"]}, "issuetype": {"name": conf["issue_type"]}, "summary": summary or d["summary"],
+              "description": description or d["description"], "labels": conf["labels"]}
+    if d["assignee"]:
+        fields["assignee"] = {"name": d["assignee"]}
+    res = _req("POST", "/rest/api/2/issue", {"fields": fields})
+    key = res.get("key")
+    if not key:
+        raise JiraError(f"Jira 没返回单号：{res}")
+    att = []
+    try:
+        att = attach(key, _images(row))
+    except JiraError:
+        pass
+    it = R.issue_set(uid, status="filed", jira=key, owner=d["assignee"] or None, by=by, role=d["role"], job_id=row.get("job_id"),
+                     assignee=d["assignee"] or None, jira_status="")
+    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "issue": it}
+
+
+# ---------------------------------------------------------------- 同步状态
+def sync(project=None):
+    """查已提单 / 已重开的问题对应的工单；进了「已解决」的问题改成「已解决待回归」。"""
+    out = {"checked": 0, "resolved": [], "errors": []}
+    if not configured():
+        return {**out, "skipped": "还没配置 Jira"}
+    rows = {r["uid"]: r for r in R.ledger()}
+    for uid, it in R.issues().items():
+        if not it.get("jira") or it.get("status") not in ("filed", "reopened"):
+            continue
+        row = rows.get(uid) or {}
+        if project and row.get("project") != project:
+            continue
+        try:
+            f = (issue(it["jira"]).get("fields") or {})
+        except JiraError as e:
+            out["errors"].append(f"{it['jira']}：{e}")
+            continue
+        out["checked"] += 1
+        st = (f.get("status") or {}).get("name") or ""
+        fv = [v.get("name") for v in f.get("fixVersions") or [] if v.get("name")]
+        extra = {"jira_status": st, "fix_versions": fv, "resolved_at": f.get("resolutiondate") or ""}
+        if st in project_conf(row.get("project"))["resolved"]:
+            R.issue_set(uid, status="fixed", by="Jira 同步", **extra)
+            out["resolved"].append(it["jira"])
+        elif st != it.get("jira_status"):
+            R.issue_set(uid, by="Jira 同步", **extra)
+    return out
+
+
+# ---------------------------------------------------------------- 回归
+def _vkey(s):
+    m = re.search(r"\d+(?:\.\d+)+", str(s or ""))
+    return [int(x) for x in m.group(0).split(".")] if m else None
+
+
+def version_ok(app_version, fix_versions):
+    """包版本 ≥ 修复版本中最小的那个；任一边解析不出版本号时不拦。"""
+    a = _vkey(app_version)
+    fs = [k for k in (_vkey(v) for v in fix_versions or []) if k]
+    return True if not a or not fs else a >= min(fs)
+
+
+def regress_items(project, job_id=None, uids=None):
+    """要回归的问题：已解决待回归（给了 uids 时只取这些），给了 job_id 时只取来自这个任务的。"""
+    out = []
+    for r in R.ledger():
+        it = r.get("issue") or {}
+        if r.get("project") != project or not it.get("jira"):
+            continue
+        if uids:
+            if r["uid"] not in uids:
+                continue
+        elif it.get("status") != "fixed":
+            continue
+        if job_id and (it.get("job_id") or r.get("job_id")) != job_id:
+            continue
+        out.append({"feature": r.get("feature") or "", "id": r.get("id"), "title": r.get("title"), "uid": r["uid"], "jira": it["jira"],
+                    "fix_versions": it.get("fix_versions") or [], "resolved_at": it.get("resolved_at") or "",
+                    "original": {k: r.get(k) for k in ("verdict", "expected", "actual", "steps", "evidence", "app_version", "basis")}})
+    return out
+
+
+def apply_regressions(jobs_mod=None):
+    """把回归任务里记下的结论回写 Jira（幂等：每条结论只处理一次）。"""
+    import jobs as J
+    jobs_mod = jobs_mod or J
+    out = {"closed": [], "reopened": [], "noted": [], "errors": []}
+    regress_jobs = [j for j in jobs_mod.list_jobs(limit=1000) if j.get("kind") == "regress"]
+    if not regress_jobs:
+        return out
+    rows = R.ledger()
+    for j in regress_jobs:
+        by_item = {(it.get("feature") or "", it.get("id")): it for it in j.get("items") or []}
+        for r in rows:
+            if r.get("job_id") != j["id"]:
+                continue
+            item = by_item.get((r.get("feature") or "", r.get("id")))
+            if not item:
+                continue
+            uid = item["uid"]
+            done = {x.get("result_uid") + "@" + str(x.get("t")) for x in (R.issues().get(uid) or {}).get("regress") or []}
+            if f"{r['uid']}@{r.get('t')}" in done:
+                continue
+            v = r.get("verdict")
+            conf = project_conf(j["project"])
+            rec = {"job_id": j["id"], "result_uid": r["uid"], "t": r.get("t"), "verdict": v, "app_version": r.get("app_version"),
+                   "session_id": r.get("session_id")}
+            ver = " ".join(x for x in (r.get("app_version"), f"({r['app_code']})" if r.get("app_code") else "") if x) or "—"
+            where = f"设备 {r.get('model') or ''} {r.get('serial') or ''}，包版本 {ver}，测试会话 {r.get('session_id')}，回归任务 {j['id']}"
+            try:
+                if v in ("pass", "fail", "mismatch") and not version_ok(r.get("app_version"), item.get("fix_versions")):
+                    rec["action"] = f"包版本 {r.get('app_version')} 低于修复版本 {'、'.join(item.get('fix_versions'))}，未动 Jira"
+                    R.issue_set(uid, by="回归", regress=rec)
+                    out["noted"].append(item["jira"])
+                elif v == "pass":
+                    comment(item["jira"], f"【device-qa 回归通过】{r.get('title') or r.get('id')}\n实际：{r.get('actual') or '与期望一致'}\n{where}")
+                    tn = transition(item["jira"], conf["close"])
+                    rec["action"] = f"评论 + 流转「{tn}」"
+                    R.issue_set(uid, status="verified", by="回归", regress=rec)
+                    out["closed"].append(item["jira"])
+                elif v in ("fail", "mismatch"):
+                    steps = "\n".join(f"# {s}" for s in r.get("steps") or [])
+                    comment(item["jira"], f"【device-qa 回归未通过】{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
+                                          f"实际：{r.get('actual') or '—'}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}")
+                    att = attach(item["jira"], _images(r))
+                    tn = transition(item["jira"], conf["reopen"])
+                    rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 张截图）' if att else ''} + 流转「{tn}」"
+                    R.issue_set(uid, status="reopened", by="回归", regress=rec)
+                    out["reopened"].append(item["jira"])
+                else:
+                    rec["action"] = f"结论为「{VERD.get(v, v)}」，未动 Jira"
+                    R.issue_set(uid, by="回归", regress=rec)
+                    out["noted"].append(item["jira"])
+            except JiraError as e:
+                out["errors"].append(f"{item['jira']}：{e}")
+    return out

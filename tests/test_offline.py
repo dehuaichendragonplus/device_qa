@@ -6,6 +6,7 @@
 import contextlib
 import io
 import json
+import re
 import os
 import socket
 import subprocess
@@ -1152,6 +1153,154 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(pv["items"][0]["diffs"], [])
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_jira_file_sync_regress(self):
+        """AI 判问题归属 → 一键提单指派给该岗位 → Jira 已解决同步成待回归 → 回归任务挂在原任务下 → 未通过评论 + 重开、通过评论 + 关闭。"""
+        import shutil as sh
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import jiraflow as JF
+        J = {"issues": {}, "comments": [], "transitions": [], "attachments": 0, "created": []}
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
+                self.end_headers(); self.wfile.write(b)
+
+            def _body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(n) if n else b""
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != "Bearer tok123":
+                    return self._send(401, {"errorMessages": ["未授权"]})
+                if self.path == "/rest/api/2/myself":
+                    return self._send(200, {"name": "qa-bot", "displayName": "QA 机器人"})
+                m = re.match(r"/rest/api/2/issue/([A-Z]+-\d+)(/transitions)?", self.path)
+                if m and m.group(2):
+                    return self._send(200, {"transitions": [{"id": "11", "name": "关闭", "to": {"name": "Closed"}}, {"id": "12", "name": "重新打开", "to": {"name": "Reopened"}}]})
+                if m:
+                    it = J["issues"][m.group(1)]
+                    return self._send(200, {"key": m.group(1), "fields": {"status": {"name": it["status"]}, "fixVersions": [{"name": v} for v in it.get("fix", [])]}})
+                self._send(404, {})
+
+            def do_POST(self):
+                body = self._body()
+                if self.path == "/rest/api/2/issue":
+                    f = json.loads(body)["fields"]
+                    key = f"FAKE-{len(J['issues']) + 1}"
+                    J["issues"][key] = {"status": "待处理", "fields": f}
+                    J["created"].append(f)
+                    return self._send(201, {"key": key})
+                m = re.match(r"/rest/api/2/issue/([A-Z]+-\d+)/(comment|transitions|attachments)", self.path)
+                if m and m.group(2) == "comment":
+                    J["comments"].append((m.group(1), json.loads(body)["body"]))
+                    return self._send(201, {})
+                if m and m.group(2) == "transitions":
+                    tid = json.loads(body)["transition"]["id"]
+                    J["transitions"].append((m.group(1), tid))
+                    J["issues"][m.group(1)]["status"] = {"11": "Closed", "12": "Reopened"}[tid]
+                    return self._send(204, {})
+                if m:
+                    J["attachments"] += 1
+                    return self._send(200, [{}])
+                self._send(404, {})
+
+        js = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=js.serve_forever, daemon=True).start()
+        d = os.path.join(TMP, "jira_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            # 设置：连接 + 项目 demo 的项目键和岗位账户；Token 不回显
+            st, r = self.post("/api/jira", {"jira_url": f"http://127.0.0.1:{js.server_address[1]}", "jira_token": "tok123",
+                                            "projects": {"demo": {"key": "fake", "roles": {"dev": "zhang.dev", "planner": "li.pm"}, "resolved": "已解决, Resolved"}}})
+            self.assertEqual((st, r["configured"], r["projects"]["demo"]["key"]), (200, True, "FAKE"))
+            st, sv = self.get("/api/settings")
+            self.assertEqual({x["key"]: x["value"] for x in sv["items"]}["jira_token"], "********")
+            self.post("/api/jira", {"jira_token": "********"})                                # 回传掩码 = 不改
+            self.assertEqual(self.get("/api/jira/test")[1]["me"]["name"], "qa-bot")
+            # 测试任务里测出问题，AI 判归属
+            brief = {"title": "商店", "test_points": [{"id": "shop_price", "title": "价格对", "expect": {"from_config": {"table": "shop", "field": "price"}}}]}
+            self.post("/api/feature", {"project": "demo", "name": "shop", "text": json.dumps(brief), "create": True})
+            st, r = self.post("/api/jobs", {"project": "demo", "items": [{"feature": "shop"}], "test_account": True})
+            jid = r["job"]["id"]
+            self.ai("qa_job", op="next", job_id=jid)
+            sid = self.ai("session_open", project="demo", serial="devJira", launch=False, test_account=True)["session_id"]
+            rec = self.ai("qa_record", session_id=sid, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="199",
+                          steps=["打开商店", "看第一个礼包"])
+            self.assertIn("owner_role", rec["hint"])                                          # 没判归属时提醒
+            self.ai("qa_record", session_id=sid, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="199",
+                    steps=["打开商店", "看第一个礼包"], owner_role="dev", owner_reason="配置表是 99，界面显示 199，实现错")
+            self.ai("session_close", session_id=sid)
+            self.ai("qa_job", op="finish", job_id=jid, summary="1 失败")
+            uid = f"{sid}/shop_price"
+            # 一键提单：按岗位指派
+            st, dr = self.get("/api/jira/draft?uid=" + uid)
+            self.assertEqual((dr["role"], dr["assignee"], dr["jira_project"]), ("dev", "zhang.dev", "FAKE"))
+            self.assertIn("配置表是 99", dr["description"])
+            st, dr2 = self.get(f"/api/jira/draft?uid={uid}&role=art")
+            self.assertEqual(dr2["assignee"], "")                                              # 美术没配账户：提示，不指派
+            self.assertTrue(dr2["missing"])
+            st, f = self.post("/api/jira/file", {"uid": uid})
+            self.assertEqual((st, f["key"]), (200, "FAKE-1"))
+            self.assertEqual((J["created"][0]["assignee"], J["created"][0]["project"]["key"]), ({"name": "zhang.dev"}, "FAKE"))
+            st, again = self.post("/api/jira/file", {"uid": uid})
+            self.assertEqual(st, 400)                                                         # 不重复提单
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual([(x["uid"], x["role"], x["issue"]["status"], x["issue"]["jira"]) for x in jd["issues"]], [(uid, "dev", "filed", "FAKE-1")])
+            # 没解决：同步后仍是已提单；回归也建不了
+            self.assertEqual(self.post("/api/jira/sync", {})[1]["sync"]["resolved"], [])
+            self.assertEqual(self.post("/api/regress", {"project": "demo", "job_id": jid})[0], 400)
+            # 开发解决 → 待回归 → 回归任务（挂在原任务下）
+            J["issues"]["FAKE-1"].update(status="已解决", fix=["1.0.0"])
+            self.assertEqual(self.post("/api/jira/sync", {})[1]["sync"]["resolved"], ["FAKE-1"])
+            st, rg = self.post("/api/regress", {"project": "demo", "job_id": jid})
+            self.assertEqual(st, 200, rg)
+            rid = rg["job"]["id"]
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual([c["id"] for c in jd["children"]], [rid])
+            g = self.ai("qa_job", op="next", job_id=rid)
+            self.assertEqual((g["kind"], g["parent_job"], g["groups"][0]["items"][0]["jira"]), ("regress", jid, "FAKE-1"))
+            self.assertEqual(g["groups"][0]["items"][0]["original"]["actual"], "199")
+            self.assertEqual([t["id"] for t in g["groups"][0]["test_points"]], ["shop_price"])
+            # 回归未通过 → 评论 + 重新打开
+            sid2 = self.ai("session_open", project="demo", serial="devJira", launch=False, test_account=True)["session_id"]
+            self.ai("qa_record", session_id=sid2, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="还是 199", owner_role="dev")
+            self.ai("session_close", session_id=sid2)
+            fin = self.ai("qa_job", op="finish", job_id=rid, summary="FAKE-1 未通过")
+            self.assertEqual(fin["jira"]["reopened"], ["FAKE-1"])
+            self.assertEqual((J["transitions"][-1], J["issues"]["FAKE-1"]["status"]), (("FAKE-1", "12"), "Reopened"))
+            self.assertIn("回归未通过", J["comments"][-1][1])
+            self.assertEqual(self.post("/api/jira/sync", {})[1]["regress"]["reopened"], [])     # 幂等：不重复评论
+            self.assertEqual(len(J["comments"]), 1)
+            st, lg = self.get("/api/ledger?project=demo")
+            it = {x["uid"]: x for x in lg["rows"]}[uid]["issue"]
+            self.assertEqual((it["status"], len(it["regress"])), ("reopened", 1))
+            # 再次解决 → 再回归 → 通过：评论 + 关闭
+            J["issues"]["FAKE-1"]["status"] = "Resolved"
+            self.post("/api/jira/sync", {})
+            st, rg2 = self.post("/api/regress", {"project": "demo", "job_id": jid})
+            rid2 = rg2["job"]["id"]
+            self.ai("qa_job", op="next", job_id=rid2)
+            sid3 = self.ai("session_open", project="demo", serial="devJira", launch=False, test_account=True)["session_id"]
+            self.ai("qa_record", session_id=sid3, title="价格对", verdict="pass", id="shop_price", feature="shop", actual="99")
+            self.ai("session_close", session_id=sid3)
+            self.assertEqual(self.ai("qa_job", op="finish", job_id=rid2)["jira"]["closed"], ["FAKE-1"])
+            self.assertEqual(J["issues"]["FAKE-1"]["status"], "Closed")
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual((jd["issues"][0]["issue"]["status"], len(jd["issues"][0]["issue"]["regress"])), ("verified", 2))
+            # 包版本门槛
+            self.assertFalse(JF.version_ok("1.0.3", ["1.0.4"]))
+            self.assertTrue(JF.version_ok("FoodFlow 1.0.4", ["1.0.4"]))
+            self.assertTrue(JF.version_ok(None, ["1.0.4"]))
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+            self.post("/api/jira", {"jira_url": "", "jira_token": "", "projects": {}})
+            js.shutdown(); js.server_close()
 
     def test_lease_release_only_dead(self):
         S.acquire_lease("devLease", "tok-live", "demo")                               # 本进程持有：仍然有效

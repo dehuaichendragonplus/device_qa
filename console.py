@@ -36,6 +36,7 @@ import wireless as W  # noqa: E402
 import jobs as J  # noqa: E402
 import report as RP  # noqa: E402
 import basemerge as BM  # noqa: E402
+import jiraflow as JF  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
@@ -611,7 +612,7 @@ def _job_sessions(j, sessions=None, rows=None):
 def _job_brief(j, rows=None, sessions=None):
     pg = J.progress(j, (rows or {}).get(j["id"], []) if rows is not None else None)
     return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
-                                     "claimed", "finished", "summary", "runner")},
+                                     "claimed", "finished", "summary", "runner", "parent_job")},
             "items": len(j["items"]), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
             **({"sessions": [m["session_id"] for m in J.sessions_of(j, sessions, (rows or {}).get(j["id"], []))]} if sessions is not None else {})}
 
@@ -629,7 +630,10 @@ def job_detail(job_id):
     except J.JobError as e:
         raise ApiError(str(e), 404)
     return {"job": d, **J.state(d), "prompt": J.prompt(d), "log": J.log_tail(d), "status": J.STATUS, "kinds": J.KINDS,
-            "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d)}
+            "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d),
+            "issues": job_issues(d) if d["kind"] == "test" else [], "jira": JF.configured(d["project"]),
+            "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
+            "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]]}
 
 
 def report_get(q):
@@ -644,6 +648,94 @@ def _jw(fn, *a, **kw):
         return fn(*a, **kw)
     except (J.JobError, ValueError, FileNotFoundError) as e:
         raise ApiError(str(e))
+
+
+# ---------------------------------------------------------------- Jira：一键提单、同步、回归
+def _jf(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except (JF.JiraError, J.JobError, ValueError) as e:
+        raise ApiError(str(e))
+
+
+def jira_status():
+    conf = SET.get("jira_projects") or {}
+    return {"configured": JF.configured(), "url": SET.get("jira_url"), "projects": {p: JF.project_conf(p) for p in conf},
+            "roles": R.ROLES, "all_projects": [x.get("name") for x in P.list_projects() if x.get("name")]}
+
+
+def jira_save(b):
+    vals = {}
+    for k in ("jira_url", "jira_user", "jira_token"):
+        if k in b:
+            vals[k] = b[k]
+    if "projects" in b:
+        if not isinstance(b["projects"], dict):
+            raise ApiError("projects 应是对象")
+        clean = {}
+        for p, c in b["projects"].items():
+            c = c or {}
+            roles = {r: str((c.get("roles") or {}).get(r) or "").strip() for r in R.ROLES}
+            lst = lambda v: [x.strip() for x in (v if isinstance(v, list) else str(v or "").replace("，", ",").split(",")) if x.strip()]
+            clean[p] = {"key": str(c.get("key") or "").strip().upper(), "issue_type": str(c.get("issue_type") or "").strip() or "Bug",
+                        "roles": {r: v for r, v in roles.items() if v}, "resolved": lst(c.get("resolved")) or JF.DEFAULT_RESOLVED,
+                        "close": str(c.get("close") or "").strip() or "关闭", "reopen": str(c.get("reopen") or "").strip() or "重新打开",
+                        "labels": lst(c.get("labels")) or ["device-qa"]}
+        vals["jira_projects"] = clean
+    try:
+        SET.save(vals)
+    except ValueError as e:
+        raise ApiError(str(e))
+    return jira_status()
+
+
+def jira_sync(b=None):
+    """同步工单状态 + 回写回归结论。"""
+    return {"sync": _jf(JF.sync, (b or {}).get("project") or None), "regress": _jf(JF.apply_regressions)}
+
+
+def job_issues(j):
+    """一个测试任务测出的问题（带 Jira 与回归记录）；回归任务里的结论不重复列。"""
+    out = []
+    for r in R.ledger():
+        it = r.get("issue") or {}
+        if (it.get("job_id") or r.get("job_id")) != j["id"] or r.get("verdict") not in R.PROBLEM_VERDICTS and not it.get("jira"):
+            continue
+        out.append({"uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"), "verdict": r.get("verdict"),
+                    "role": it.get("role") or r.get("owner_role"), "owner_reason": r.get("owner_reason"), "issue": it,
+                    "actual": (r.get("actual") or "")[:200]})
+    return out
+
+
+def regress_create(b):
+    project = _need(b.get("project"), "项目名")
+    items = _jf(JF.regress_items, project, b.get("job_id") or None, b.get("uids") or None)
+    if not items:
+        raise ApiError("没有可回归的问题：Jira 状态要先同步成「已解决待回归」")
+    parent = J.get(b["job_id"]) if b.get("job_id") else {}
+    title = b.get("title") or f"回归测试：{'、'.join(x['jira'] for x in items[:4])}" + (f" 等 {len(items)} 个问题" if len(items) > 4 else "")
+    j = _jw(J.create, project, parent.get("version"), items, "regress", title, b.get("serial") or None, bool(b.get("test_account", True)),
+            b.get("note") or "", "控制台", b.get("job_id") or None)
+    launched, err = False, None
+    if b.get("start") and SET.get("agent_command"):
+        try:
+            j = J.launch(j["id"])
+            launched = True
+        except J.JobError as e:
+            err = str(e)
+    return {"job": _job_brief(j), "launched": launched, "launch_error": err}
+
+
+def _jira_loop():
+    """后台：每 10 分钟同步一次 Jira 状态并回写回归结论（没配置 Jira 时什么都不做）。"""
+    while True:
+        time.sleep(600)
+        try:
+            if JF.configured():
+                JF.sync()
+                JF.apply_regressions()
+        except Exception as e:  # noqa: BLE001
+            print(f"[jira] 同步失败：{e}", flush=True)
 
 
 def merge_preview(project, version):
@@ -714,6 +806,9 @@ GET_ROUTES = {
     "/api/versions": lambda q: versions_list(_q1(q, "project")),
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
+    "/api/jira": lambda q: jira_status(),
+    "/api/jira/draft": lambda q: _jf(JF.draft, _need(_q1(q, "uid"), "台账编号"), _q1(q, "role") or None),
+    "/api/jira/test": lambda q: {"me": _jf(JF.myself)},
     "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version"), "limit": _q1(q, "limit")}),
     "/api/job": lambda q: job_detail(_q1(q, "id")),
     "/api/report": report_get,
@@ -771,7 +866,8 @@ def _post_issue(b):
     if not b.get("uid"):
         raise ApiError("缺 uid")
     try:
-        return R.issue_set(b["uid"], status=b.get("status"), jira=b.get("jira"), owner=b.get("owner"), note=b.get("note"), by="控制台")
+        return R.issue_set(b["uid"], status=b.get("status"), jira=b.get("jira"), owner=b.get("owner"), note=b.get("note"), by="控制台",
+                           role=b.get("role") or None)
     except ValueError as e:
         raise ApiError(str(e))
 
@@ -787,6 +883,10 @@ POST_ROUTES = {
     "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
     "/api/jobs": job_create,
     "/api/version/merge": merge_apply,
+    "/api/jira": jira_save,
+    "/api/jira/file": lambda b: _jf(JF.file_issue, _need(b.get("uid"), "台账编号"), b.get("role") or None, b.get("summary") or None, b.get("description") or None),
+    "/api/jira/sync": jira_sync,
+    "/api/regress": regress_create,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},
     "/api/wifi/pair": lambda b: _w(W.pair, b.get("addr"), b.get("code")),
@@ -897,6 +997,7 @@ def main(argv=None):
     R.set_agent("device-qa 控制台", VERSION, "console")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
+    threading.Thread(target=_jira_loop, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"device-qa 控制台 {VERSION}：{url}  （Ctrl+C 退出，退出时自动结束本控制台开的会话并还原）", flush=True)
     if not a.no_browser:

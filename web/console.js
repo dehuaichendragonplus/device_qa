@@ -446,9 +446,14 @@ function renderLedgerTable(){
       <td><b>${esc(r.title)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
       <td style="max-width:320px">${r.expected ? `<div><span class="hint">期望</span> ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div><span class="hint">实际</span> ${esc(String(r.actual).slice(0, 80))}</div>` : ""}</td>
       <td>${esc(r.app_version || "")}<div class="hint">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}</td>
-      <td>${r.issue ? ipill(r.issue.status) : ""}${r.issue?.jira ? `<div class="hint">${esc(r.issue.jira)}</div>` : ""}</td>
+      <td>${r.issue ? ipill(r.issue.status) : ""}${rolePill(r)}${r.issue?.jira ? `<div class="hint">${esc(r.issue.jira)}${r.issue.jira_status ? " · " + esc(r.issue.jira_status) : ""}</div>` : ""}</td>
       <td>${historyDots(r.history)}</td></tr>`).join("")}</table>`
     : `<div class="empty">${LG.data.total ? "没有符合条件的记录" : "台账还是空的：AI 在测试中每个测试点调用 qa_record 记下结论后，会自动汇总到这里。"}</div>`;
+}
+// 问题归属岗位：QA 改过的为准，否则用 AI 判定的
+function rolePill(r){
+  const role = r.issue?.role || r.owner_role; if(!role || !r.issue) return "";
+  return ` <span class="pill gray" title="${esc(r.issue?.role ? "QA 指定" : "AI 判定：" + (r.owner_reason || ""))}">${esc(ROLE[role] || role)}</span>`;
 }
 function historyDots(h){
   if(!h || h.length < 2) return "";
@@ -467,8 +472,13 @@ function ledgerDetail(i, rows){
     ${(r.steps || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">复现步骤</h3><ol style="margin:0;padding-left:20px">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${(r.evidence || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">证据</h3>${evidenceHtml(r.evidence)}` : ""}
     ${(r.history || []).length > 1 ? `<h3 style="font-size:13px;margin:14px 0 4px">同一测试点的历次结论</h3><table><tr><th>时间</th><th>结论</th><th>包版本</th><th>会话</th></tr>${r.history.map(h => `<tr><td>${fmtT(h.t)}</td><td>${vpill(h.verdict)}</td><td>${esc(h.app_version || "")}</td><td><a href="#session/${encodeURIComponent(h.session_id)}">${esc(h.session_id)}</a></td></tr>`).join("")}</table>` : ""}
-    <h3 style="font-size:13px;margin:16px 0 6px">问题处理</h3>
-    <div class="field" style="grid-template-columns:90px 1fr"><div>处理状态</div><select id="isSt"><option value="">（不是问题条目）</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}" ${it.status === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+    <h3 style="font-size:13px;margin:16px 0 6px">问题处理<span class="sp"></span></h3>
+    ${r.issue && !it.jira ? `<div class="row" style="margin:0 0 8px"><button class="primary" onclick="jiraDraft(${jsq(r.uid)})">一键提 Jira</button><span class="hint">按问题归属岗位指派给项目设置里的 Jira 账户，自动带复现步骤、期望 / 实际、设备、包版本和截图</span></div>` : ""}
+    ${it.jira ? `<div class="hint" style="margin:0 0 8px">Jira <b>${esc(it.jira)}</b>${it.jira_status ? " · " + esc(it.jira_status) : ""}${(it.fix_versions || []).length ? " · 修复版本 " + esc(it.fix_versions.join("、")) : ""}${it.assignee ? " · 指派 " + esc(it.assignee) : ""}</div>` : ""}
+    ${(it.regress || []).length ? `<table style="margin-bottom:8px"><tr><th>回归</th><th>结论</th><th>包版本</th><th>对 Jira 的操作</th></tr>${it.regress.slice().reverse().map(g => `<tr><td>${fmtT(g.t)}<div class="hint"><a href="#job/${encodeURIComponent(g.job_id)}">${esc(g.job_id)}</a></div></td><td>${vpill(g.verdict)}</td><td>${esc(g.app_version || "")}</td><td class="hint">${esc(g.action || "")}</td></tr>`).join("")}</table>` : ""}
+    <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><select id="isRole"><option value="">${r.owner_role ? `AI 判定：${esc(ROLE[r.owner_role] || r.owner_role)}` : "（未判定）"}</option>${Object.entries(ROLE).map(([k, t]) => `<option value="${k}" ${it.role === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+      ${r.owner_reason ? `<div></div><div class="hint">AI 判定依据：${esc(r.owner_reason)}</div>` : ""}
+      <div>处理状态</div><select id="isSt"><option value="">（不是问题条目）</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}" ${it.status === k ? "selected" : ""}>${t}</option>`).join("")}</select>
       <div>Jira</div><input type="text" id="isJira" value="${esc(it.jira || "")}" placeholder="如 FOODF1-123">
       <div>负责人</div><input type="text" id="isOwner" value="${esc(it.owner || "")}">
       <div>备注</div><textarea id="isNote" rows="3">${esc(it.note || "")}</textarea></div>
@@ -476,8 +486,60 @@ function ledgerDetail(i, rows){
     ${(it.history || []).length ? `<details style="margin-top:8px"><summary class="hint">处理记录（${it.history.length}）</summary>${it.history.slice().reverse().map(h => `<div class="hint">${fmtT(h.t)} ${esc(Object.entries(h).filter(([k]) => k !== "t").map(([k, v]) => k + "=" + (k === "status" ? (ISSUE[v]?.[0] || v) : v)).join("，"))}</div>`).join("")}</details>` : ""}`);
 }
 async function saveIssue(uid){
-  const r = await POST("/api/ledger/issue", {uid, status: $("#isSt").value || undefined, jira: $("#isJira").value, owner: $("#isOwner").value, note: $("#isNote").value});
+  const r = await POST("/api/ledger/issue", {uid, status: $("#isSt").value || undefined, jira: $("#isJira").value, owner: $("#isOwner").value, note: $("#isNote").value, role: $("#isRole").value || undefined});
   if(r.ok){ toast("已保存", "ok", 2500); closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route(); }
+}
+
+// 一键提 Jira：先预览（可改岗位、标题、描述），确认后创建
+async function jiraDraft(uid, role){
+  const d = await GET(`/api/jira/draft?uid=${encodeURIComponent(uid)}${role ? "&role=" + role : ""}`); if(!d.ok) return;
+  openDrawer("提 Jira", `${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
+    <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><select id="jdRole" onchange="jiraDraft(${jsq(uid)}, this.value)">${Object.entries(ROLE).map(([k, t]) => `<option value="${k}" ${d.role === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <div>指派给</div><div>${d.assignee ? `<b>${esc(d.assignee)}</b>` : `<span style="color:var(--warn)">${esc(d.missing.join("；"))}</span>`}</div>
+      <div>Jira 项目</div><div>${esc(d.jira_project || "—")} · ${esc(d.issue_type)}</div>
+      <div>标题</div><input type="text" id="jdSum" value="${esc(d.summary)}">
+      <div>描述</div><textarea id="jdDesc" rows="16" class="mono" style="font-size:12px">${esc(d.description)}</textarea>
+      <div>附件</div><div class="hint">${d.attachments.length ? esc(d.attachments.join("、")) : "没有截图证据"}</div></div>
+    <div class="row" style="margin-top:10px"><button class="primary" ${d.configured ? "" : "disabled"} onclick="jiraFile(${jsq(uid)})">提交到 Jira</button><button onclick="closeDrawer()">取消</button></div>`, true);
+}
+async function jiraFile(uid){
+  const r = await POST("/api/jira/file", {uid, role: $("#jdRole").value, summary: $("#jdSum").value, description: $("#jdDesc").value}); if(!r.ok) return;
+  toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，附 ${r.attachments.length} 张截图` : ""}`, "ok", 8000);
+  closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route();
+}
+async function jiraSync(project){
+  const r = await POST("/api/jira/sync", {project}); if(!r.ok) return;
+  const s = r.sync, g = r.regress;
+  toast(s.skipped ? esc(s.skipped) : `查了 ${s.checked} 个单，${s.resolved.length} 个已解决待回归${g.closed.length ? `；回归通过关闭 ${g.closed.length}` : ""}${g.reopened.length ? `；重新打开 ${g.reopened.length}` : ""}${[...s.errors, ...g.errors].length ? `<br>出错：${esc([...s.errors, ...g.errors].join("；"))}` : ""}`,
+    [...s.errors, ...g.errors].length ? "bad" : "ok", 8000);
+  route();
+}
+async function regressStart(project, jobId){
+  if(!confirm("为已解决的问题建回归任务，让 AI 在真机上复测？\n结论记下后自动回写 Jira：通过 → 评论并关闭；未通过 → 评论并重新打开。")) return;
+  const r = await POST("/api/regress", {project, job_id: jobId, start: true}); if(!r.ok) return;
+  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+// 任务详情：本任务测出的问题、Jira、回归
+function jobIssueCard(r){
+  const j = r.job, iss = r.issues || [], fixed = iss.filter(x => x.issue?.status === "fixed").length, kids = r.children || [];
+  if(!iss.length && !kids.length) return "";
+  return `<div class="card" style="margin-bottom:12px"><h2>问题与回归<span class="hint">　${iss.length} 个问题${fixed ? ` · <b style="color:var(--warn)">${fixed} 个已解决待回归</b>` : ""}</span><span class="sp"></span>
+      ${r.jira ? `<button onclick="jiraSync(${jsq(j.project)})" title="查 Jira 状态，已解决的变成待回归；回写已有的回归结论">同步 Jira</button>` : `<a class="hint" href="#settings/jira">配置 Jira 对接 →</a>`}
+      <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button></h2>
+    ${iss.length ? `<table><tr><th>问题</th><th>结论</th><th>归属</th><th>Jira</th><th>处理状态</th><th>回归</th><th></th></tr>${iss.map(x => { const it = x.issue || {}, last = (it.regress || []).slice(-1)[0];
+      return `<tr><td><b>${esc(x.title || x.id)}</b><div class="hint mono">${esc(x.feature || "")} / ${esc(x.id)}</div></td><td>${vpill(x.verdict)}</td>
+        <td>${x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
+        <td>${it.jira ? `<b>${esc(it.jira)}</b><div class="hint">${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</div>` : '<span class="hint">未提单</span>'}</td>
+        <td>${ipill(it.status || "open")}</td><td>${last ? `${vpill(last.verdict)}<div class="hint">${(it.regress || []).length} 次 · ${esc(last.action || "")}</div>` : '<span class="hint">—</span>'}</td>
+        <td style="white-space:nowrap">${it.jira ? "" : `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>`}</td></tr>`; }).join("")}</table>` : ""}
+    ${kids.length ? `<div class="hint" style="margin-top:8px">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</div>` : ""}</div>`;
+}
+function regressOfCard(r){
+  const rs = r.regress_of || []; if(!rs.length) return "";
+  return `<div class="card" style="margin-bottom:12px"><h2>回归的 Jira 问题${r.jira ? `<span class="sp"></span><button onclick="jiraSync(${jsq(r.job.project)})">回写 Jira</button>` : ""}</h2>
+    <table><tr><th>Jira</th><th>Jira 状态</th><th>处理状态</th><th>最近回归</th></tr>${rs.map(x => { const it = x.issue || {}, last = (it.regress || []).filter(g => g.job_id === r.job.id).slice(-1)[0];
+      return `<tr><td><b>${esc(x.jira)}</b><div class="hint mono">${esc(x.uid)}</div></td><td>${esc(it.jira_status || "")}</td><td>${ipill(it.status)}</td><td>${last ? `${vpill(last.verdict)} <span class="hint">${esc(last.action || "")}</span>` : '<span class="hint">还没结论</span>'}</td></tr>`; }).join("")}</table></div>`;
 }
 
 /* ======================================================== 功能库（基础说明书） */
@@ -807,17 +869,17 @@ async function mRunTool(){
 }
 
 /* ======================================================== 设置 */
-const SETTABS = [["global","全局设置"],["profiles","项目配置"],["features","功能说明书"],["repos","配置仓库"],["mcp","MCP 接入"]];
+const SETTABS = [["global","全局设置"],["jira","Jira 对接"],["profiles","项目配置"],["features","功能说明书"],["repos","配置仓库"],["mcp","MCP 接入"]];
 function showSettings(sub){
   $("#v-settings").innerHTML = `<div class="setgrid"><div class="card sidenav">${SETTABS.map(([k, n]) => `<a href="#settings/${k}" class="${k === sub ? "on" : ""}">${n}</a>`).join("")}
       <div class="hint" style="padding:10px">这里的设置对之后新开的 AI 会话同样生效：AI 的 MCP 进程和控制台读的是同一份配置文件。</div></div><div id="setBody"></div></div>`;
-  ({global: setGlobal, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub] ? ({global: setGlobal, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub]() : setGlobal();
+  ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub] ? ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub]() : setGlobal();
 }
 async function setGlobal(){
   const r = await GET("/api/settings"); if(!r.ok) return;
   const SRC = {env:["环境变量","warn"], file:["已保存","ok"], default:["默认值","gray"]};
   $("#setBody").innerHTML = `<div class="card"><h2>全局设置<span class="sp"></span><span class="hint mono">${esc(r.path)}</span></h2>
-    ${r.items.map(it => { const v = it.value, dis = it.source === "env" ? "disabled" : "";
+    ${r.items.filter(it => !it.key.startsWith("jira_")).map(it => { const v = it.value, dis = it.source === "env" ? "disabled" : "";
       let inp;
       if(it.type === "paths") inp = `<textarea rows="3" data-k="${it.key}" ${dis} placeholder="每行一个目录">${esc((v || []).join("\n"))}</textarea>`;
       else if(it.type === "bool") inp = `<label><input type="checkbox" data-k="${it.key}" ${v ? "checked" : ""} ${dis}>开启</label>`;
@@ -832,6 +894,41 @@ async function saveGlobal(){
   const r = await POST("/api/settings", {values: vals}); if(r.ok){ toast("已保存", "ok", 2500); setGlobal(); }
 }
 async function resetSetting(k){ const r = await POST("/api/settings", {values: {[k]: null}}); if(r.ok){ toast("已恢复默认", "ok", 2500); setGlobal(); } }
+
+// Jira 对接：连接 + 每个项目的项目键、岗位 → Jira 账户、已解决状态、关闭 / 重新打开的流转
+async function setJira(){
+  const [r, st] = await Promise.all([GET("/api/jira"), GET("/api/settings")]); if(!r.ok || !st.ok) return;
+  const g = k => st.items.find(x => x.key === k) || {};
+  const projs = [...new Set([...r.all_projects, ...Object.keys(r.projects)])].sort();
+  const pc = p => { const c = r.projects[p] || {roles: {}}; return `<div class="card" style="margin-top:10px" data-p="${esc(p)}"><h2>${esc(p)}${c.key ? `<span class="pill ok">${esc(c.key)}</span>` : '<span class="pill gray">未配置</span>'}</h2>
+    <div class="field" style="grid-template-columns:150px 1fr 150px 1fr;gap:6px 10px">
+      <div>Jira 项目键</div><input type="text" data-f="key" value="${esc(c.key || "")}" placeholder="如 FOODF1">
+      <div>问题类型</div><input type="text" data-f="issue_type" value="${esc(c.issue_type || "Bug")}" placeholder="Bug / 缺陷">
+      ${Object.entries(r.roles).map(([k, t]) => `<div>${t} 的 Jira 账户</div><input type="text" data-role="${k}" value="${esc((c.roles || {})[k] || "")}" placeholder="Jira 用户名">`).join("")}
+      <div>视为已解决的状态</div><input type="text" data-f="resolved" value="${esc((c.resolved || []).join(", "))}" placeholder="已解决, Resolved">
+      <div>标签</div><input type="text" data-f="labels" value="${esc((c.labels || ["device-qa"]).join(", "))}">
+      <div>回归通过 → 流转</div><input type="text" data-f="close" value="${esc(c.close || "关闭")}" placeholder="流转名或目标状态名，可用 / 写备选">
+      <div>回归未通过 → 流转</div><input type="text" data-f="reopen" value="${esc(c.reopen || "重新打开")}" placeholder="流转名或目标状态名，可用 / 写备选">
+    </div></div>`; };
+  $("#setBody").innerHTML = `<div class="card"><h2>Jira 连接<span class="sp"></span>${r.configured ? '<span class="pill ok">已配置</span>' : '<span class="pill gray">未配置</span>'}</h2>
+      <div class="hint" style="margin-bottom:8px">一键提单、同步工单状态、回归后自动评论并关闭 / 重新打开，都由控制台按固定规则操作 Jira；执行测试的 AI 只负责测试和判断问题归属（程序 / 策划 / 美术 / QA）。</div>
+      <div class="field" style="grid-template-columns:150px 1fr;gap:6px 10px">
+        <div>Jira 地址</div><input type="text" id="jUrl" value="${esc(g("jira_url").value || "")}" placeholder="https://jira.example.com" ${g("jira_url").source === "env" ? "disabled" : ""}>
+        <div>用户名</div><input type="text" id="jUser" value="${esc(g("jira_user").value || "")}" placeholder="留空 = Token 当个人访问令牌（Bearer）" ${g("jira_user").source === "env" ? "disabled" : ""}>
+        <div>Token / 密码</div><input type="password" id="jTok" value="${esc(g("jira_token").value || "")}" placeholder="个人访问令牌" ${g("jira_token").source === "env" ? "disabled" : ""}>
+      </div>
+      <div class="row" style="margin-top:8px"><button onclick="jiraTest()">测试连接</button><span class="hint" id="jTest"></span></div></div>
+    ${projs.map(pc).join("")}
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="saveJira()">保存</button><span class="hint">保存在本机 settings.json，Token 不会回显。</span></div>`;
+}
+async function saveJira(){
+  const projects = {};
+  $$("#setBody [data-p]").forEach(c => { const o = {roles: {}}; c.querySelectorAll("[data-f]").forEach(x => o[x.dataset.f] = x.value); c.querySelectorAll("[data-role]").forEach(x => o.roles[x.dataset.role] = x.value);
+    if(o.key || Object.values(o.roles).some(Boolean)) projects[c.dataset.p] = o; });
+  const b = {projects}; [["jUrl","jira_url"],["jUser","jira_user"],["jTok","jira_token"]].forEach(([id, k]) => { if(!$("#" + id).disabled) b[k] = $("#" + id).value; });
+  const r = await POST("/api/jira", b); if(r.ok){ toast("已保存", "ok", 2500); setJira(); }
+}
+async function jiraTest(){ $("#jTest").textContent = "连接中…"; const r = await GET("/api/jira/test", {quiet: true}); $("#jTest").innerHTML = r.ok ? `<span style="color:var(--ok)">✓ 已连上，当前账户 ${esc(r.me.displayName || r.me.name || "")}</span>` : `<span style="color:var(--bad)">${esc(r.error || "连接失败")}</span>`; }
 
 const PE = {path: null, mode: "form", obj: null};
 async function setProfiles(){
@@ -989,7 +1086,8 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
 const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], released:["已上线","ok"]};
 const BRIEF_SRC = {version:["本版本情报","ok"], inherit:["沿用老情报","gray"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
-const JKIND = {test: "执行测试", brief: "生成需求情报", refresh: "按最新代码刷新情报"};
+const JKIND = {test: "执行测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试"};
+const RUNK = ["test", "regress"];   // 真机执行类任务：有会话、台账、报告
 // 需求情报来源：本版本写的 / 沿用某个老版本的 / 沿用基础说明书（合入到哪个版本）/ 沿用并按最新代码刷新过
 function briefPill(q){
   if(q.brief === "version" && q.carried_from) return `<span class="pill ok" title="本版本没改动，沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} 的期望，已按最新代码刷新入口 / UI 路径 / GM / 探针">沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} · 已刷新</span>`;
@@ -1272,9 +1370,9 @@ function jobStrip(jobs){
   return jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], href = `#job/${encodeURIComponent(j.id)}`;
     return `<div class="row" style="margin:4px 0;flex-wrap:nowrap"><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span>
       <a href="${href}" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(j.title)}</b></a>
-      ${j.kind === "test" ? `<span style="width:140px;flex-shrink:0">${stackBar(p.counts || {}, p.total, 6)}</span><span class="hint" style="white-space:nowrap">${p.done || 0} / ${p.total || 0}</span>` : ""}
+      ${RUNK.includes(j.kind) ? `<span style="width:140px;flex-shrink:0">${stackBar(p.counts || {}, p.total, 6)}</span><span class="hint" style="white-space:nowrap">${p.done || 0} / ${p.total || 0}</span>` : ""}
       <span class="hint" style="white-space:nowrap">${esc(j.claimed?.agent || "等待领取")}</span><span style="flex:1"></span>
-      <span class="hint" style="white-space:nowrap">${j.kind === "test" ? `${ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控</a>　` : ""}<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>　` : ""}<a href="${href}">详情</a></span></div>`; }).join("");
+      <span class="hint" style="white-space:nowrap">${RUNK.includes(j.kind) ? `${ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控</a>　` : ""}<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>　` : ""}<a href="${href}">详情</a></span></div>`; }).join("");
 }
 // 任务详情：本次测试的监控数据（执行这个任务的会话：操作时间线、截图、桥命令流水、结论），测试结束后也保留
 function jobMonCard(ss, j){
@@ -1292,20 +1390,21 @@ async function showJob(id){
   const el = $("#v-job");
   const r = await GET(`/api/job?id=${encodeURIComponent(id)}`); if(!r.ok){ el.innerHTML = `<div class="empty">没有这个任务</div>`; return; }
   const j = r.job, p = j.progress, [sl, sk] = JSTAT[j.status] || [j.status, "gray"], active = ["queued","running"].includes(j.status);
-  const back = `<a href="#jobs/${encodeURIComponent(j.project)}">← ${esc(j.project)} 的测试任务</a>` + (j.version ? `　<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">${esc(j.project)} ${esc(j.version)} 版本页</a>` : "");
+  const back = `<a href="#jobs/${encodeURIComponent(j.project)}">← ${esc(j.project)} 的测试任务</a>` + (j.parent_job ? `　<a href="#job/${encodeURIComponent(j.parent_job)}">原测试任务</a>` : "") + (j.version ? `　<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">${esc(j.project)} ${esc(j.version)} 版本页</a>` : "");
   const scroll = $("#jobLog")?.scrollTop, atEnd = $("#jobLog") ? $("#jobLog").scrollTop + $("#jobLog").clientHeight >= $("#jobLog").scrollHeight - 20 : true;
   el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="hint mono">${esc(j.id)}</span><span style="flex:1"></span>
       ${active ? `${j.status === "queued" || (j.runner && !r.runner_alive) ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button>` : ""}<button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
-      ${j.kind === "test" ? `<button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
+      ${RUNK.includes(j.kind) ? `<button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
       <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
-        <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${j.kind === "test" ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
+        <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${RUNK.includes(j.kind) ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
         ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
-    ${j.kind === "test" ? jobMonCard(r.sessions || [], j) : ""}
-    ${j.kind === "test" ? `<div class="card" style="margin-bottom:12px"><h2>进度 ${p.done} / ${p.total}<span class="sp"></span>${legendHtml()}</h2>${stackBar(p.counts, p.total, 12)}
+    ${j.kind === "regress" ? regressOfCard(r) : ""}${j.kind === "test" ? jobIssueCard(r) : ""}
+    ${RUNK.includes(j.kind) ? jobMonCard(r.sessions || [], j) : ""}
+    ${RUNK.includes(j.kind) ? `<div class="card" style="margin-bottom:12px"><h2>进度 ${p.done} / ${p.total}<span class="sp"></span>${legendHtml()}</h2>${stackBar(p.counts, p.total, 12)}
       <table style="margin-top:10px"><tr><th>需求</th><th>用例</th><th>结论</th><th>时间</th></tr>${j.items.map(it => { const d = p.items[`${it.feature}/${it.id}`];
         return `<tr><td class="mono">${esc(it.feature)}</td><td>${esc(it.title || it.id)}<div class="hint mono">${esc(it.id)}</div></td><td>${d ? vpill(d.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td><td>${d ? fmtT(d.t) : ""}</td></tr>`; }).join("")}</table></div>`
     : `<div class="card" style="margin-bottom:12px"><h2>${j.kind === "refresh" ? "要按最新代码刷新的需求" : "要生成情报的需求"}</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b>${g.base ? `<span class="pill gray">${g.base.kind === "version" ? "本版本已有情报" : g.base.kind === "inherit" ? `以 ${esc(g.base.from)} 情报为底` : "以基础情报为底"}</span>` : (j.kind === "brief" ? '<span class="pill">新功能</span>' : "")}${g.carried_from ? `<span class="pill gray">沿用 ${esc(g.carried_from === "base" ? "基础情报" : g.carried_from)}</span>` : ""}<span class="hint mono">${esc(g.write_to || "")}</span></div>`).join("")}</div>
@@ -1358,7 +1457,7 @@ async function showJobs(project){
   el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row" style="margin:0">
       <select id="jlProject"><option value="">全部项目</option></select>
       <select id="jlStatus"><option value="">全部状态</option>${Object.entries(JSTAT).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
-      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option></select>
+      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option><option value="regress">回归测试</option></select>
       <select id="jlVersion"><option value="">全部版本</option></select>
       <input type="text" id="jlText" class="grow" placeholder="搜索任务标题、任务号、需求名、执行者…">
       <span class="hint" id="jlCount"></span></div></div>
@@ -1386,7 +1485,7 @@ function renderJobs(){
     && (!q || [j.title, j.id, j.version, j.claimed?.agent, j.created_by, j.summary].join(" ").toLowerCase().includes(q)));
   $("#jlCount").textContent = `共 ${all.length} 个任务，筛出 ${js.length} 个`;
   const n = st => js.filter(j => j.status === st).length;
-  const tests = js.filter(j => j.kind === "test"), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
+  const tests = js.filter(j => RUNK.includes(j.kind)), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
   $("#jlKpis").innerHTML = [["任务", js.length, `执行测试 ${tests.length} · 生成情报 ${js.length - tests.length}`],
     ["进行中", n("running") + n("queued"), `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}`],
     ["已完成", n("done"), `取消 ${n("cancelled")} · 失败 ${n("failed")}`],
@@ -1401,14 +1500,14 @@ function renderJobs(){
       <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(j => jobRow(j)).join("")}</table></div>`; }).join("");
 }
 function jobRow(j, ver=true){
-  const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = j.kind === "test";
+  const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = RUNK.includes(j.kind);
   const href = `#job/${encodeURIComponent(j.id)}`;
   const links = [`<a href="${href}">任务详情</a>`,
     test && (ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控${ss.length > 1 ? `（${ss.length}）` : ""}</a>` : `<span class="hint" title="AI 还没开测试会话">监控</span>`),
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
     ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
-  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${test ? "" : " · " + (JKIND[j.kind] || j.kind)}</div>
+  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
     <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
