@@ -553,6 +553,9 @@ const JC = {job: "", f: "all", open: new Set(), det: {}, r: null};
 function jcRows(r){
   const j = r.job, p = j.progress, by = {};
   (r.issues || []).forEach(x => by[`${x.feature}/${x.id}`] = x);
+  if(j.kind === "custom")   // 自定义测试：检查项是 AI 按目标自己拆的，记过的结论就是全部
+    return Object.entries(p.items || {}).sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).map(([k, d]) => { const x = by[k], [feature, ...rest] = k.split("/");
+      return {key: k, feature, id: rest.join("/"), title: x?.title || rest.join("/"), verdict: x?.verdict || d.verdict || "", t: x?.t || d.t, x}; });
   return j.items.map(it => { const k = `${it.feature}/${it.id}`, x = by[k], d = p.items[k];
     return {key: k, feature: it.feature, id: it.id, title: it.title || x?.title || it.id, verdict: x?.verdict || d?.verdict || "", t: x?.t || d?.t, x}; });
 }
@@ -565,7 +568,7 @@ const JCF = [["all", "全部", () => true, "verdict"], ["problem", "有问题", 
   ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed", "issue"], ["reopened", "回归未通过", c => c.x?.issue?.status === "reopened", "issue"],
   ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"]];
 function jobCasesCard(r){
-  const j = r.job, p = j.progress, rows = jcRows(r), test = j.kind === "test", kids = r.children || [];
+  const j = r.job, p = j.progress, rows = jcRows(r), test = ["test", "custom"].includes(j.kind), kids = r.children || [];
   // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
   JC.loose = new Set((r.loose_ends || []).filter(x => x.kind === "issue").map(x => `${x.feature}/${x.id}`));
   if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", open: new Set(), det: {}});
@@ -574,7 +577,7 @@ function jobCasesCard(r){
   const tabs = JCF.map(([k, t, fn, g]) => [k, t, rows.filter(fn).length, g]).filter(([k, , n]) => k === "all" || n);
   if(!tabs.some(([k]) => k === JC.f)) JC.f = "all";
   const fn = JCF.find(([k]) => k === JC.f)[2], shown = rows.filter(fn);
-  return `<div class="card" id="jobCases" style="margin-bottom:12px"><h2>测试用例 ${p.done} / ${p.total}<span class="sp"></span>
+  return `<div class="card" id="jobCases" style="margin-bottom:12px"><h2>${j.kind === "custom" ? `检查项 ${p.done}<span class="hint">　AI 按测试目标自己拆的，记一条多一条</span>` : `测试用例 ${p.done} / ${p.total}`}<span class="sp"></span>
       ${test ? `${r.jira ? `<button onclick="jiraSync(${jsq(j.project)})" title="查 Jira 状态，已解决的变成待回归；回写已有的回归结论">同步 Jira</button>` : `<a class="hint" href="#settings/jira">配置 Jira 对接 →</a>`}
       <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button>` : ""}</h2>
     ${stackBar(p.counts, p.total, 10)}
@@ -625,7 +628,7 @@ async function fixNotesHtml(ns){
 async function jcOpen(uid){
   DR.next = {fn: "jcOpen", args: [uid]};
   if(!JC.det[uid]){ const d = await GET(`/api/ledger/item?uid=${encodeURIComponent(uid)}`); if(!d.ok) return; JC.det[uid] = d; }
-  const d = JC.det[uid], r = d.row, x = (JC.r?.issues || []).find(i => i.uid === uid) || {}, it = x.issue || r.issue || {}, test = JC.r?.job?.kind === "test";
+  const d = JC.det[uid], r = d.row, x = (JC.r?.issues || []).find(i => i.uid === uid) || {}, it = x.issue || r.issue || {}, test = ["test", "custom"].includes(JC.r?.job?.kind);
   const url = JC.r?.jira_url, jl = k => url ? `<a href="${esc(url)}/browse/${encodeURIComponent(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : esc(k);
   const hist = (it.history || []).slice().reverse();
   const regs = it.regress || [], gs = jcRegs(x);
@@ -1214,8 +1217,8 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
 const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], tested:["测试完成","ok"], released:["已上线","ok"]};
 const BRIEF_SRC = {version:["本版本情报","ok"], inherit:["沿用老情报","gray"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
-const JKIND = {test: "执行测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试"};
-const RUNK = ["test", "regress"];   // 真机执行类任务：有会话、台账、报告
+const JKIND = {test: "执行测试", custom: "自定义测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试"};
+const RUNK = ["test", "custom", "regress"];   // 真机执行类任务：有会话、台账、报告
 // 需求情报来源：本版本写的 / 沿用某个老版本的 / 沿用基础说明书（合入到哪个版本）/ 沿用并按最新代码刷新过
 function briefPill(q){
   if(q.brief === "version" && q.carried_from) return `<span class="pill ok" title="本版本没改动，沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} 的期望，已按最新代码刷新入口 / UI 路径 / GM / 探针">沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} · 已刷新</span>`;
@@ -1282,7 +1285,7 @@ function renderVersion(){
       <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
       <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief)).map(q => q.name);
         return n.length ? `<button onclick='vtRefreshJob(${JSON.stringify(n).replace(/'/g, "&#39;")})' title="本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针">刷新沿用的情报（${n.length}）</button>` : ""; })()}
-      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="AI 测试某个用例通过后，这个用例随即更新进基础说明书；需求的用例全部通过后规则字段也一并更新。点开预览">基础情报更新进度</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="AI 测试某个用例通过后，这个用例随即更新进基础说明书；需求的用例全部通过后规则字段也一并更新。点开预览">基础情报更新进度</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="vtCustom()" title="不按需求用例走：自己写测试目标（性能分析、长时间稳定性、专项探索……），AI 自己拆检查项执行，结论照样进台账 / 报告 / 提单">自定义任务</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
       <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
       ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
     <div class="kpis">
@@ -1356,6 +1359,31 @@ async function vtStart(start){
   else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
   VT.sel = new Set();
+  location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+// 自定义测试任务：自由写目标，不依赖需求用例，不更新基础说明书
+function vtCustom(){
+  const reqs = (VT.data?.requirements || []).filter(q => q.brief !== "missing");
+  openDrawer("自定义测试任务", `<div class="hint" style="margin-bottom:10px">不按需求用例走：写清测试目标与要求，AI 自己拆检查项逐条执行、记结论。结论进台账 / 任务报告，有问题照样提 Jira、回归闭环；<b>不会更新基础说明书</b>。</div>
+    <div class="kv" style="grid-template-columns:90px 1fr;row-gap:10px">
+      <div>标题</div><div><input type="text" id="vcTitle" placeholder="可选，默认取目标开头" style="width:100%"></div>
+      <div>测试目标与要求</div><div><textarea id="vcGoal" rows="9" style="width:100%" placeholder="例：${esc(VT.version)} 性能分析\n1. 主界面、关卡内、活动界面各停留 3 分钟，采样 FPS / 1% Low / 内存 PSS / CPU / 温度\n2. 连续打 10 关，看内存是否持续上涨（泄漏）\n3. 阈值：关卡内平均 FPS ≥ 55，1% Low ≥ 40，PSS 峰值 ≤ 900MB\n4. 对比上个版本的数据（台账里有的话）"></textarea></div>
+      <div>关联需求</div><div>${reqs.length ? `<div class="row" style="margin:0;flex-wrap:wrap;row-gap:4px">${reqs.map(q => `<label style="white-space:nowrap"><input type="checkbox" class="vcRel" value="${esc(q.name)}">${esc(q.title || q.name)}</label>`).join("")}</div><div class="hint">可选：AI 会先读这些需求的情报（入口、GM 造数、探针）来造场景</div>` : '<span class="hint">本版本还没有带情报的需求</span>'}</div>
+      <div>设备</div><div><select id="vcDev">${$("#vtDev")?.innerHTML || '<option value="">设备：自动挑空闲的</option>'}</select></div>
+      <div>账号</div><div><label title="设备上登录的是测试账号，允许写操作（改存档、GM 赋值、改时间）"><input type="checkbox" id="vcTest" checked>测试账号</label></div></div>
+    <div class="row" style="margin-top:14px"><span class="sp" style="flex:1"></span><button onclick="vcStart(false)">只建任务</button><button class="primary" onclick="vcStart(true)">开始测试</button></div>`);
+  if($("#vtDev")) $("#vcDev").value = $("#vtDev").value;
+  setTimeout(() => $("#vcGoal")?.focus(), 50);
+}
+async function vcStart(start){
+  const goal = $("#vcGoal").value.trim(); if(!goal) return toast("先写测试目标与要求", "bad");
+  const items = [...document.querySelectorAll(".vcRel:checked")].map(x => ({feature: x.value}));
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "custom", items, note: goal, title: $("#vcTitle").value.trim() || null,
+    serial: $("#vcDev").value || null, test_account: $("#vcTest").checked, start}); if(!r.ok) return;
+  if(start && r.launched) toast("已拉起 AI 开始测试", "ok", 4000);
+  else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
+  closeDrawer();
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 async function vtBriefJob(name, title, hasBase){
@@ -1550,7 +1578,7 @@ async function showJob(id){
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${RUNK.includes(j.kind) ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
-        ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
+        ${j.note ? `<div>${j.kind === "custom" ? "测试目标与要求" : "补充说明"}</div><div style="white-space:pre-wrap">${esc(j.note)}</div>` : ""}${(j.related || []).length ? `<div>关联需求</div><div>${j.related.map(esc).join("、")}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
     ${j.kind === "regress" ? regressOfCard(r) : ""}
     ${RUNK.includes(j.kind) ? jobMonCard(r.sessions || [], j) : ""}

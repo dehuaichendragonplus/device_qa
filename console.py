@@ -176,7 +176,7 @@ def session_detail(sid, since_events=0, since_flow=0):
     results, _ = R.read_jsonl(os.path.join(d, "results.jsonl"))
     rec_jobs = {r.get("job_id") for r in results if r.get("job_id")}   # 这个会话里记过结论的任务
     meta["jobs"] = [{k: j.get(k) for k in ("id", "title", "status", "version")} for j in J.list_jobs(meta.get("project"), None, 100)
-                    if j.get("kind") == "test" and (j["id"] in rec_jobs or J.session_linked(j, meta))]
+                    if j.get("kind") in J.TESTLIKE and (j["id"] in rec_jobs or J.session_linked(j, meta))]
     images = sorted((f for f in meta.get("files", []) if f.lower().endswith((".png", ".jpg", ".jpeg"))),
                     key=lambda f: os.path.getmtime(os.path.join(d, f)))
     return {"meta": meta, "events": events, "events_next": ne, "flow": flow, "flow_next": nf, "results": results,
@@ -700,10 +700,10 @@ def job_detail(job_id):
         raise ApiError(str(e), 404)
     return {"job": d, **J.state(d), "prompt": J.prompt(d), "log": J.log_tail(d), "status": J.STATUS, "kinds": J.KINDS,
             "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d),
-            "issues": job_issues(d) if d["kind"] == "test" else [], "jira": JF.configured(d["project"]), "jira_url": (SET.get("jira_url") or "").rstrip("/"),
+            "issues": job_issues(d) if d["kind"] in J.TESTLIKE else [], "jira": JF.configured(d["project"]), "jira_url": (SET.get("jira_url") or "").rstrip("/"),
             "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "fix_notes": it.get("fix_notes") or [], "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
             "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]],
-            "loose_ends": J.loose_ends(d) if d["kind"] == "test" and d["status"] in ("waiting", "done") else []}
+            "loose_ends": J.loose_ends(d) if d["kind"] in J.TESTLIKE and d["status"] in ("waiting", "done") else []}
 
 
 def report_get(q):

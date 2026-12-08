@@ -1066,6 +1066,31 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual([x["id"] for x in sd["meta"]["jobs"]], [jid])
             st, jl = self.get("/api/jobs?project=demo")
             self.assertEqual({x["id"]: x.get("sessions") for x in jl["jobs"]}[jid], [sid])
+            # 自定义测试：不选用例、自由写目标；AI 自己拆检查项记结论，有问题照样待回归闭环，但不碰基础说明书
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "custom", "items": []})
+            self.assertEqual(st, 400)                                                   # 没写目标不行
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "custom", "items": [{"feature": "shop"}],
+                                            "note": "性能分析：商店界面平均 FPS ≥ 55", "test_account": True})
+            self.assertEqual(st, 200, r)
+            cid = r["job"]["id"]
+            self.assertIn("性能分析", r["job"]["title"])
+            cj = self.ai("qa_job", op="next")
+            self.assertEqual((cj["id"], cj["related"]), (cid, ["shop"]))
+            self.assertTrue(any("性能分析" in x for x in cj["instructions"]))
+            sid2 = self.ai("session_open", project="demo", serial="devJob", launch=False, test_account=True)["session_id"]
+            rp = self.ai("qa_record", session_id=sid2, title="商店界面 FPS", verdict="pass", id="perf_shop_fps", feature="custom", actual="平均 58")
+            self.assertEqual((rp["job_id"], rp["job_progress"]), (cid, "1/1"))
+            self.assertNotIn("base_intel", rp)
+            self.ai("qa_record", session_id=sid2, title="商店内存", verdict="fail", id="perf_shop_pss", feature="custom", actual="PSS 1.2G",
+                    owner_role="dev", owner_reason="内存超标")
+            self.ai("session_close", session_id=sid2)
+            fin = self.ai("qa_job", op="finish", summary="FPS 过，内存超")
+            self.assertEqual((fin["status"], fin["progress"]["done"], fin["progress"]["total"]), ("waiting", 2, 2))
+            st, jd = self.get("/api/job?id=" + cid)
+            self.assertEqual({x["id"] for x in jd["issues"]}, {"perf_shop_fps", "perf_shop_pss"})
+            self.assertEqual([x["id"] for x in jd["loose_ends"]], ["perf_shop_pss"])
+            self.post("/api/ledger/issue", {"uid": next(x["uid"] for x in jd["issues"] if x["id"] == "perf_shop_pss"), "status": "invalid"})
+            self.assertEqual(self.get("/api/job?id=" + cid)[1]["job"]["status"], "done")
             # 单个需求在这个版本的台账 / 数据
             st, lg = self.get("/api/ledger?project=demo&feature=shop&test_version=1.2.0")
             self.assertEqual({x["id"] for x in lg["rows"]}, {"shop_open", "shop_price"})

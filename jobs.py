@@ -9,6 +9,8 @@
 kind="regress"（Jira 已解决的问题回归复测，挂在原测试任务下，结论由 jiraflow 回写 Jira）、
 kind="refresh"（本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM 造数 / 探针这些「怎么操作」的信息，期望和确认不动，
 写成本版本的情报，带 carried_from）。
+kind="custom"（自定义测试：不依赖需求情报，QA 直接写测试目标与要求，比如性能分析、长时间稳定性、自由探索；
+AI 自己拆出检查项逐条 qa_record，结论照样进台账 / 报告 / 提单 / 回归闭环，但不会更新基础说明书）。
 测试 / 回归任务里 AI 记某个用例通过时，这个用例随即更新进基础说明书（basemerge.merge_point），不另建任务。
 """
 import contextlib
@@ -29,7 +31,8 @@ import settings as SET  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
 CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回归通过已关闭 / Jira 上直接关闭 / 不是问题 / 重复
-KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
+KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
+TESTLIKE = ("test", "custom")   # 测出问题要回归闭环的任务
 ACTIVE = ("queued", "running")
 
 
@@ -90,6 +93,8 @@ def list_jobs(project=None, version=None, limit=200):
 # ---------------------------------------------------------------- 创建
 def _resolve_items(project, version, items, kind):
     """items：[{feature, id?}]；不带 id = 这个需求的全部测试用例。展开成具体测试点并附标题，校验需求 / 测试点存在。"""
+    if kind == "custom":   # 自定义测试：items 只是关联的需求（可不选），检查项由 AI 按测试目标自己拆
+        return []
     if not items:
         raise JobError("没有选测试内容")
     out = []
@@ -132,17 +137,24 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
     P.load(project)   # 项目要存在
     if version:
         P.load_version(project, version)
+    if kind == "custom" and not (note or "").strip():
+        raise JobError("自定义测试要写测试目标与要求")
     its = _resolve_items(project, version, items, kind)
     feats = list(dict.fromkeys(x["feature"] or "（无功能）" for x in its))
     if kind == "regress":
         feats = [x["jira"] for x in its]
     jid = time.strftime("j%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     auto = (f"{version} " if version else "") + ("、".join(feats[:3]) + (f" 等 {len(feats)} 个需求" if len(feats) > 3 else ""))
+    if kind == "custom":
+        g = " ".join((note or "").split())
+        auto = (f"{version} " if version else "") + (g[:24] + ("…" if len(g) > 24 else ""))
     job = {"id": jid, "kind": kind, "project": project, "version": version, "title": title or f"{KINDS[kind]}：{auto}",
            "items": its, "serial": serial or None, "test_account": bool(test_account), "note": note or "",
            "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
     if parent_job:
         job["parent_job"] = parent_job
+    if kind == "custom":
+        job["related"] = [P.check_name("需求名", (x or {}).get("feature") or "") for x in items or [] if (x or {}).get("feature")]
     with _lock():
         _save(job)
     return job
@@ -174,7 +186,7 @@ def finish(job_id, summary="", status="done"):
         j = get(job_id)
         if j["status"] == "cancelled":
             return j
-        loose = loose_ends(j) if status == "done" and j.get("kind") == "test" else []
+        loose = loose_ends(j) if status == "done" and j.get("kind") in TESTLIKE else []
         j["status"] = "waiting" if loose else status   # 还有问题没回归闭环：执行完了，但任务不算完成
         j["summary"] = summary or ""
         j["finished"] = round(time.time(), 3)
@@ -187,7 +199,7 @@ def finish(job_id, summary="", status="done"):
 def loose_ends(j, rows=None, jobs=None):
     """测试任务还没闭环的项：本任务发现的问题（每个用例取最新结论）状态不是 回归通过已关闭 / 不是问题 / 重复，
     以及挂在本任务下还没结束的回归任务。返回 [{kind: issue|regress_job, ...}]。"""
-    if j.get("kind") != "test":
+    if j.get("kind") not in TESTLIKE:
         return []
     out, seen = [], set()
     for r in rows if rows is not None else R.ledger():   # 新的在前
@@ -233,7 +245,7 @@ def recheck_done(project=None, by="闭环规则复核"):
     """闭环规则上线前就收尾的测试任务：还有没闭环的项就改回「待回归闭环」。返回改回的任务 id。"""
     rows, jobs, out = R.ledger(), list_jobs(None, None, 1000), []
     for x in list_jobs(project, None, 1000):
-        if x.get("kind") != "test" or x.get("status") != "done":
+        if x.get("kind") not in TESTLIKE or x.get("status") != "done":
             continue
         loose = loose_ends(x, rows, jobs)
         if not loose:
@@ -253,7 +265,7 @@ def version_open(project, version):
     """版本里还没闭环的测试：执行中 / 排队的测试或回归任务、待回归闭环的测试任务（带未闭环项）。"""
     out = []
     for x in list_jobs(project, version, 1000):
-        if x.get("kind") in ("test", "regress") and x.get("status") in ACTIVE:
+        if x.get("kind") in ("test", "custom", "regress") and x.get("status") in ACTIVE:
             out.append({"job": x["id"], "title": x.get("title"), "status": STATUS.get(x["status"]), "loose": []})
         elif x.get("status") == "waiting":
             out.append({"job": x["id"], "title": x.get("title"), "status": STATUS["waiting"], "loose": loose_ends(x)})
@@ -331,14 +343,14 @@ def detail(job_id, with_points=True):
         out["base_dir"] = base_dir(j["project"])
         out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
         out["generated_bases"] = generated_bases(j)
-    if with_points and j["kind"] == "test" and j.get("version"):
+    if with_points and j["kind"] in TESTLIKE and j.get("version"):
         try:   # 版本背景：本版本的标题、需求文档、需求清单
             m = P.load_version(j["project"], j["version"])
             out["version_info"] = {k: m.get(k) for k in ("version", "title", "status", "release_date", "doc")} | {
                 "requirements": [{k: r.get(k) for k in ("name", "title", "owner", "note", "doc")} for r in m["requirements"]]}
         except Exception:  # noqa: BLE001
             pass
-    if with_points and j["kind"] in ("test", "regress"):
+    if with_points and j["kind"] in ("test", "custom", "regress"):
         out["rule"] = P.FEATURE_RULE
     return out
 
@@ -376,7 +388,26 @@ def _regress_instructions(j):
             "全部做完：session_close，再 qa_job(op='finish', summary=每个单号的回归结论)。"]
 
 
+def _custom_instructions(j):
+    dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
+    rel = "、".join(j.get("related") or [])
+    return [f"这是「自定义测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + "。没有预先写好的用例，"
+            "按下面 QA 写的测试目标与要求自己拆检查项执行。",
+            "测试目标与要求：\n" + (j.get("note") or ""),
+            *([f"关联需求：{rel}。先 feature_brief(project, 需求, version) 读它们的需求情报（入口、GM 造数、探针），用来造场景、判期望。"] if rel else []),
+            f"先 guide(topic='feature_test') 看流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
+            "可用工具：qa_perf（FPS / 帧时间 / 内存 PSS / CPU / 温度 / 渲染统计，性能类按场景多次采样取平均 / 峰值 / 1% Low）、logs_read（报错 / 卡顿日志）、"
+            "shot_take（截图证据）、gm / ui_* / sys_*（造场景、操作）、qa_probes（读游戏内状态）、qa_time（时间偏移）。",
+            "把目标拆成若干检查项，每项一次 qa_record：id 用简短英文 snake_case（如 perf_lobby_fps），feature 填关联需求名（没有就填 custom），"
+            "title 写检查什么，expected 写判定标准，actual 写实测数据（性能类写采样时长、次数、平均 / 峰值 / 1% Low 等），evidence 带截图或数据。",
+            "判定：目标里写了明确阈值的按阈值判 pass / fail（basis 写「任务目标：<阈值原文>」）；没有阈值的只记 observe，写清数据，不判对错；环境不满足记 blocked。",
+            "有问题的结论带 owner_role / owner_reason（归属岗位），控制台据此一键提单、回归闭环。这类结论不会写进基础说明书。",
+            "全部做完：session_close，再 qa_job(op='finish', summary=按检查项概括的结论和关键数据)。"]
+
+
 def instructions(j):
+    if j["kind"] == "custom":
+        return _custom_instructions(j)
     if j["kind"] == "regress":
         return _regress_instructions(j)
     if j["kind"] == "refresh":
@@ -423,6 +454,9 @@ def progress(j, rows=None):
     for r in sorted(rows, key=lambda r: r.get("t") or 0):
         latest[(r.get("feature"), r.get("id"))] = r
     done = {}
+    if j.get("kind") == "custom":   # 检查项是 AI 自己拆的：记过结论的就是全部
+        for (f, i), r in latest.items():
+            done[f"{f}/{i}"] = {"verdict": r.get("verdict"), "uid": r.get("uid"), "t": r.get("t"), "session_id": r.get("session_id")}
     for it in j["items"]:
         r = latest.get((it["feature"], it.get("id")))
         if r:
@@ -430,8 +464,9 @@ def progress(j, rows=None):
     counts = {}
     for v in done.values():
         counts[v["verdict"]] = counts.get(v["verdict"], 0) + 1
-    extra = [r.get("uid") for k, r in latest.items() if not any((it["feature"], it.get("id")) == k for it in j["items"])]
-    return {"total": len(j["items"]), "done": len(done), "counts": counts, "items": done, "extra": extra,
+    extra = [] if j.get("kind") == "custom" else \
+        [r.get("uid") for k, r in latest.items() if not any((it["feature"], it.get("id")) == k for it in j["items"])]
+    return {"total": len(done) if j.get("kind") == "custom" else len(j["items"]), "done": len(done), "counts": counts, "items": done, "extra": extra,
             "sessions": sorted({r.get("session_id") for r in rows if r.get("session_id")})}
 
 
@@ -477,7 +512,8 @@ def state(j):
 def prompt(j):
     what = KINDS.get(j["kind"], "执行测试")
     return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}"
-            + (f"，版本 {j['version']}" if j.get("version") else "") + f"，{len(j['items'])} 项），严格按返回的 instructions 逐条执行，"
+            + (f"，版本 {j['version']}" if j.get("version") else "")
+            + ("，按测试目标自己拆检查项" if j["kind"] == "custom" else f"，{len(j['items'])} 项") + "），严格按返回的 instructions 逐条执行，"
             "每个测试用例用 qa_record 记录结论，最后 qa_job(op=\"finish\") 收尾。不要问我问题；遇到需要人处理的（锁屏、没有设备、没有依据）"
             "记 blocked 并写清原因后继续下一条。")
 
