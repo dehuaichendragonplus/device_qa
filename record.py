@@ -260,7 +260,7 @@ def find_session_dir(sid):
 # ---------------------------------------------------------------- 测试台账
 # 台账 = 所有会话 results.jsonl 的汇总（同一会话里同一测试点 id 记多次，以最后一次为准）；
 # 问题处理状态（是否提单、Jira 号、负责人、备注）由人在控制台里登记，存在 _ledger/issues.json，按条目 uid 关联。
-ISSUE_STATUS = {"open": "待处理", "filed": "已提单", "fixed": "已解决待回归", "reopened": "回归未通过已重开", "verified": "回归通过已关闭",
+ISSUE_STATUS = {"open": "待处理", "filed": "已提单", "fixed": "已解决待回归", "reopened": "回归未通过已重开", "verified": "回归通过已关闭", "closed": "Jira 已关闭（未经回归）",
                 "invalid": "不是问题", "dup": "重复"}
 # 问题归属岗位：AI 记结论时判定（qa_record owner_role），QA 可在台账改；一键提单按项目设置里的岗位 → Jira 账户指派
 ROLES = {"dev": "程序", "planner": "策划", "art": "美术", "qa": "QA"}

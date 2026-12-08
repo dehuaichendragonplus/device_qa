@@ -534,7 +534,7 @@ async function jiraFile(uid){
 async function jiraSync(project){
   const r = await POST("/api/jira/sync", {project}); if(!r.ok) return;
   const s = r.sync, g = r.regress;
-  toast(s.skipped ? esc(s.skipped) : `查了 ${s.checked} 个单，${s.resolved.length} 个已解决待回归${g.closed.length ? `；回归通过关闭 ${g.closed.length}` : ""}${g.reopened.length ? `；重新打开 ${g.reopened.length}` : ""}${[...s.errors, ...g.errors].length ? `<br>出错：${esc([...s.errors, ...g.errors].join("；"))}` : ""}`,
+  toast(s.skipped ? esc(s.skipped) : `查了 ${s.checked} 个单，${s.resolved.length} 个已解决待回归${(s.closed || []).length ? `；Jira 上已关闭 ${s.closed.length}` : ""}${g.closed.length ? `；回归通过关闭 ${g.closed.length}` : ""}${g.reopened.length ? `；重新打开 ${g.reopened.length}` : ""}${[...s.errors, ...g.errors].length ? `<br>出错：${esc([...s.errors, ...g.errors].join("；"))}` : ""}`,
     [...s.errors, ...g.errors].length ? "bad" : "ok", 8000);
   route();
 }
@@ -553,7 +553,7 @@ function jcRows(r){
     return {key: k, feature: it.feature, id: it.id, title: it.title || x?.title || it.id, verdict: x?.verdict || d?.verdict || "", t: x?.t || d?.t, x}; });
 }
 // 用例表筛选分两组：「结论」看这次测出了什么；「问题处理」看问题处理到哪一步（没闭环 = 未提单 + 已提单 + 待回归 + 重开）
-const JC_CLOSED = ["verified", "invalid", "dup"];
+const JC_CLOSED = ["verified", "closed", "invalid", "dup"];
 const JCF = [["all", "全部", () => true, "verdict"], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict), "verdict"],
   ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v, "verdict"]), ["todo", "待测", c => !c.verdict, "verdict"],
   ["unclosed", "没闭环", c => JC.loose?.has(c.key), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
@@ -1027,6 +1027,7 @@ async function setJira(){
       <div>问题类型</div><input type="text" data-f="issue_type" value="${esc(c.issue_type || "Bug")}" placeholder="Bug / 缺陷">
       ${Object.entries(r.roles).map(([k, t]) => `<div>${t} 的 Jira 账户</div><input type="text" data-role="${k}" value="${esc((c.roles || {})[k] || "")}" placeholder="Jira 用户名">`).join("")}
       <div>视为已解决的状态</div><input type="text" data-f="resolved" value="${esc((c.resolved || []).join(", "))}" placeholder="已解决, Resolved">
+      <div>视为已关闭的状态</div><input type="text" data-f="closed" value="${esc((c.closed || []).join(", "))}" placeholder="已关闭, Closed（直接关闭的单算闭环，不再回归）">
       <div>标签</div><input type="text" data-f="labels" value="${esc((c.labels || ["device-qa"]).join(", "))}">
       <div>回归通过 → 流转</div><input type="text" data-f="close" value="${esc(c.close || "关闭")}" placeholder="流转名或目标状态名，可用 / 写备选">
       <div>回归未通过 → 流转</div><input type="text" data-f="reopen" value="${esc(c.reopen || "重新打开")}" placeholder="流转名或目标状态名，可用 / 写备选">

@@ -28,7 +28,7 @@ import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
-CLOSED_ISSUE = ("verified", "invalid", "dup")   # 问题闭环：回归通过已关闭 / 不是问题 / 重复
+CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回归通过已关闭 / Jira 上直接关闭 / 不是问题 / 重复
 KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
 ACTIVE = ("queued", "running")
 

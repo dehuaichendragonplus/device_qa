@@ -394,7 +394,7 @@ const VORDER = ["pass","observe","skip","blocked","mismatch","fail"];
 const VERD = {pass:["通过","✓"], observe:["观察","◎"], skip:["跳过","–"], blocked:["受阻","!"], mismatch:["不一致","≠"], fail:["失败","✕"]};
 const vcol = v => `var(--v-${v})`;
 const vpill = v => v ? `<span class="vp"><i style="background:${vcol(v)}">${VERD[v]?.[1] ?? "?"}</i>${esc(VERD[v]?.[0] ?? v)}</span>` : "";
-const ISSUE = {open:["待处理","bad"], filed:["已提单","warn"], fixed:["已解决待回归","warn"], reopened:["回归未通过已重开","bad"], verified:["回归通过已关闭","ok"], invalid:["不是问题","gray"], dup:["重复","gray"]};
+const ISSUE = {open:["待处理","bad"], filed:["已提单","warn"], fixed:["已解决待回归","warn"], reopened:["回归未通过已重开","bad"], verified:["回归通过已关闭","ok"], closed:["Jira 已关闭（未经回归）","ok"], invalid:["不是问题","gray"], dup:["重复","gray"]};
 const ROLE = {dev:"程序", planner:"策划", art:"美术", qa:"QA"};
 const ipill = st => st ? `<span class="pill ${ISSUE[st]?.[1] || "gray"}">${esc(ISSUE[st]?.[0] || st)}</span>` : "";
 const fmtT = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:false}) : "";

@@ -749,6 +749,7 @@ def jira_save(b):
             lst = lambda v: [x.strip() for x in (v if isinstance(v, list) else str(v or "").replace("，", ",").split(",")) if x.strip()]
             clean[p] = {"key": str(c.get("key") or "").strip().upper(), "issue_type": str(c.get("issue_type") or "").strip() or "Bug",
                         "roles": {r: v for r, v in roles.items() if v}, "resolved": lst(c.get("resolved")) or JF.DEFAULT_RESOLVED,
+                        "closed": lst(c.get("closed")) or JF.DEFAULT_CLOSED,
                         "close": str(c.get("close") or "").strip() or "关闭", "reopen": str(c.get("reopen") or "").strip() or "重新打开",
                         "labels": lst(c.get("labels")) or ["device-qa"]}
         vals["jira_projects"] = clean

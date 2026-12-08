@@ -27,6 +27,7 @@ import settings as SET  # noqa: E402
 
 VERD = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置不一致", "observe": "观察", "blocked": "受阻", "skip": "跳过"}
 DEFAULT_RESOLVED = ["已解决", "Resolved", "已修复", "Done"]
+DEFAULT_CLOSED = ["已关闭", "关闭", "Closed"]   # Jira 上直接关闭（没经过我们回归）也算闭环
 
 
 class JiraError(Exception):
@@ -37,7 +38,7 @@ class JiraError(Exception):
 def project_conf(project):
     conf = (SET.get("jira_projects") or {}).get(project) or {}
     return {"key": conf.get("key") or "", "issue_type": conf.get("issue_type") or "Bug", "roles": conf.get("roles") or {},
-            "resolved": conf.get("resolved") or DEFAULT_RESOLVED, "close": conf.get("close") or "关闭",
+            "resolved": conf.get("resolved") or DEFAULT_RESOLVED, "closed": conf.get("closed") or DEFAULT_CLOSED, "close": conf.get("close") or "关闭",
             "reopen": conf.get("reopen") or "重新打开", "labels": conf.get("labels") or ["device-qa"]}
 
 
@@ -419,7 +420,8 @@ def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
 
 # ---------------------------------------------------------------- 同步状态
 def sync(project=None):
-    """查已提单 / 已重开的问题对应的工单；进了「已解决」的问题改成「已解决待回归」。"""
+    """查已提单 / 已重开 / 待回归的问题对应的工单：进了「已解决」的改成「已解决待回归」；
+    在 Jira 上直接关闭了（没经过我们回归）的改成「Jira 已关闭」，算闭环。"""
     out = {"checked": 0, "resolved": [], "errors": []}
     if not configured():
         return {**out, "skipped": "还没配置 Jira"}
@@ -430,15 +432,6 @@ def sync(project=None):
         row = rows.get(uid) or {}
         if project and row.get("project") != project:
             continue
-        if it.get("status") == "fixed":   # 已解决待回归：只刷新修复方的回复，回归前可能又补了说明
-            try:
-                ns = fix_notes(it["jira"])
-                out["checked"] += 1
-                if ns != (it.get("fix_notes") or []):
-                    R.issue_set(uid, by="Jira 同步", fix_notes=ns)
-            except JiraError as e:
-                out["errors"].append(f"{it['jira']} 取评论失败：{e}")
-            continue
         try:
             f = (issue(it["jira"]).get("fields") or {})
         except JiraError as e:
@@ -448,7 +441,22 @@ def sync(project=None):
         st = (f.get("status") or {}).get("name") or ""
         fv = [v.get("name") for v in f.get("fixVersions") or [] if v.get("name")]
         extra = {"jira_status": st, "fix_versions": fv, "resolved_at": f.get("resolutiondate") or ""}
-        if st in project_conf(row.get("project"))["resolved"]:
+        conf = project_conf(row.get("project"))
+        if st in conf["closed"]:   # Jira 上直接关闭：算闭环，不再回归
+            R.issue_set(uid, status="closed", by="Jira 同步", **extra)
+            out.setdefault("closed", []).append(it["jira"])
+            continue
+        if it.get("status") == "fixed":   # 已解决待回归：只刷新修复方的回复，回归前可能又补了说明
+            try:
+                ns = fix_notes(it["jira"])
+                if ns != (it.get("fix_notes") or []):
+                    R.issue_set(uid, by="Jira 同步", fix_notes=ns)
+            except JiraError as e:
+                out["errors"].append(f"{it['jira']} 取评论失败：{e}")
+            if st != it.get("jira_status"):
+                R.issue_set(uid, by="Jira 同步", jira_status=st)
+            continue
+        if st in conf["resolved"]:
             try:   # 修复方的回复（修复说明、怎么验证、影响范围）给回归测试用
                 extra["fix_notes"] = fix_notes(it["jira"])
             except JiraError as e:

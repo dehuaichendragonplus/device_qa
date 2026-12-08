@@ -1411,6 +1411,14 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(J["issues"]["FAKE-1"]["status"], "Closed")
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual((jd["issues"][0]["issue"]["status"], len(jd["issues"][0]["issue"]["regress"])), ("verified", 2))
+            # Jira 上直接关闭（没经过我们回归）：同步成「Jira 已关闭」，算闭环
+            self.post("/api/ledger/issue", {"uid": uid, "status": "filed"})
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual([x["id"] for x in jd["loose_ends"]], ["shop_price"])
+            s1 = self.post("/api/jira/sync", {})[1]
+            self.assertEqual(s1["sync"]["closed"], ["FAKE-1"])
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual((jd["issues"][0]["issue"]["status"], jd["loose_ends"]), ("closed", []))
             # 包版本门槛
             self.assertFalse(JF.version_ok("1.0.3", ["1.0.4"]))
             self.assertTrue(JF.version_ok("FoodFlow 1.0.4", ["1.0.4"]))
