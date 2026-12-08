@@ -1472,12 +1472,17 @@ async function versionSave(){
 async function showVtFeature(){
   const {project, version, feature} = VT;
   const [b, lg] = await Promise.all([
-    GET(`/api/intel/feature?project=${encodeURIComponent(project)}&name=${encodeURIComponent(feature)}&version=${encodeURIComponent(version)}`),
+    GET(`/api/intel/feature?project=${encodeURIComponent(project)}&name=${encodeURIComponent(feature)}&version=${encodeURIComponent(version)}`, {quiet: true}),
     GET(`/api/ledger?project=${encodeURIComponent(project)}&feature=${encodeURIComponent(feature)}&test_version=${encodeURIComponent(version)}`)]);
   const body = $("#vtBody"); if(!body) return;
   const back = `<div class="row" style="margin:0 0 10px"><a href="#versions/${encodeURIComponent(project)}/${encodeURIComponent(version)}">← ${esc(version)} 全部需求</a><span style="flex:1"></span>
     <a href="#ledger" onclick="LG.f={project:${jsq(project)},feature:${jsq(feature)}}">在测试台账里看（全部版本）</a></div>`;
-  if(!b.ok){ body.innerHTML = back + `<div class="card"><div class="empty">这个需求还没有需求情报。回到版本页点「让 AI 生成情报」。</div></div>`; return; }
+  if(!b.ok){   // 还没有情报是正常状态（刚加进版本清单的需求），不弹报错；别的错误原样显示
+    const missing = /没有功能说明书|not found|No such file/i.test(b.error || "");
+    const q = (VT.data?.requirements || []).find(x => x.name === feature) || {};
+    body.innerHTML = back + `<div class="card"><div class="empty">${missing ? "这个需求还没有需求情报和测试用例。" : `读需求情报失败：${esc(b.error || "")}`}
+      ${missing ? `<div style="margin-top:10px"><button class="primary" onclick="vtBriefJob(${jsq(feature)}, ${jsq(q.title || feature)}, false)">让 AI 生成情报</button></div>` : ""}</div></div>`;
+    return; }
   const br = b.brief, tps = br.test_points || [], rows = lg.ok ? lg.rows : [];
   VT.rows = rows; VT.brief = br;
   const st = lg.ok ? lg.stats.overall : {counts: {}, total: 0};
