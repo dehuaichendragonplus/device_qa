@@ -142,6 +142,83 @@ def _images(row, n=5):
     return out[:n]
 
 
+def _probe_readings(row, names, paths):
+    """从会话桥命令流水里找这条用例读过的探针值（最后一次读数）。"""
+    out = {}
+    fp = os.path.join(row.get("dir") or "", "flow.jsonl")
+    if not (names or paths) or not os.path.isfile(fp):
+        return out
+    recs, _ = R.read_jsonl(fp)
+    for d in recs:
+        if d.get("cmd") not in ("probe", "reflect") or not d.get("ok"):
+            continue
+        a, res = str(d.get("args") or ""), str(d.get("result") or "")
+        hit = [n for n in names if f'"{n}"' in a] + [x for x in paths if x in a]
+        if not hit:
+            continue
+        try:
+            vals = json.loads(res).get("values")
+        except (ValueError, AttributeError):
+            vals = None
+        if isinstance(vals, dict):
+            for n in names:
+                if n in vals:
+                    out[n] = vals[n]
+        elif d["cmd"] == "reflect":
+            out[hit[0]] = res[:200]
+    return out
+
+
+def context(row):
+    """一条结论在本版本情报里的上下文：用例定义（前置 / 步骤 / 期望 / 来源）、功能的实现线索、探针与实测读数。
+    给提单和控制台展开详情用；情报读不到时返回空字段，不报错。"""
+    out = {"tp": None, "feature_title": "", "impl_notes": [], "inconsistencies": [], "probes": {}, "readings": {}, "intel_path": ""}
+    try:
+        import profile as P
+        f = P.load_feature(row.get("project"), row.get("feature"), version=row.get("test_version") or None)
+    except Exception:  # noqa: BLE001  情报缺失不影响提单
+        return out
+    out["feature_title"] = f.get("title") or ""
+    out["intel_path"] = f.get("path") or ""
+    tp = next((t for t in f.get("test_points") or [] if isinstance(t, dict) and t.get("id") == row.get("id")), None)
+    out["tp"] = tp
+    names = list(((tp or {}).get("observe") or {}).get("probe") or [])
+    # 只带和这条用例相关的实现线索：字段的需求出处是用例出处的前缀，或字段名就是用例读的探针 / 出现在用例 id 里
+    tref, tid = str((tp or {}).get("ref") or ""), str(row.get("id") or "")
+    notes, keys, incs = {}, set(), []
+    for k, v in (f.get("fields") or {}).items():
+        if not isinstance(v, dict):
+            continue
+        if k == "inconsistencies":
+            incs = v.get("value") if isinstance(v.get("value"), list) else [v.get("value")]
+        elif v.get("impl_note"):
+            notes[k] = v["impl_note"]
+            fref = str(v.get("ref") or "")
+            if (fref and tref.startswith(fref) and len(fref) < len(tref)) or k in names or k in tid:
+                keys.add(k)
+    pick = keys or (set(notes) if len(notes) <= 2 else set())
+    out["impl_notes"] = [f"{k}：{notes[k]}" for k in notes if k in pick]
+    toks = {k.replace("_", "").lower() for k in pick} | {n.replace("_", "").lower() for n in names}
+    out["inconsistencies"] = [x for x in incs if x and toks and (any(t in _fmt(x).replace("_", "").replace(" ", "").lower() for t in toks))]
+    out["inconsistencies"] = [_inc(x) for x in out["inconsistencies"]]
+    allp = f.get("probes") or {}
+    out["probes"] = {n: allp[n] for n in names if n in allp}
+    paths = [x.get("reflect") for x in out["probes"].values() if isinstance(x, dict) and x.get("reflect")]
+    out["readings"] = _probe_readings(row, names, paths)
+    return out
+
+
+def _inc(x):
+    if not isinstance(x, dict):
+        return _fmt(x)
+    lab = {"requirement": "需求", "config": "配置", "code": "代码"}
+    return (x.get("item") or "") + "——" + "；".join(f"{lab[k]}：{x[k]}" for k in lab if x.get(k) and x[k] != "—")
+
+
+def _fmt(v):
+    return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+
+
 def role_of(row):
     return ((row.get("issue") or {}).get("role") or row.get("owner_role") or "dev")
 
@@ -158,26 +235,45 @@ def draft(uid, role=None):
     summary = f"[{row.get('feature') or row.get('project')}] {row.get('title') or row.get('id')}"
     if row.get("verdict") == "mismatch":
         summary += "（需求 / 配置 / 表现不一致）"
+    cx = context(row)
+    tp = cx["tp"] or {}
+    expect = row.get("expected") or (tp.get("expect") or {}).get("relation") or _fmt(tp.get("expect") or "") or "—"
+    steps = row.get("steps") or [*(_fmt(x) for x in tp.get("setup") or []), *(_fmt(x) for x in tp.get("steps") or [])]
     lines = [f"*测试结论*：{VERD.get(row.get('verdict'), row.get('verdict'))}",
              f"*问题归属*：{R.ROLES[role]}" + (f"（AI 判定依据：{row['owner_reason']}）" if row.get("owner_reason") else ""),
-             f"*功能 / 用例*：{row.get('feature') or '—'} / {row.get('id')}",
-             f"*期望*：{row.get('expected') or '—'}" + (f"（依据：{row['basis']}）" if row.get("basis") else ""),
+             f"*功能 / 用例*：{cx['feature_title'] or row.get('feature') or '—'}（{row.get('feature')}）/ {row.get('title') or ''}（{row.get('id')}）",
+             f"*期望*：{expect}" + (f"（依据：{row['basis']}）" if row.get("basis") else ""),
              f"*实际*：{row.get('actual') or '—'}"]
-    if row.get("steps"):
+    if tp.get("ref"):
+        lines.append(f"*需求来源*：{tp['ref']}")
+    if steps:
         lines.append("*复现步骤*：")
-        lines += [f"# {s}" for s in row["steps"]]
+        lines += [f"# {s}" for s in steps]
+    if cx["readings"] or cx["probes"]:
+        lines.append("*相关探针*" + ("（实测读数取自桥命令流水）" if cx["readings"] else "") + "：")
+        lines += [f"* {n}" + (f" = {_fmt(cx['readings'][n])}" if n in cx["readings"] else "") + (f"　_{_fmt(p.get('reflect') or p)}_" if isinstance(p, dict) else "")
+                  for n, p in (cx["probes"] or {k: None for k in cx["readings"]}).items()]
+    if row.get("note") or tp.get("note"):
+        lines.append(f"*备注*：{row.get('note') or tp.get('note')}")
     lines += [f"*设备*：{row.get('model') or ''} {row.get('serial') or ''} {row.get('platform') or ''}".rstrip(),
               f"*包版本*：{ver or '—'}" + (f"　*测试版本*：{row['test_version']}" if row.get("test_version") else ""),
               f"*测试会话*：{row.get('session_id')}" + (f"　*测试任务*：{row['job_id']}" if row.get("job_id") else "") + f"　*台账编号*：{uid}"]
-    if row.get("note"):
-        lines.append(f"*备注*：{row['note']}")
+    if cx["impl_notes"] or cx["inconsistencies"]:
+        lines.append("*实现线索（来自本版本功能情报，供定位）*：")
+        lines += [f"* {x}" for x in cx["impl_notes"]] + [f"* 已知不一致：{x}" for x in cx["inconsistencies"] if x]
     other = [str(e) for e in row.get("evidence") or [] if not re.search(r"\.(png|jpe?g|webp)$", str(e), re.I)]
     if other:
         lines.append("*日志 / 证据*：")
         lines.append("{noformat}\n" + "\n".join(other)[:3000] + "\n{noformat}")
+    meta = {"project": row.get("project"), "version": row.get("test_version"), "feature": row.get("feature"), "test_point": row.get("id"),
+            "uid": uid, "verdict": row.get("verdict"), "role": role, "app_version": row.get("app_version"), "app_code": row.get("app_code"),
+            "platform": row.get("platform"), "model": row.get("model"), "session_dir": row.get("dir"), "intel": cx["intel_path"],
+            "probes": cx["probes"] or None, "readings": cx["readings"] or None}
+    lines.append("*机读元数据（给修复用的 AI）*：")
+    lines.append("{code:json}\n" + json.dumps({k: v for k, v in meta.items() if v not in (None, "")}, ensure_ascii=False, indent=1) + "\n{code}")
     lines.append("_由 device-qa AI 真机测试提单_")
     return {"uid": uid, "project": row.get("project"), "jira_project": conf["key"], "issue_type": conf["issue_type"], "role": role,
-            "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)],
+            "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)], "attachment_paths": _images(row),
             "configured": configured(row.get("project")),
             "missing": [] if who else [f"项目 {row.get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
 

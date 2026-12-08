@@ -13,6 +13,7 @@
 Windows 与 macOS 通用，只用 Python 3 标准库。只监听 127.0.0.1；POST 校验 Origin / Host / Content-Type，防止别的网页跨站调用本机。
 """
 import argparse
+import re
 import json
 import mimetypes
 import os
@@ -695,16 +696,29 @@ def jira_sync(b=None):
 
 
 def job_issues(j):
-    """一个测试任务测出的问题（带 Jira 与回归记录）；回归任务里的结论不重复列。"""
-    out = []
-    for r in R.ledger():
+    """一个测试任务的全部结论（同一用例只取最新一条），带问题归属、Jira 与回归记录；回归任务里的结论不重复列。"""
+    out, seen = [], set()
+    for r in R.ledger():   # 新的在前
         it = r.get("issue") or {}
-        if (it.get("job_id") or r.get("job_id")) != j["id"] or r.get("verdict") not in R.PROBLEM_VERDICTS and not it.get("jira"):
+        if (it.get("job_id") or r.get("job_id")) != j["id"]:
             continue
+        k = (r.get("feature"), r.get("id"))
+        if k in seen:
+            continue
+        seen.add(k)
         out.append({"uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"), "verdict": r.get("verdict"),
                     "role": it.get("role") or r.get("owner_role"), "owner_reason": r.get("owner_reason"), "issue": it,
-                    "actual": (r.get("actual") or "")[:200]})
+                    "problem": r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira")), "t": r.get("t")})
     return out
+
+
+def ledger_item(uid):
+    """台账一条结论的详情 + 本版本情报里的用例定义、实现线索、探针读数（展开详情用）。"""
+    row = _jf(JF._row, uid)
+    cx = JF.context(row)
+    imgs = [e for e in (str(x) for x in row.get("evidence") or []) if re.search(r"\.(png|jpe?g|webp)$", e, re.I)]
+    return {"row": {k: v for k, v in row.items() if k != "revisions"}, "images": [e if os.path.isabs(e) else os.path.join(row.get("dir") or "", e) for e in imgs],
+            "context": cx}
 
 
 def regress_create(b):
@@ -807,6 +821,7 @@ GET_ROUTES = {
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
     "/api/jira": lambda q: jira_status(),
+    "/api/ledger/item": lambda q: ledger_item(_need(_q1(q, "uid"), "台账编号")),
     "/api/jira/draft": lambda q: _jf(JF.draft, _need(_q1(q, "uid"), "台账编号"), _q1(q, "role") or None),
     "/api/jira/test": lambda q: {"me": _jf(JF.myself)},
     "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version"), "limit": _q1(q, "limit")}),
