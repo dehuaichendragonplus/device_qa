@@ -1,7 +1,7 @@
 /* device-qa 控制台界面逻辑（公共函数、路由在 console.html 里） */
 
 /* ======================================================== 监控室 */
-const MON = {project: "", state: "", text: ""};
+const MON = {project: "", state: "", text: "", empty: false, deadAgents: false};
 async function showMonitor(){
   const el = $("#v-monitor");
   if(!el.dataset.built){
@@ -42,7 +42,7 @@ async function loadMonitor(){
     ["异常中断", st.interrupted, st.interrupted ? "进程退出前没关会话，需人工核对设备状态" : "无"],
   ].map(([l, v, s], i) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${i === 3 && v ? "color:var(--bad)" : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
   const mj = $("#monJobs");
-  if(mj){ mj.style.display = r.jobs?.length ? "" : "none"; if(r.jobs?.length) mj.innerHTML = `<h2>进行中的测试任务<span class="hint">（QA 在「版本测试」里选的内容）</span></h2>` + jobsTable(r.jobs); }
+  if(mj){ mj.style.display = r.jobs?.length ? "" : "none"; if(r.jobs?.length) mj.innerHTML = `<h2>进行中的测试任务<span class="sp"></span><a class="hint" href="#jobs">全部任务 →</a></h2>` + jobStrip(r.jobs); }
   const projs = [...new Set(r.sessions.map(s => s.project))].sort();
   const sel = $("#monProject"); const keep = sel.value;
   sel.innerHTML = `<option value="">全部项目</option>` + projs.map(p => `<option ${p === keep ? "selected" : ""}>${esc(p)}</option>`).join("");
@@ -55,6 +55,12 @@ function renderSessions(){
   if(MON.project) rows = rows.filter(s => s.project === MON.project);
   if(MON.state) rows = rows.filter(s => s.state === MON.state);
   if(MON.text){ const w = MON.text.toLowerCase(); rows = rows.filter(s => JSON.stringify([s.session_id, s.serial, s.model, s.agent?.name, s.note]).toLowerCase().includes(w)); }
+  // 已结束、没记任何结论的会话（多是调试 / 试连）默认收起
+  const isEmpty = s => s.state === "closed" && !(s.results || {}).total;
+  const nEmpty = MON.state || MON.text ? 0 : rows.filter(isEmpty).length;
+  if(nEmpty && !MON.empty) rows = rows.filter(s => !isEmpty(s));
+  const more = nEmpty ? `<div class="hint" style="margin-top:6px">${MON.empty ? "" : `已收起 ${nEmpty} 个没记结论的已结束会话，`}<a href="javascript:void 0" onclick="MON.empty=!MON.empty;renderSessions()">${MON.empty ? "收起没记结论的会话" : "显示"}</a></div>` : "";
+  if(!rows.length && more){ $("#sessTable").innerHTML = `<div class="empty">没有记过结论的会话</div>` + more; return; }
   if(!rows.length){ $("#sessTable").innerHTML = `<div class="empty">还没有会话记录。AI 通过 MCP 调 session_open 开始测试后，这里会实时出现。<br>产物目录：${esc(MONDATA.out_root)}</div>`; return; }
   $("#sessTable").innerHTML = `<table><tr><th>状态</th><th>项目</th><th>设备</th><th>执行者</th><th>开始</th><th class="num">时长</th><th class="num">步数</th><th style="min-width:160px">测试结论</th><th>提醒</th></tr>${rows.map(s => {
     const [lab, k] = STATE[s.state] || [s.state, "gray"];
@@ -68,15 +74,18 @@ function renderSessions(){
       <td>${fmtT(s.started)}</td><td class="num">${s.started ? fmtDur(end - s.started) : ""}</td><td class="num">${s.steps}</td>
       <td>${res.total ? `<div title="${VORDER.filter(v => res[v]).map(v => VERD[v][0] + " " + res[v]).join("，")}">${stackBar(counts, res.total)}</div><div class="hint">${res.total} 个测试点${res.fail || res.mismatch ? `，<b style="color:var(--v-fail)">${(res.fail || 0) + (res.mismatch || 0)} 个有问题</b>` : ""}</div>` : '<span class="hint">未记录</span>'}</td>
       <td>${irr ? `<span class="pill bad" title="撤销不了的写操作，要写进报告">写操作 ${irr}</span>` : ""}${s.test_account ? ' <span class="pill warn">测试账号</span>' : ""}</td></tr>`;
-  }).join("")}</table>`;
+  }).join("")}</table>` + more;
 }
 function renderAgents(){
   const el = $("#agentList"); if(!el || !MONDATA) return;
-  const ags = MONDATA.agents.slice(0, 12);
-  el.innerHTML = ags.length ? ags.map(a => `<div class="item" onclick="showAgent(${jsq(a.key)})">
-    <div class="row" style="margin:0"><span class="dot ${a.alive ? "live" : ""}" style="background:${a.alive ? "var(--ok)" : "var(--v-skip)"}"></span><span class="t">${esc(a.name)}</span><span class="sp" style="flex:1"></span><span class="hint">${a.alive ? "在线" : "已退出"}</span></div>
-    <div class="hint">pid ${esc(a.pid)} · 最后活动 ${ago(a.last_seen)}</div><div class="hint mono" style="word-break:break-all">${esc(a.cwd)}</div></div>`).join("")
-    : `<div class="empty">还没有客户端接入过。<br>到「设置 → MCP 接入」拿配置。</div>`;
+  // 在线的全列；已退出的默认收起（同一个 Agent 反复重连会留下很多条）
+  const all = MONDATA.agents, alive = all.filter(a => a.alive), dead = all.filter(a => !a.alive).slice(0, 12);
+  const item = a => `<div class="item" onclick="showAgent(${jsq(a.key)})" title="${esc(a.cwd)}">
+    <div class="row" style="margin:0"><span class="dot ${a.alive ? "live" : ""}" style="background:${a.alive ? "var(--ok)" : "var(--v-skip)"}"></span><span class="t">${esc(a.name)}</span><span class="sp" style="flex:1"></span><span class="hint">pid ${esc(a.pid)} · ${ago(a.last_seen)}</span></div>
+    <div class="hint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(base(a.cwd || ""))}</div></div>`;
+  el.innerHTML = !all.length ? `<div class="empty">还没有客户端接入过。<br>到「设置 → MCP 接入」拿配置。</div>`
+    : (alive.map(item).join("") || `<div class="hint">没有在线的客户端</div>`)
+      + (dead.length ? `<div class="hint" style="margin-top:6px"><a href="javascript:void 0" onclick="MON.deadAgents=!MON.deadAgents;renderAgents()">${MON.deadAgents ? "收起" : "显示"}已退出的 ${dead.length} 个</a></div>${MON.deadAgents ? dead.map(item).join("") : ""}` : "");
 }
 async function showAgent(key){
   const r = await GET("/api/agent?key=" + encodeURIComponent(key)); if(!r.ok) return;
@@ -337,10 +346,8 @@ function renderLedgerLive(){
   if(!ss.length && !js.length){ el.innerHTML = ""; return; }
   const sess = ss.map(s => `<a href="#session/${encodeURIComponent(s.session_id)}">${esc(s.session_id)}</a>（${esc(s.project)}${s.serial ? " · " + esc(s.serial) : ""}）最近操作 ${s.last_op ? `${hm(s.last_op)}（${ago(s.last_op)}）` : "—"}，最近记结论 ${s.last_record ? `${hm(s.last_record)}（${ago(s.last_record)}）` : "还没记"}`);
   const jobs = js.map(j => `<a href="#job/${encodeURIComponent(j.id)}">${esc(j.title)}</a> 进度 ${j.progress?.done || 0} / ${j.progress?.total || 0}`);
-  el.innerHTML = `<div class="card" style="margin-bottom:12px;border-left:3px solid var(--ok)"><div class="row" style="margin:0;align-items:flex-start">
-    <span class="dot live" style="background:var(--ok);margin-top:6px"></span><div class="grow">
-      <b>AI 正在执行</b><span class="hint">　AI 每测完一批用例用 qa_record 记结论，记下后这里约 4 秒内自动刷新；两次记录之间台账不会有新行，执行过程看会话回放。</span>
-      ${jobs.map(x => `<div style="margin-top:4px">任务：${x}</div>`).join("")}${sess.map(x => `<div style="margin-top:4px">会话：${x}</div>`).join("")}</div></div></div>`;
+  el.innerHTML = `<div class="card" style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--ok)" title="AI 每测完一批用例用 qa_record 记结论，记下后台账约 4 秒内自动刷新；两次记录之间不会有新行，执行过程看会话回放">
+    ${[...jobs.map(x => `任务 ${x}`), ...sess.map(x => `会话 ${x}`)].map((x, i) => `<div class="row" style="margin:${i ? 4 : 0}px 0 0"><span class="dot live" style="background:var(--ok)"></span>${i ? "" : "<b>AI 正在执行</b>"}<span>${x}</span></div>`).join("")}</div>`;
 }
 function ledgerFill(){
   const f = LG.f;
@@ -1040,7 +1047,7 @@ function renderVersion(){
         <button onclick="vtStart(false)" ${nsel ? "" : "disabled"}>只建任务</button>
         <button class="primary" onclick="vtStart(true)" ${nsel ? "" : "disabled"}>开始测试</button></div></div>
     <div class="grid" style="gap:10px">${d.requirements.map(vtReqCard).join("") || `<div class="card"><div class="empty">版本清单里还没有需求：点「编辑版本清单」添加。</div></div>`}</div>
-    <div class="card" style="margin-top:12px"><h2>本版本的测试任务<span class="sp"></span></h2>${jobsTable(d.jobs)}</div>`;
+    <div class="card" style="margin-top:12px"><h2>本版本的测试任务<span class="hint">　${(d.jobs || []).length} 个</span><span class="sp"></span>${(d.jobs || []).length > 5 ? `<a class="hint" href="#jobs/${encodeURIComponent(VT.project)}" onclick="JL.version=${jsq(VT.version)}">全部 ${d.jobs.length} 个 →</a>` : ""}</h2>${jobsTable(d.jobs, {version: false, limit: 5})}</div>`;
   if(VT.form){ $("#vtTest").checked = VT.form.test; $("#vtNote").value = VT.form.note; }
   window.scrollTo(0, sy);
   vtDevices();
@@ -1061,9 +1068,9 @@ function vtReqCard(q){
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:16px;margin-top:6px">
           <div><div class="hint">用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 探索 ${basis.explore || 0}</div>${basisBar(basis, 8)}</div>
           <div><div class="hint">本版本已测 ${tested} / ${tps.length}${last.fail ? ` · <span style="color:var(--v-fail)">失败 ${last.fail}</span>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</div>${stackBar(last, tps.length, 8)}</div></div>
-        <div class="hint" style="margin-top:4px">${q.pending.length ? `<span style="color:var(--warn)">待确认字段 ${q.pending.length}</span> · ` : ""}${q.inconsistencies.length ? `<span style="color:var(--v-fail)">不一致 ${q.inconsistencies.length}</span> · ` : ""}已选 ${ns} 个用例</div>`}</div>
+        ${q.pending.length || q.inconsistencies.length ? `<div class="hint" style="margin-top:4px">${[q.pending.length && `<span style="color:var(--warn)">待确认字段 ${q.pending.length}</span>`, q.inconsistencies.length && `<span style="color:var(--v-fail)">不一致 ${q.inconsistencies.length}</span>`].filter(Boolean).join(" · ")}</div>` : ""}`}</div>
       <div class="row" style="margin:0;flex-shrink:0">${q.brief !== "version" ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief === "base"})" title="让 AI 按需求文档生成这个版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "生成本版本情报"}</button>` : ""}
-        ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例" : "选择用例 ▾"}</button>` : ""}
+        ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例" : `选择用例 ▾`}${ns ? `（${ns}）` : ""}</button>` : ""}
         <a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}">数据与报告 →</a></div></div>
     ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th><th>最近结论（本版本）</th></tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
       return `<tr><td><input type="checkbox" ${VT.sel.has(k) ? "checked" : ""} onchange="vtSel(${jsq(q.name)}, ${jsq(t.id)}, this.checked)"></td>
@@ -1208,14 +1215,20 @@ async function vtQuickStart(){
 }
 
 /* ---------- 测试任务 */
-function jobsTable(jobs){
+// 任务表（测试任务页、版本页共用）：opts.version=false 不显示版本列，opts.limit 只列最近几个
+function jobsTable(jobs, opts={}){
   if(!jobs?.length) return `<div class="hint">还没有任务。</div>`;
-  return `<table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建</th><th></th></tr>${jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {};
-    return `<tr style="cursor:pointer" onclick="location.hash='#job/${encodeURIComponent(j.id)}'"><td><b>${esc(j.title)}</b><div class="hint mono">${esc(j.id)}${j.kind === "brief" ? " · 生成需求情报" : ""}</div></td>
-      <td><span class="pill ${sk}">${esc(sl)}</span>${j.note && ["queued","running"].includes(j.status) ? `<div class="hint" style="max-width:260px">${esc(j.note)}</div>` : ""}</td>
-      <td style="min-width:140px">${j.kind === "brief" ? "—" : `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}`}</td>
-      <td>${esc(j.claimed?.agent || (j.runner ? "已拉起 pid " + j.runner.pid : "—"))}</td><td>${fmtT(j.created)}</td>
-      <td style="white-space:nowrap">${j.kind === "test" ? `${(j.sessions || []).length ? `<a href="${j.sessions.length === 1 ? "#session/" + encodeURIComponent(j.sessions[0]) : "#job/" + encodeURIComponent(j.id)}" onclick="event.stopPropagation()">监控 →</a>　` : ""}<a href="#ledger" onclick="event.stopPropagation();LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账 →</a>` : ""}</td></tr>`; }).join("")}</table>`;
+  const ver = opts.version !== false, list = opts.limit ? jobs.slice(0, opts.limit) : jobs;
+  return `<table><tr><th>任务</th>${ver ? "<th>版本</th>" : ""}<th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${list.map(j => jobRow(j, ver)).join("")}</table>`;
+}
+// 监控室顶部：进行中的任务一行一个（完整列表在「测试任务」页）
+function jobStrip(jobs){
+  return jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], href = `#job/${encodeURIComponent(j.id)}`;
+    return `<div class="row" style="margin:4px 0;flex-wrap:nowrap"><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span>
+      <a href="${href}" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(j.title)}</b></a>
+      ${j.kind === "test" ? `<span style="width:140px;flex-shrink:0">${stackBar(p.counts || {}, p.total, 6)}</span><span class="hint" style="white-space:nowrap">${p.done || 0} / ${p.total || 0}</span>` : ""}
+      <span class="hint" style="white-space:nowrap">${esc(j.claimed?.agent || "等待领取")}</span><span style="flex:1"></span>
+      <span class="hint" style="white-space:nowrap">${j.kind === "test" ? `${ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控</a>　` : ""}<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>　` : ""}<a href="${href}">详情</a></span></div>`; }).join("");
 }
 // 任务详情：本次测试的监控数据（执行这个任务的会话：操作时间线、截图、桥命令流水、结论），测试结束后也保留
 function jobMonCard(ss, j){
@@ -1227,7 +1240,7 @@ function jobMonCard(ss, j){
         <td>${fmtT(s.started)} → ${s.state === "running" ? "进行中" : fmtT(s.closed_at || s.last_activity)}</td><td>${esc(s.steps ?? "")}</td><td>${esc(n)}</td>
         <td style="white-space:nowrap"><a href="#session/${encodeURIComponent(s.session_id)}">查看监控 →</a></td></tr>`; }).join("")}</table>`
     : `<div class="hint">${["queued"].includes(j.status) ? "AI 还没领取任务，开始测试后这里会出现执行它的会话。" : "还没有会话：AI 开测试会话（session_open）后会出现在这里。"}</div>`;
-  return `<div class="card" id="jobMon" style="margin-bottom:12px"><h2>本次测试的监控数据<span class="hint">　操作时间线、截图、桥命令流水、测试结论；测试结束后数据保留，随时可回看</span></h2>${body}</div>`;
+  return `<div class="card" id="jobMon" style="margin-bottom:12px"><h2>本次测试的监控数据<span class="hint" title="操作时间线、截图、桥命令流水、测试结论">　测试结束后保留，可随时回看</span></h2>${body}</div>`;
 }
 async function showJob(id){
   const el = $("#v-job");
@@ -1237,13 +1250,12 @@ async function showJob(id){
   const scroll = $("#jobLog")?.scrollTop, atEnd = $("#jobLog") ? $("#jobLog").scrollTop + $("#jobLog").clientHeight >= $("#jobLog").scrollHeight - 20 : true;
   el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="hint mono">${esc(j.id)}</span><span style="flex:1"></span>
-      ${active ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button><button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
-      ${j.kind === "test" ? `<button class="${active ? "" : "primary"}" onclick="${(r.sessions || []).length === 1 ? `location.hash='#session/${encodeURIComponent(r.sessions[0].session_id)}'` : `document.getElementById('jobMon')?.scrollIntoView({behavior:'smooth'})`}" ${(r.sessions || []).length ? "" : "disabled title='还没有会话'"}>查看监控</button><button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
+      ${active ? `${j.status === "queued" || (j.runner && !r.runner_alive) ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button>` : ""}<button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
+      ${j.kind === "test" ? `<button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
       <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${j.kind === "test" ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
-        ${(r.sessions || []).length ? `<div>会话</div><div>${r.sessions.map(s => `<a href="#session/${encodeURIComponent(s.session_id)}">${esc(s.session_id)}</a>`).join(" · ")}</div>` : ""}
         ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
     ${j.kind === "test" ? jobMonCard(r.sessions || [], j) : ""}
@@ -1251,9 +1263,9 @@ async function showJob(id){
       <table style="margin-top:10px"><tr><th>需求</th><th>用例</th><th>结论</th><th>时间</th></tr>${j.items.map(it => { const d = p.items[`${it.feature}/${it.id}`];
         return `<tr><td class="mono">${esc(it.feature)}</td><td>${esc(it.title || it.id)}<div class="hint mono">${esc(it.id)}</div></td><td>${d ? vpill(d.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td><td>${d ? fmtT(d.t) : ""}</td></tr>`; }).join("")}</table></div>`
     : `<div class="card" style="margin-bottom:12px"><h2>要生成情报的需求</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b><span class="hint mono">${esc(g.write_to || "")}</span></div>`).join("")}</div>`}
-    <div class="card" style="margin-bottom:12px"><h2>交给任意 Agent 的提示词<span class="sp"></span><button onclick="navigator.clipboard.writeText($('#jobPrompt').textContent).then(() => toast('已复制', 'ok'))">复制</button></h2>
-      <div class="hint">没有配置「AI 启动命令」时，把这段发给任何接了 device-qa MCP 的 Agent（Claude Code、Codex、Cursor…），它会领取这个任务执行。${r.agent_command ? "" : ` <a href="#settings/global">去配置 AI 启动命令</a>`}</div>
-      <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></div>
+    <details class="card" style="margin-bottom:12px" ${j.status === "queued" && !j.runner ? "open" : ""}><summary style="cursor:pointer"><b>交给任意 Agent 的提示词</b><span class="hint">　没配「AI 启动命令」时，把它发给任何接了 device-qa MCP 的 Agent 领取执行</span></summary>
+      <div class="row" style="margin:8px 0 0"><button onclick="navigator.clipboard.writeText($('#jobPrompt').textContent).then(() => toast('已复制', 'ok'))">复制</button>${r.agent_command ? "" : `<a href="#settings/global">去配置 AI 启动命令</a>`}</div>
+      <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></details>
     ${j.runner ? `<div class="card"><h2>AI 进程输出<span class="hint mono">${esc(j.runner.cmd)}</span></h2><pre id="jobLog" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px;font-size:12px">${esc(r.log || "（还没有输出）")}</pre></div>` : ""}`;
   const lg = $("#jobLog"); if(lg) lg.scrollTop = atEnd ? lg.scrollHeight : scroll;
   if(active || r.runner_alive){ clearTimeout(TIMERS.job); TIMERS.job = setTimeout(() => { if(location.hash === "#job/" + encodeURIComponent(id)) showJob(id); }, 3000); }
@@ -1337,19 +1349,19 @@ function renderJobs(){
     const act = g.filter(j => ["queued","running"].includes(j.status)).length;
     return `<div class="card" style="margin-bottom:12px"><h2>${esc(p)}<span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
         <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">需求情报</a></span></h2>
-      <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(jobRow).join("")}</table></div>`; }).join("");
+      <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(j => jobRow(j)).join("")}</table></div>`; }).join("");
 }
-function jobRow(j){
+function jobRow(j, ver=true){
   const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = j.kind === "test";
   const href = `#job/${encodeURIComponent(j.id)}`;
   const links = [`<a href="${href}">任务详情</a>`,
     test && (ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控${ss.length > 1 ? `（${ss.length}）` : ""}</a>` : `<span class="hint" title="AI 还没开测试会话">监控</span>`),
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
-    j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
+    ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
   return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${test ? "" : " · 生成需求情报"}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
-    <td>${esc(j.version || "—")}</td>
+    ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
     <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
     <td style="min-width:140px">${test ? `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}` : `${j.items} 个需求`}</td>
     <td>${esc(j.claimed?.agent || "—")}</td>
