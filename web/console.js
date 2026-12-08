@@ -1642,7 +1642,7 @@ function jobRow(j, ver=true){
     test && (ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控${ss.length > 1 ? `（${ss.length}）` : ""}</a>` : `<span class="hint" title="AI 还没开测试会话">监控</span>`),
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
-    ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
+    ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("");
   return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
@@ -1650,5 +1650,5 @@ function jobRow(j, ver=true){
     <td style="min-width:140px">${test ? `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}` : `${j.items} 个需求`}</td>
     <td>${esc(j.claimed?.agent || "—")}</td>
     <td style="white-space:nowrap">${fmtT(j.created)}<div class="hint">${j.finished ? "完成 " + fmtT(j.finished) : ""}</div></td>
-    <td style="white-space:nowrap">${links}</td></tr>`;
+    <td><div class="jlinks">${links}</div></td></tr>`;
 }
