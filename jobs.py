@@ -271,6 +271,27 @@ def progress(j, rows=None):
             "sessions": sorted({r.get("session_id") for r in rows if r.get("session_id")})}
 
 
+def session_linked(j, meta, ledger_sids=()):
+    """会话是否属于这个测试任务：开会话 / 领任务时登记了 job_id；或这个会话里记过带该任务的结论；
+    或（老会话没登记时）由领取任务的同一个 AI 进程在领取前后打开、任务结束前开始。"""
+    if meta.get("job_id"):
+        return meta["job_id"] == j["id"]
+    if meta.get("session_id") in ledger_sids:
+        return True
+    c = j.get("claimed") or {}
+    if not c.get("pid") or meta.get("pid") != c["pid"] or meta.get("host") != c.get("host") or meta.get("project") != j.get("project"):
+        return False
+    st, ct = meta.get("started") or 0, c.get("t") or 0
+    # 领取前 10 分钟内开的、领取时还开着的会话，或领取后、任务结束前开的会话
+    return st >= ct - 600 and (not meta.get("closed_at") or meta["closed_at"] >= ct) and (not j.get("finished") or st <= j["finished"])
+
+
+def sessions_of(j, sessions, rows=None):
+    """任务关联的会话（新的在前），sessions 为 record.list_sessions() 的结果。"""
+    sids = {r.get("session_id") for r in (rows or []) if r.get("session_id")}
+    return [m for m in sessions if session_linked(j, m, sids)]
+
+
 def state(j):
     """给控制台：任务状态 + 拉起的 AI 进程是否还活着。"""
     run = j.get("runner") or {}

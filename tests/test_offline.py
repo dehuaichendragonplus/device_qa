@@ -1006,6 +1006,13 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((fin["status"], fin["progress"]["done"]), ("done", 2))
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual((jd["job"]["status"], jd["job"]["claimed"]["agent"], jd["job"]["summary"]), ("done", "job-agent", "1 过 1 失败"))
+            # 任务 ↔ 会话直接关联：领任务后开的会话登记了 job_id；任务页能直接进监控，会话页能回到任务
+            self.assertEqual([x["session_id"] for x in jd["sessions"]], [sid])
+            self.assertEqual(jd["sessions"][0]["job_id"], jid)
+            st, sd = self.get("/api/session?id=" + sid)
+            self.assertEqual([x["id"] for x in sd["meta"]["jobs"]], [jid])
+            st, jl = self.get("/api/jobs?project=demo")
+            self.assertEqual({x["id"]: x.get("sessions") for x in jl["jobs"]}[jid], [sid])
             # 单个需求在这个版本的台账 / 数据
             st, lg = self.get("/api/ledger?project=demo&feature=shop&test_version=1.2.0")
             self.assertEqual({x["id"] for x in lg["rows"]}, {"shop_open", "shop_price"})

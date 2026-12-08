@@ -80,6 +80,13 @@ def monitor():
     sessions = R.list_sessions()
     agents = R.list_agents(60)
     today = time.strftime("%Y%m%d")
+    for s in sessions:   # 进行中的会话：最近一次操作 / 最近一次记结论的时间（台账页「AI 正在执行」提示用）
+        if s.get("state") == "running" and s.get("out_dir"):
+            def mt(*names):
+                ts = [os.path.getmtime(os.path.join(s["out_dir"], n)) for n in names if os.path.isfile(os.path.join(s["out_dir"], n))]
+                return max(ts) if ts else None
+            s["last_op"] = mt("flow.jsonl", "events.jsonl")
+            s["last_record"] = mt("results.jsonl")
     leases = []
     try:
         for fn in os.listdir(os.path.join(S.STATE_DIR, "leases")):
@@ -92,7 +99,7 @@ def monitor():
     act = [j for j in J.list_jobs(limit=300) if j.get("status") in J.ACTIVE]
     rows = _job_rows() if act else {}
     return {"sessions": sessions, "agents": agents, "leases": leases, "now": time.time(), "out_root": R.out_root(),
-            "jobs": [_job_brief(j, rows) for j in act],
+            "jobs": [_job_brief(j, rows, sessions) for j in act],
             "stats": {"running": sum(1 for s in sessions if s["state"] == "running"),
                       "interrupted": sum(1 for s in sessions if s["state"] == "interrupted"),
                       "today": sum(1 for s in sessions if time.strftime("%Y%m%d", time.localtime(s.get("started") or 0)) == today),
@@ -108,6 +115,9 @@ def session_detail(sid, since_events=0, since_flow=0):
     events, ne = R.read_jsonl(os.path.join(d, "events.jsonl"), since_events)
     flow, nf = R.read_jsonl(os.path.join(d, "flow.jsonl"), since_flow)
     results, _ = R.read_jsonl(os.path.join(d, "results.jsonl"))
+    rec_jobs = {r.get("job_id") for r in results if r.get("job_id")}   # 这个会话里记过结论的任务
+    meta["jobs"] = [{k: j.get(k) for k in ("id", "title", "status", "version")} for j in J.list_jobs(meta.get("project"), None, 100)
+                    if j.get("kind") == "test" and (j["id"] in rec_jobs or J.session_linked(j, meta))]
     images = sorted((f for f in meta.get("files", []) if f.lower().endswith((".png", ".jpg", ".jpeg"))),
                     key=lambda f: os.path.getmtime(os.path.join(d, f)))
     return {"meta": meta, "events": events, "events_next": ne, "flow": flow, "flow_next": nf, "results": results,
@@ -528,8 +538,8 @@ def version_detail(project, version):
                     test_points=tps, pending=pend, inconsistencies=inc, brief_path=b.get("path"),
                     confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []))
         reqs.append(item)
-    rows = _job_rows()
-    jobs = [_job_brief(j, rows) for j in J.list_jobs(project, version, 50)]
+    rows, sess = _job_rows(), R.list_sessions()
+    jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
     return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
             "status": P.VERSION_STATUS}
 
@@ -588,16 +598,24 @@ def _job_rows():
     return rows
 
 
-def _job_brief(j, rows=None):
+def _job_sessions(j, sessions=None, rows=None):
+    sessions = R.list_sessions() if sessions is None else sessions
+    rows = _job_rows().get(j["id"], []) if rows is None else rows
+    keep = ("session_id", "state", "serial", "model", "platform", "app_version", "started", "closed_at", "last_activity", "steps", "results", "job_id")
+    return [{k: m.get(k) for k in keep} for m in J.sessions_of(j, sessions, rows)]
+
+
+def _job_brief(j, rows=None, sessions=None):
     pg = J.progress(j, (rows or {}).get(j["id"], []) if rows is not None else None)
     return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
                                      "claimed", "finished", "summary", "runner")},
-            "items": len(j["items"]), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j)}
+            "items": len(j["items"]), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
+            **({"sessions": [m["session_id"] for m in J.sessions_of(j, sessions, (rows or {}).get(j["id"], []))]} if sessions is not None else {})}
 
 
 def jobs_list(q):
-    rows = _job_rows()
-    return {"jobs": [_job_brief(j, rows) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, 100)],
+    rows, sess = _job_rows(), R.list_sessions()
+    return {"jobs": [_job_brief(j, rows, sess) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, 100)],
             "status": J.STATUS, "kinds": J.KINDS, "agent_command": SET.get("agent_command")}
 
 
@@ -607,7 +625,7 @@ def job_detail(job_id):
     except J.JobError as e:
         raise ApiError(str(e), 404)
     return {"job": d, **J.state(d), "prompt": J.prompt(d), "log": J.log_tail(d), "status": J.STATUS, "kinds": J.KINDS,
-            "agent_command": SET.get("agent_command")}
+            "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d)}
 
 
 def report_get(q):

@@ -259,6 +259,8 @@ def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready
     s.open(launch=launch, relaunch=relaunch, wait_ready=wait_ready)
     with SESSIONS_LOCK:
         SESSIONS[s.id] = s
+    if _JOB.get("id"):   # 本进程正在执行测试任务：会话登记到任务上，控制台从任务直接进监控
+        R.session_meta(s, job_id=_JOB["id"])
     r = s.summary()
     r["commands"] = _commands(s.features)
     r["app_id"] = (s.ping or {}).get("app_id")
@@ -785,6 +787,10 @@ def t_qa_job(op, job_id=None, summary=None, status="done"):
             if not j:
                 return {"job": None, "note": "没有排队中的测试任务。让 QA 在控制台「版本测试」里选好内容后点「开始测试」。"}
             _JOB["id"] = j["id"]
+            with SESSIONS_LOCK:   # 先开了会话再领任务：已开着的会话也登记到这个任务上
+                for s in SESSIONS.values():
+                    if not s.closed:
+                        R.session_meta(s, job_id=j["id"])
             return J.detail(j["id"])
         job_id = job_id or _JOB.get("id")
         if not job_id:
