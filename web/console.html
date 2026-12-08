@@ -150,6 +150,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
     <a href="#monitor" data-v="monitor">监控室</a>
     <a href="#ledger" data-v="ledger">测试台账</a>
     <a href="#versions" data-v="versions">版本测试</a>
+    <a href="#jobs" data-v="jobs">测试任务</a>
     <a href="#intel" data-v="intel">需求情报</a>
     <a href="#manual" data-v="manual">手动操作</a>
     <a href="#settings" data-v="settings">设置</a>
@@ -166,6 +167,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 <section class="view" id="v-intel"></section>
 <section class="view" id="v-versions"></section>
 <section class="view" id="v-job"></section>
+<section class="view" id="v-jobs"></section>
 <section class="view" id="v-manual"></section>
 <section class="view" id="v-settings"></section>
 <section class="view" id="v-guide"></section>
@@ -236,11 +238,11 @@ function route(){
   const h = location.hash.slice(1) || "monitor";
   const [v, ...rest] = h.split("/");
   stopTimers(); closeDrawer(); tipHide();
-  const view = v === "session" ? "session" : (["monitor","ledger","versions","job","intel","manual","settings","guide"].includes(v) ? v : "monitor");
+  const view = v === "session" ? "session" : (["monitor","ledger","versions","jobs","job","intel","manual","settings","guide"].includes(v) ? v : "monitor");
   $$(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + view));
-  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === ({session: "monitor", job: "versions"}[view] || view)));
+  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === ({session: "monitor", job: "jobs"}[view] || view)));
   const dec = i => decodeURIComponent(rest[i] || "");
-  ({versions: () => showVersions(dec(0), dec(1), dec(2)), job: () => showJob(dec(0)), monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
+  ({versions: () => showVersions(dec(0), dec(1), dec(2)), jobs: () => showJobs(dec(0)), job: () => showJob(dec(0)), monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
     manual: showManual, settings: () => showSettings(rest[0] || "global"), guide: showGuide})[view]();
 }
 addEventListener("hashchange", route);

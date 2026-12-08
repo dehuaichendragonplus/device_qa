@@ -1233,7 +1233,7 @@ async function showJob(id){
   const el = $("#v-job");
   const r = await GET(`/api/job?id=${encodeURIComponent(id)}`); if(!r.ok){ el.innerHTML = `<div class="empty">没有这个任务</div>`; return; }
   const j = r.job, p = j.progress, [sl, sk] = JSTAT[j.status] || [j.status, "gray"], active = ["queued","running"].includes(j.status);
-  const back = j.version ? `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">← ${esc(j.project)} ${esc(j.version)}</a>` : `<a href="#monitor">← 监控室</a>`;
+  const back = `<a href="#jobs/${encodeURIComponent(j.project)}">← ${esc(j.project)} 的测试任务</a>` + (j.version ? `　<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">${esc(j.project)} ${esc(j.version)} 版本页</a>` : "");
   const scroll = $("#jobLog")?.scrollTop, atEnd = $("#jobLog") ? $("#jobLog").scrollTop + $("#jobLog").clientHeight >= $("#jobLog").scrollHeight - 20 : true;
   el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="hint mono">${esc(j.id)}</span><span style="flex:1"></span>
@@ -1286,4 +1286,73 @@ async function showReport(scope){
   $("#drawerTitle").textContent = "测试报告 · " + r.scope;
   $("#drawerBody").innerHTML = `<div class="row" style="margin:0 0 8px"><a class="pill" href="/api/report.md?${q}">下载 Markdown</a><button onclick="navigator.clipboard.writeText(VT.report).then(() => toast('已复制 Markdown', 'ok'))">复制 Markdown</button>
     <span class="hint">覆盖 ${r.covered} / ${r.expected || r.covered} · 问题 ${r.problems}</span></div><div class="md">${mdHtml(r.markdown)}</div>`;
+}
+
+
+/* ======================================================== 测试任务：按项目归类的历史任务 + 各数据面板入口 */
+const JL = {project: "", status: "", kind: "", version: "", text: "", data: null};
+async function showJobs(project){
+  if(project !== undefined && project !== null) JL.project = project;
+  const el = $("#v-jobs");
+  el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row" style="margin:0">
+      <select id="jlProject"><option value="">全部项目</option></select>
+      <select id="jlStatus"><option value="">全部状态</option>${Object.entries(JSTAT).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
+      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option></select>
+      <select id="jlVersion"><option value="">全部版本</option></select>
+      <input type="text" id="jlText" class="grow" placeholder="搜索任务标题、任务号、需求名、执行者…">
+      <span class="hint" id="jlCount"></span></div></div>
+    <div class="kpis" id="jlKpis"></div><div id="jlBody"><div class="empty">加载中…</div></div>`;
+  ["jlProject", "jlStatus", "jlKind", "jlVersion"].forEach(id => $("#" + id).addEventListener("change", e => {
+    JL[id.slice(2).toLowerCase()] = e.target.value;
+    if(id === "jlProject") history.replaceState(null, "", "#jobs" + (JL.project ? "/" + encodeURIComponent(JL.project) : ""));
+    renderJobs(); }));
+  $("#jlText").addEventListener("input", e => { JL.text = e.target.value.trim(); renderJobs(); });
+  await loadJobs();
+  TIMERS.jobs = setInterval(() => { if(document.visibilityState === "visible" && (JL.data?.jobs || []).some(j => ["queued","running"].includes(j.status))) loadJobs(); }, 5000);
+}
+async function loadJobs(){
+  const r = await GET("/api/jobs?limit=1000"); if(!r.ok) return; JL.data = r; renderJobs();
+}
+function renderJobs(){
+  const all = JL.data?.jobs || [];
+  const fill = (id, items, label, cur) => { const el = $(id); if(!el) return; el.innerHTML = `<option value="">${label}</option>` + items.map(x => `<option>${esc(x)}</option>`).join(""); el.value = cur; };
+  fill("#jlProject", [...new Set(all.map(j => j.project))].sort(), "全部项目", JL.project);
+  fill("#jlVersion", [...new Set(all.filter(j => !JL.project || j.project === JL.project).map(j => j.version).filter(Boolean))].sort().reverse(), "全部版本", JL.version);
+  $("#jlStatus").value = JL.status; $("#jlKind").value = JL.kind; if(document.activeElement?.id !== "jlText") $("#jlText").value = JL.text;
+  const q = JL.text.toLowerCase();
+  const js = all.filter(j => (!JL.project || j.project === JL.project) && (!JL.status || j.status === JL.status) && (!JL.kind || j.kind === JL.kind)
+    && (!JL.version || j.version === JL.version)
+    && (!q || [j.title, j.id, j.version, j.claimed?.agent, j.created_by, j.summary].join(" ").toLowerCase().includes(q)));
+  $("#jlCount").textContent = `共 ${all.length} 个任务，筛出 ${js.length} 个`;
+  const n = st => js.filter(j => j.status === st).length;
+  const tests = js.filter(j => j.kind === "test"), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
+  $("#jlKpis").innerHTML = [["任务", js.length, `执行测试 ${tests.length} · 生成情报 ${js.length - tests.length}`],
+    ["进行中", n("running") + n("queued"), `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}`],
+    ["已完成", n("done"), `取消 ${n("cancelled")} · 失败 ${n("failed")}`],
+    ["用例覆盖", `${done} / ${tot}`, "已出结论的用例 / 任务里的用例"]]
+    .map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
+  if(!js.length){ $("#jlBody").innerHTML = `<div class="card"><div class="empty">${all.length ? "没有符合条件的任务" : "还没有测试任务。到「版本测试」里选好需求 / 用例后点「开始测试」。"}</div></div>`; return; }
+  const groups = {}; js.forEach(j => (groups[j.project] = groups[j.project] || []).push(j));
+  $("#jlBody").innerHTML = Object.keys(groups).sort().map(p => { const g = groups[p];
+    const act = g.filter(j => ["queued","running"].includes(j.status)).length;
+    return `<div class="card" style="margin-bottom:12px"><h2>${esc(p)}<span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
+        <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">需求情报</a></span></h2>
+      <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(jobRow).join("")}</table></div>`; }).join("");
+}
+function jobRow(j){
+  const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = j.kind === "test";
+  const href = `#job/${encodeURIComponent(j.id)}`;
+  const links = [`<a href="${href}">任务详情</a>`,
+    test && (ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控${ss.length > 1 ? `（${ss.length}）` : ""}</a>` : `<span class="hint" title="AI 还没开测试会话">监控</span>`),
+    test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
+    test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
+    j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
+  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${test ? "" : " · 生成需求情报"}</div>
+      ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
+    <td>${esc(j.version || "—")}</td>
+    <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
+    <td style="min-width:140px">${test ? `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}` : `${j.items} 个需求`}</td>
+    <td>${esc(j.claimed?.agent || "—")}</td>
+    <td style="white-space:nowrap">${fmtT(j.created)}<div class="hint">${j.finished ? "完成 " + fmtT(j.finished) : ""}</div></td>
+    <td style="white-space:nowrap">${links}</td></tr>`;
 }

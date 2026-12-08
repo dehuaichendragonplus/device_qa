@@ -615,7 +615,8 @@ def _job_brief(j, rows=None, sessions=None):
 
 def jobs_list(q):
     rows, sess = _job_rows(), R.list_sessions()
-    return {"jobs": [_job_brief(j, rows, sess) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, 100)],
+    limit = min(int(q.get("limit") or 100), 1000)
+    return {"jobs": [_job_brief(j, rows, sess) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, limit)],
             "status": J.STATUS, "kinds": J.KINDS, "agent_command": SET.get("agent_command")}
 
 
@@ -699,7 +700,7 @@ GET_ROUTES = {
     "/api/monitor": lambda q: monitor(),
     "/api/versions": lambda q: versions_list(_q1(q, "project")),
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
-    "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version")}),
+    "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version"), "limit": _q1(q, "limit")}),
     "/api/job": lambda q: job_detail(_q1(q, "id")),
     "/api/report": report_get,
     "/api/wifi": lambda q: dict(_w(W.overview), usb=wifi_usb_devices()),
