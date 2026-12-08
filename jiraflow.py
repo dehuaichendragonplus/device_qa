@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import record as R  # noqa: E402
@@ -215,6 +216,93 @@ def _inc(x):
     return (x.get("item") or "") + "——" + "；".join(f"{lab[k]}：{x[k]}" for k in lab if x.get(k) and x[k] != "—")
 
 
+BUNDLE_CAP = 8 * 1024 * 1024   # 单个文件超过就只留尾部
+
+
+def _scrub(v, row):
+    """去掉 QA 本机路径（修复的人拿不到），会话目录里的文件换成数据包里的相对路径。"""
+    d = row.get("dir") or ""
+    if isinstance(v, str):
+        if d and v.startswith(d):
+            return "session/" + os.path.basename(v) if not re.search(r"\.(png|jpe?g|webp)$", v, re.I) else "evidence/" + os.path.basename(v)
+        return re.sub(r"/Users/[^/\s\"]+/", "~/", v)
+    if isinstance(v, dict):
+        return {k: _scrub(x, row) for k, x in v.items() if k not in ("dir", "out_dir", "agent_dir", "host", "pid")}
+    if isinstance(v, list):
+        return [_scrub(x, row) for x in v]
+    return v
+
+
+def _tail(p):
+    with open(p, "rb") as f:
+        f.seek(0, 2)
+        n = f.tell()
+        f.seek(max(0, n - BUNDLE_CAP))
+        data = f.read()
+    if n > BUNDLE_CAP:
+        data = data[data.find(b"\n") + 1:]
+    return data, n > BUNDLE_CAP
+
+
+def bundle(row, role=None, tag="report"):
+    """修复数据包（zip）：修复的人 / 修复用的 AI 在自己电脑上只能从 Jira 拿到数据，所以把定位问题要用的全部打进去：
+    结论与历次记录、本版本功能情报原文、用例定义、实现线索、探针与读数、会话元数据、整场操作时间线与桥命令流水、证据截图。
+    返回 (zip 路径, 文件清单 [{name, size, note}])。"""
+    cx = context(row)
+    sid, d = row.get("session_id") or "s", row.get("dir") or ""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", f"dqa_{tag}_{row.get('feature')}_{row.get('id')}_{sid}.zip")
+    out_dir = os.path.join(R.out_root(), "_jira")
+    os.makedirs(out_dir, exist_ok=True)
+    zp = os.path.join(out_dir, name)
+    files = []
+
+    def put(z, arc, data, note):
+        if isinstance(data, (dict, list)):
+            data = json.dumps(data, ensure_ascii=False, indent=1)
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        z.writestr(arc, data)
+        files.append({"name": arc, "size": len(data), "note": note})
+
+    hist = []
+    rp = os.path.join(d, "results.jsonl")
+    if os.path.isfile(rp):
+        recs, _ = R.read_jsonl(rp)
+        hist = [x for x in recs if x.get("id") == row.get("id") and x.get("feature") == row.get("feature")]
+    with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+        ctx = {"issue": {k: row.get(k) for k in ("project", "test_version", "feature", "id", "title", "verdict", "expected", "actual", "basis",
+                                                    "steps", "note", "owner_role", "owner_reason", "uid", "session_id", "job_id", "t")},
+               "owner_role": role or role_of(row),
+               "device": {k: row.get(k) for k in ("platform", "model", "serial", "app_version", "app_code", "bridge", "agent", "test_account")},
+               "test_point": cx["tp"], "feature_title": cx["feature_title"], "impl_notes": cx["impl_notes"],
+               "inconsistencies": cx["inconsistencies"], "probes": cx["probes"], "probe_readings": cx["readings"],
+               "record_history_in_session": hist, "evidence": row.get("evidence") or []}
+        put(z, "context.json", _scrub(ctx, row), "这条问题的全部结构化信息：结论、期望 / 实际、用例定义、实现线索、探针与读数、设备与包版本")
+        if cx["intel_path"] and os.path.isfile(cx["intel_path"]):
+            with open(cx["intel_path"], encoding="utf-8") as f:
+                put(z, f"intel/{os.path.basename(cx['intel_path'])}", f.read(), "本版本功能情报原文（规则、配置、入口、探针、全部用例、已知不一致）")
+        sj = os.path.join(d, "session.json")
+        if os.path.isfile(sj):
+            with open(sj, encoding="utf-8") as f:
+                put(z, "session/session.json", _scrub(json.load(f), row), "测试会话元数据：设备、分辨率、包名、桥能力")
+        for fn, note in (("events.jsonl", "整场测试的操作时间线（AI 调用的每个工具、参数、结果）"),
+                         ("flow.jsonl", "桥命令级流水（每条 probe / reflect / click / gm 的参数与返回）")):
+            fp = os.path.join(d, fn)
+            if os.path.isfile(fp):
+                data, cut = _tail(fp)
+                put(z, f"session/{fn}", re.sub(rb"/Users/[^/\s\"]+/", b"~/", data), note + ("（过大，只保留后 8MB）" if cut else ""))
+        for p in _images(row, 20):
+            with open(p, "rb") as f:
+                put(z, f"evidence/{os.path.basename(p)}", f.read(), "证据截图")
+        readme = [f"# device-qa 修复数据包：{row.get('title') or row.get('id')}", "",
+                  f"- 项目 / 版本：{row.get('project')} {row.get('test_version') or ''}　功能 / 用例：{row.get('feature')} / {row.get('id')}",
+                  f"- 结论：{VERD.get(row.get('verdict'), row.get('verdict'))}　台账编号：{row.get('uid')}　记录时间（unix）：{row.get('t')}",
+                  "- 在 session/events.jsonl 和 session/flow.jsonl 里按时间 t 找这条记录前后的操作，即复现过程。", "", "## 文件"]
+        readme += [f"- `{x['name']}`（{x['size']} 字节）：{x['note']}" for x in files]
+        put(z, "README.md", "\n".join(readme) + "\n", "说明")
+    return zp, files
+
+
 def _fmt(v):
     return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 
@@ -265,15 +353,19 @@ def draft(uid, role=None):
     if other:
         lines.append("*日志 / 证据*：")
         lines.append("{noformat}\n" + "\n".join(other)[:3000] + "\n{noformat}")
+    zp, files = bundle(row, role)
     meta = {"project": row.get("project"), "version": row.get("test_version"), "feature": row.get("feature"), "test_point": row.get("id"),
             "uid": uid, "verdict": row.get("verdict"), "role": role, "app_version": row.get("app_version"), "app_code": row.get("app_code"),
-            "platform": row.get("platform"), "model": row.get("model"), "session_dir": row.get("dir"), "intel": cx["intel_path"],
+            "platform": row.get("platform"), "model": row.get("model"), "recorded_at": row.get("t"),
+            "bundle": os.path.basename(zp), "bundle_files": [x["name"] for x in files],
             "probes": cx["probes"] or None, "readings": cx["readings"] or None}
+    lines.append(f"*修复数据包*：附件 {os.path.basename(zp)}（{sum(x['size'] for x in files) // 1024} KB 未压缩）——含结构化问题上下文、本版本功能情报原文、"
+                 "会话操作时间线与桥命令流水、证据截图；修复时下载这个附件即可拿到全部测试数据，见包内 README.md")
     lines.append("*机读元数据（给修复用的 AI）*：")
     lines.append("{code:json}\n" + json.dumps({k: v for k, v in meta.items() if v not in (None, "")}, ensure_ascii=False, indent=1) + "\n{code}")
     lines.append("_由 device-qa AI 真机测试提单_")
     return {"uid": uid, "project": row.get("project"), "jira_project": conf["key"], "issue_type": conf["issue_type"], "role": role,
-            "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)], "attachment_paths": _images(row),
+            "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)], "attachment_paths": _images(row), "bundle": {"name": os.path.basename(zp), "path": zp, "size": os.path.getsize(zp), "files": files},
             "configured": configured(row.get("project")),
             "missing": [] if who else [f"项目 {row.get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
 
@@ -293,14 +385,14 @@ def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
     key = res.get("key")
     if not key:
         raise JiraError(f"Jira 没返回单号：{res}")
-    att = []
+    att, att_err = [], None
     try:
-        att = attach(key, _images(row))
-    except JiraError:
-        pass
+        att = attach(key, _images(row) + [d["bundle"]["path"]])
+    except JiraError as e:
+        att_err = f"工单已建，但附件上传失败：{e}"
     it = R.issue_set(uid, status="filed", jira=key, owner=d["assignee"] or None, by=by, role=d["role"], job_id=row.get("job_id"),
                      assignee=d["assignee"] or None, jira_status="")
-    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "issue": it}
+    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err, "issue": it}
 
 
 # ---------------------------------------------------------------- 同步状态
@@ -407,10 +499,10 @@ def apply_regressions(jobs_mod=None):
                 elif v in ("fail", "mismatch"):
                     steps = "\n".join(f"# {s}" for s in r.get("steps") or [])
                     comment(item["jira"], f"【device-qa 回归未通过】{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
-                                          f"实际：{r.get('actual') or '—'}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}")
-                    att = attach(item["jira"], _images(r))
+                                          f"实际：{r.get('actual') or '—'}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}\n本次回归的完整测试数据见附件 dqa_regress_*.zip")
+                    att = attach(item["jira"], _images(r) + [bundle(r, tag="regress")[0]])
                     tn = transition(item["jira"], conf["reopen"])
-                    rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 张截图）' if att else ''} + 流转「{tn}」"
+                    rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 个附件，含回归数据包）' if att else ''} + 流转「{tn}」"
                     R.issue_set(uid, status="reopened", by="回归", regress=rec)
                     out["reopened"].append(item["jira"])
                 else:

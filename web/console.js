@@ -499,12 +499,14 @@ async function jiraDraft(uid, role){
       <div>Jira 项目</div><div>${esc(d.jira_project || "—")} · ${esc(d.issue_type)}</div>
       <div>标题</div><input type="text" id="jdSum" value="${esc(d.summary)}">
       <div>描述</div><textarea id="jdDesc" rows="16" class="mono" style="font-size:12px">${esc(d.description)}</textarea>
-      <div>附件</div><div>${(d.attachment_paths || []).length ? `${evidenceHtml(d.attachment_paths).replace(/height:56px/g, "height:140px")}<div class="hint">${esc(d.attachments.join("、"))}（点图放大，提单时一起上传）</div>` : '<span class="hint">没有截图证据</span>'}</div></div>
+      <div>附件</div><div>${(d.attachment_paths || []).length ? `${evidenceHtml(d.attachment_paths).replace(/height:56px/g, "height:140px")}<div class="hint">${esc(d.attachments.join("、"))}（点图放大，提单时一起上传）</div>` : '<span class="hint">没有截图证据</span>'}</div>
+      ${d.bundle ? `<div>修复数据包</div><div><b class="mono">${esc(d.bundle.name)}</b> <span class="hint">${(d.bundle.size / 1024).toFixed(0)} KB · 一起上传到 Jira，修复的人 / 修复用的 AI 在自己电脑上下载即可拿到全部测试数据</span>
+        <table style="margin-top:4px">${d.bundle.files.map(f => `<tr><td class="mono" style="white-space:nowrap">${esc(f.name)}</td><td class="hint" style="white-space:nowrap">${(f.size / 1024).toFixed(1)} KB</td><td class="hint">${esc(f.note)}</td></tr>`).join("")}</table></div>` : ""}</div>
     <div class="row" style="margin-top:10px"><button class="primary" ${d.configured ? "" : "disabled"} onclick="jiraFile(${jsq(uid)})">提交到 Jira</button><button onclick="closeDrawer()">取消</button></div>`, true);
 }
 async function jiraFile(uid){
   const r = await POST("/api/jira/file", {uid, role: $("#jdRole").value, summary: $("#jdSum").value, description: $("#jdDesc").value}); if(!r.ok) return;
-  toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，附 ${r.attachments.length} 张截图` : ""}`, "ok", 8000);
+  toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，上传 ${r.attachments.length} 个附件（含修复数据包）` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
   closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route();
 }
 async function jiraSync(project){

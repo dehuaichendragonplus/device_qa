@@ -1159,7 +1159,7 @@ class TestControlRoom(unittest.TestCase):
         import shutil as sh
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import jiraflow as JF
-        J = {"issues": {}, "comments": [], "transitions": [], "attachments": 0, "created": []}
+        J = {"issues": {}, "comments": [], "transitions": [], "attachments": 0, "created": [], "att_names": []}
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -1206,6 +1206,7 @@ class TestControlRoom(unittest.TestCase):
                     return self._send(204, {})
                 if m:
                     J["attachments"] += 1
+                    J["att_names"] += re.findall(rb'filename="([^"]+)"', body if isinstance(body, bytes) else body.encode())
                     return self._send(200, [{}])
                 self._send(404, {})
 
@@ -1245,8 +1246,15 @@ class TestControlRoom(unittest.TestCase):
             st, dr2 = self.get(f"/api/jira/draft?uid={uid}&role=art")
             self.assertEqual(dr2["assignee"], "")                                              # 美术没配账户：提示，不指派
             self.assertTrue(dr2["missing"])
+            self.assertEqual(dr["bundle"]["files"][0]["name"], "context.json")                 # 修复数据包：修复的人拿不到 QA 本机数据
+            self.assertIn("README.md", [x["name"] for x in dr["bundle"]["files"]])
+            self.assertIn(dr["bundle"]["name"], dr["description"])
+            import zipfile
+            with zipfile.ZipFile(dr["bundle"]["path"]) as z:
+                self.assertNotIn(os.path.expanduser("~"), z.read("context.json").decode())
             st, f = self.post("/api/jira/file", {"uid": uid})
             self.assertEqual((st, f["key"]), (200, "FAKE-1"))
+            self.assertTrue(any(n.endswith(b".zip") and n.startswith(b"dqa_report_") for n in J["att_names"]))
             self.assertEqual((J["created"][0]["assignee"], J["created"][0]["project"]["key"]), ({"name": "zhang.dev"}, "FAKE"))
             st, again = self.post("/api/jira/file", {"uid": uid})
             self.assertEqual(st, 400)                                                         # 不重复提单
@@ -1275,6 +1283,7 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(fin["jira"]["reopened"], ["FAKE-1"])
             self.assertEqual((J["transitions"][-1], J["issues"]["FAKE-1"]["status"]), (("FAKE-1", "12"), "Reopened"))
             self.assertIn("回归未通过", J["comments"][-1][1])
+            self.assertTrue(any(n.startswith(b"dqa_regress_") for n in J["att_names"]))           # 回归未通过也附本次回归的数据包
             self.assertEqual(self.post("/api/jira/sync", {})[1]["regress"]["reopened"], [])     # 幂等：不重复评论
             self.assertEqual(len(J["comments"]), 1)
             st, lg = self.get("/api/ledger?project=demo")
