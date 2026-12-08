@@ -40,6 +40,37 @@ class JobError(Exception):
     pass
 
 
+class DuplicateJob(JobError):
+    """同样的活已经有一个排队 / 执行中的任务了：不再新建，带上已有的那个。"""
+    def __init__(self, job):
+        self.job = job
+        super().__init__(f"已有进行中的同类任务：{job.get('title')}（{job['id']}）")
+
+
+def _dup_key(kind, it):
+    """生成 / 刷新情报按需求去重；回归按问题去重。执行测试、自定义测试可以有意重复跑，不去重。"""
+    if kind in ("brief", "refresh"):
+        return it.get("feature")
+    if kind == "regress":
+        return it.get("uid")
+    return None
+
+
+def active_dups(project, version, kind, items):
+    """items 里已被同类进行中任务覆盖的项 → (剩下的 items, 覆盖它们的任务列表)。"""
+    keys = {_dup_key(kind, it) for it in items or []} - {None}
+    if not keys:
+        return list(items or []), []
+    taken, by = set(), []
+    for x in list_jobs(project, None, 1000):
+        if x.get("kind") == kind and x.get("status") in ACTIVE and (x.get("version") or None) == (version or None):
+            hit = keys & {_dup_key(kind, it) for it in x.get("items") or []}
+            if hit:
+                taken |= hit
+                by.append(x)
+    return [it for it in items if _dup_key(kind, it) not in taken], by
+
+
 def jobs_dir():
     d = os.path.join(R.out_root(), "_jobs")
     os.makedirs(d, exist_ok=True)
@@ -140,6 +171,9 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
     if kind == "custom" and not (note or "").strip():
         raise JobError("自定义测试要写测试目标与要求")
     its = _resolve_items(project, version, items, kind)
+    its, dups = active_dups(project, version, kind, its)   # 已有进行中任务在做的项不重复建
+    if dups and not its:
+        raise DuplicateJob(dups[0])
     feats = list(dict.fromkeys(x["feature"] or "（无功能）" for x in its))
     if kind == "regress":
         feats = [x["jira"] for x in its]
@@ -153,9 +187,14 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
            "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
     if parent_job:
         job["parent_job"] = parent_job
+    if dups:
+        job["skipped_dups"] = [{"job": x["id"], "title": x.get("title")} for x in dups]
     if kind == "custom":
         job["related"] = [P.check_name("需求名", (x or {}).get("feature") or "") for x in items or [] if (x or {}).get("feature")]
-    with _lock():
+    with _lock():   # 锁里查重：连点两下 / 两个页面同时点也只建一个
+        left, dups = active_dups(project, version, kind, its)
+        if len(left) < len(its):
+            raise DuplicateJob(dups[0])
         _save(job)
     return job
 

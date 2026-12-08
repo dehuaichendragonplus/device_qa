@@ -680,7 +680,7 @@ def _job_brief(j, rows=None, sessions=None):
     pg = J.progress(j, (rows or {}).get(j["id"], []) if rows is not None else None)
     return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
                                      "claimed", "finished", "summary", "runner", "parent_job")},
-            "items": len(j["items"]), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
+            "items": len(j["items"]), "features": sorted({x.get("feature") for x in j["items"] if x.get("feature")}), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
             **({"sessions": [m["session_id"] for m in J.sessions_of(j, sessions, (rows or {}).get(j["id"], []))]} if sessions is not None else {})}
 
 
@@ -811,9 +811,17 @@ def regress_create(b):
     if not items:
         raise ApiError("没有可回归的问题：Jira 状态要先同步成「已解决待回归」")
     parent = J.get(b["job_id"]) if b.get("job_id") else {}
+    items, dups = J.active_dups(project, parent.get("version"), "regress", items)   # 标题只列真正要回归的
+    if dups and not items:
+        return {"job": _job_brief(dups[0]), "existing": True, "launched": False, "launch_error": None}
     title = b.get("title") or f"回归测试：{'、'.join(x['jira'] for x in items[:4])}" + (f" 等 {len(items)} 个问题" if len(items) > 4 else "")
-    j = _jw(J.create, project, parent.get("version"), items, "regress", title, b.get("serial") or None, bool(b.get("test_account", True)),
-            b.get("note") or "", "控制台", b.get("job_id") or None)
+    try:
+        j = J.create(project, parent.get("version"), items, "regress", title, b.get("serial") or None, bool(b.get("test_account", True)),
+                     b.get("note") or "", "控制台", b.get("job_id") or None)
+    except J.DuplicateJob as e:   # 这些问题已经有回归任务在排队 / 执行
+        return {"job": _job_brief(e.job), "existing": True, "launched": False, "launch_error": None}
+    except (J.JobError, ValueError, FileNotFoundError) as e:
+        raise ApiError(str(e))
     launched, err = False, None
     if b.get("start") and SET.get("agent_command"):
         try:
@@ -854,8 +862,13 @@ def merge_apply(b):
 
 
 def job_create(b):
-    j = _jw(J.create, _need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
-            b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台")
+    try:
+        j = J.create(_need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
+                     b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台")
+    except J.DuplicateJob as e:   # 同样的活已有任务在排队 / 执行：不重复建，把已有的那个给前端跳过去
+        return {"job": _job_brief(e.job), "existing": True, "launched": False, "launch_error": None, "prompt": J.prompt(e.job)}
+    except (J.JobError, ValueError, FileNotFoundError) as e:
+        raise ApiError(str(e))
     launched, err = False, None
     if b.get("start") and SET.get("agent_command"):
         try:

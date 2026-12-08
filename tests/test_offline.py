@@ -1066,6 +1066,16 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual([x["id"] for x in sd["meta"]["jobs"]], [jid])
             st, jl = self.get("/api/jobs?project=demo")
             self.assertEqual({x["id"]: x.get("sessions") for x in jl["jobs"]}[jid], [sid])
+            # 生成情报不重复建：同一需求已有排队 / 执行中的任务 → 返回已有那个；部分重叠只建剩下的
+            st, b1 = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "brief", "items": [{"feature": "xmas"}]})
+            st, b2 = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "brief", "items": [{"feature": "xmas"}]})
+            self.assertEqual((st, b2.get("existing"), b2["job"]["id"]), (200, True, b1["job"]["id"]))
+            st, b3 = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "brief", "items": [{"feature": "xmas"}, {"feature": "newf"}]})
+            self.assertEqual((b3.get("existing"), b3["job"]["features"]), (None, ["newf"]))
+            st, jl = self.get("/api/jobs?project=demo")
+            self.assertEqual(sum(1 for x in jl["jobs"] if x["kind"] == "brief" and x["status"] == "queued"), 2)
+            for x in (b1, b3):
+                self.post("/api/job/cancel", {"id": x["job"]["id"]})
             # 自定义测试：不选用例、自由写目标；AI 自己拆检查项记结论，有问题照样待回归闭环，但不碰基础说明书
             st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "kind": "custom", "items": []})
             self.assertEqual(st, 400)                                                   # 没写目标不行

@@ -545,7 +545,8 @@ async function jiraSync(project){
 async function regressStart(project, jobId){
   if(!confirm("为已解决的问题建回归任务，让 AI 在真机上复测？\n结论记下后自动回写 Jira：通过 → 评论并关闭；未通过 → 评论并重新打开。")) return;
   const r = await POST("/api/regress", {project, job_id: jobId, start: true}); if(!r.ok) return;
-  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  if(r.existing) toast("这些问题已经有回归任务在排队 / 执行，已打开那个任务", "", 6000);
+  else if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 // 任务详情：测试用例（分类筛选；点一行展开详情，问题行可直接提 Jira / 处理；回归与 Jira 同步按钮在表头）
@@ -1283,7 +1284,7 @@ function renderVersion(){
   $("#vtBody").innerHTML = `
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
       <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
-      <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief)).map(q => q.name);
+      <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief) && !vtBusy(q.name)).map(q => q.name);
         return n.length ? `<button onclick='vtRefreshJob(${JSON.stringify(n).replace(/'/g, "&#39;")})' title="本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针">刷新沿用的情报（${n.length}）</button>` : ""; })()}
       ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="AI 测试某个用例通过后，这个用例随即更新进基础说明书；需求的用例全部通过后规则字段也一并更新。点开预览">基础情报更新进度</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="vtCustom()" title="不按需求用例走：自己写测试目标（性能分析、长时间稳定性、专项探索……），AI 自己拆检查项执行，结论照样进台账 / 报告 / 提单">自定义任务</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
       <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
@@ -1326,8 +1327,10 @@ function vtReqCard(q){
           <div><div class="hint">用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 探索 ${basis.explore || 0}</div>${basisBar(basis, 8)}</div>
           <div><div class="hint">本版本已测 ${tested} / ${tps.length}${last.fail ? ` · <span style="color:var(--v-fail)">失败 ${last.fail}</span>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</div>${stackBar(last, tps.length, 8)}</div></div>
         ${q.pending.length || q.inconsistencies.length ? `<div class="hint" style="margin-top:4px">${[q.pending.length && `<span style="color:var(--warn)">待确认字段 ${q.pending.length}</span>`, q.inconsistencies.length && `<span style="color:var(--v-fail)">不一致 ${q.inconsistencies.length}</span>`].filter(Boolean).join(" · ")}</div>` : ""}`}</div>
-      <div class="row" style="margin:0;flex-shrink:0">${["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="本版本没改动这个需求：按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">按最新代码刷新</button>` : ""}
-        ${q.brief !== "version" ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief !== "missing"})" title="本版本改动了这个需求：让 AI 按需求文档生成本版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "本版本有改动"}</button>` : ""}
+      <div class="row" style="margin:0;flex-shrink:0">${(() => { const bj = vtBusy(q.name);
+        return bj ? `<a class="pill warn" href="#job/${encodeURIComponent(bj.id)}" title="${esc(bj.title)}">${bj.kind === "refresh" ? "刷新中" : "情报生成中"}（${esc((JSTAT[bj.status] || [bj.status])[0])}）→</a>` : ""; })()}
+        ${vtBusy(q.name) ? "" : ["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="本版本没改动这个需求：按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">按最新代码刷新</button>` : ""}
+        ${q.brief !== "version" && !vtBusy(q.name) ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief !== "missing"})" title="本版本改动了这个需求：让 AI 按需求文档生成本版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "本版本有改动"}</button>` : ""}
         ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例" : `选择用例 ▾`}${ns ? `（${ns}）` : ""}</button>` : ""}
         <a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}">数据与报告 →</a></div></div>
     ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th><th>最近结论（本版本）</th></tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
@@ -1335,6 +1338,8 @@ function vtReqCard(q){
         <td><b>${esc(t.title || t.id)}</b><div class="hint mono">${esc(t.id)}</div></td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
         <td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : ""}</div>`;
 }
+// 这个需求有没有排队 / 执行中的生成情报、刷新任务（有就不再给按钮，避免重复建）
+function vtBusy(name){ return (VT.data?.jobs || []).find(j => ["brief", "refresh"].includes(j.kind) && ["queued", "running"].includes(j.status) && (j.features || []).includes(name)); }
 function vtSel(f, id, on){ on ? VT.sel.add(vtKey(f, id)) : VT.sel.delete(vtKey(f, id)); renderVersion(); }
 function vtSelReq(f, on){ const q = VT.data.requirements.find(x => x.name === f); (q.test_points || []).forEach(t => on ? VT.sel.add(vtKey(f, t.id)) : VT.sel.delete(vtKey(f, t.id))); renderVersion(); }
 function vtSelAll(on){ vtAllKeys().forEach(k => on ? VT.sel.add(k) : VT.sel.delete(k)); renderVersion(); }
@@ -1389,7 +1394,8 @@ async function vcStart(start){
 async function vtBriefJob(name, title, hasBase){
   if(!confirm(`让 AI 生成「${title}」在 ${VT.version} 的需求情报和测试用例？\n${hasBase ? "会以最近的情报为底，只改这个版本变化的部分；" : ""}写到版本目录里，生成后仍需策划确认期望值。`)) return;
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "brief", items: [{feature: name, title}], start: true}); if(!r.ok) return;
-  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  if(r.existing) toast("这个需求已经有生成情报的任务在排队 / 执行，已打开那个任务", "", 6000);
+  else if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 
@@ -1398,7 +1404,8 @@ async function vtRefreshJob(names){
   if(!names.length) return;
   if(!confirm(`让 AI 按最新代码刷新 ${names.length} 个沿用需求的操作信息？\n只改入口、UI 路径、GM 造数、探针；期望值和确认不动。写成本版本的情报（标「已刷新」）。`)) return;
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "refresh", items: names.map(feature => ({feature})), start: true}); if(!r.ok) return;
-  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  if(r.existing) toast("这些需求已经有刷新任务在排队 / 执行，已打开那个任务", "", 6000);
+  else if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 // 基础情报随测试更新：AI 记某个用例通过 → 这个用例立即更新进基础说明书；需求的用例全部通过 → 规则字段也更新。这里只读预览
