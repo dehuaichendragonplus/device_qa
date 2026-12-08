@@ -480,7 +480,7 @@ async function saveIssue(uid){
   if(r.ok){ toast("已保存", "ok", 2500); closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route(); }
 }
 
-/* ======================================================== 需求情报 */
+/* ======================================================== 功能库（基础说明书） */
 const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
 const FBASIS = {confirmed:["已确认","ok"], config:["配置表","pill"], unconfirmed:["待确认","warn"], plain:["未标来源","warn"]};
 const FIELD_NAMES = {docs:"需求来源", entry:"入口", switch_source:"开关来源", open_condition:"开启条件", rules:"规则", rewards:"奖励", group_rule:"分组规则",
@@ -516,7 +516,6 @@ function renderIntel(){
     <div class="kpis">
       <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">另有导航地图 app_map</div></div>
       <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
-      <div class="kpi"><div class="l">已测覆盖</div><div class="v">${pct(covRate)}</div><div class="s">台账里测过 ${t.tested} 个，还有 ${untested} 个没测</div></div>
       <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${d.pending.length ? "color:var(--warn)" : ""}">${d.pending.length}</div><div class="s">字段的期望还没人确认</div></div>
       <div class="kpi"><div class="l">三方不一致</div><div class="v" style="${d.inconsistencies.length ? "color:var(--v-fail)" : ""}">${d.inconsistencies.length}</div><div class="s">需求 / 配置 / 表现对不上</div></div>
     </div>
@@ -549,7 +548,7 @@ function renderIntelTab(incBy, penBy){
     L.innerHTML = fs.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${fs.map(f => f.error ? `<div class="card"><b>${esc(f.name)}</b><div style="color:var(--bad)">${esc(f.error)}</div></div>` : `
       <div class="card" style="cursor:pointer" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(f.name)}'">
         <div class="row" style="margin:0 0 4px"><b style="flex:1">${esc(f.title || f.name)}</b><span class="pill ${f.status === "confirmed" ? "ok" : "gray"}">${esc(f.status || "草稿")}</span></div>
-        <div class="hint mono" style="margin-bottom:6px">${esc(f.name)}</div>
+        <div class="hint mono" style="margin-bottom:6px">${esc(f.name)}${f.updated_in ? ` · 已合入到 ${esc(f.updated_in)}` : ""}</div>
         <div class="hint" style="height:3em;overflow:hidden;margin-bottom:8px">${esc(f.doc)}</div>
         <div class="row" style="margin:2px 0"><span class="hint" style="width:62px">测试点</span><span style="flex:1">${basisBar(f.tp_basis)}</span><span style="width:40px;text-align:right">${f.coverage.total}</span></div>
         <div class="row" style="margin:2px 0"><span class="hint" style="width:62px">已测</span><span style="flex:1"><div class="sbar">${VORDER.filter(v => f.coverage.last[v]).map(v => `<span style="width:${f.coverage.last[v] / Math.max(1, f.coverage.total) * 100}%;background:${vcol(v)}"></span>`).join("")}</div></span><span style="width:40px;text-align:right">${f.coverage.tested}</span></div>
@@ -595,7 +594,7 @@ async function showIntelFeature(project, name){
   const b = r.brief, tps = b.test_points || [];
   const tested = tps.filter(t => t.coverage?.last).length;
   el.innerHTML = `
-    <div class="row" style="margin:0 0 10px"><a href="#intel/${encodeURIComponent(project)}">← ${esc(project)} 需求情报</a><span class="sp" style="flex:1"></span>
+    <div class="row" style="margin:0 0 10px"><a href="#intel/${encodeURIComponent(project)}">← ${esc(project)} 功能库</a><span class="sp" style="flex:1"></span>
       <a href="#ledger" onclick="LG.f={project:${jsq(project)},feature:${jsq(b.name)}}">这个功能的测试台账</a><a href="#settings/features" onclick="FE.project=${jsq(project)};FE.name=${jsq(b.name)}">编辑说明书</a></div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(b.title || b.name)}</b><span class="pill ${b.status === "confirmed" ? "ok" : "gray"}">${esc(b.status || "草稿")}</span><span class="hint mono">${esc(b.name)}</span></div>
       <div style="margin-top:6px;white-space:pre-wrap">${linkify(b.doc || "")}</div>
@@ -912,7 +911,7 @@ async function openFeature(){
   const r = await GET(`/api/feature?project=${encodeURIComponent(FE.project)}&name=${encodeURIComponent(FE.name)}`); if(!r.ok) return;
   let obj = null; try{ obj = JSON.parse(r.text); }catch(e){}
   const tps = obj?.test_points || [];
-  $("#feBody").innerHTML = `<h2>${esc(FE.name)}<span class="sp"></span><a href="#intel/${encodeURIComponent(FE.project)}/${encodeURIComponent(FE.name)}">在需求情报里查看</a></h2>
+  $("#feBody").innerHTML = `<h2>${esc(FE.name)}<span class="sp"></span><a href="#intel/${encodeURIComponent(FE.project)}/${encodeURIComponent(FE.name)}">在功能库里查看</a></h2>
     <div class="hint mono" style="margin-bottom:8px">${esc(r.path)}</div>
     ${r.error ? `<div class="toast bad" style="box-shadow:none">${esc(r.error)}</div>` : ""}
     ${tps.length ? `<h3 style="font-size:13px;margin:6px 0">测试点确认（填确认人 = 这条期望可以判通过 / 失败）</h3><table><tr><th>测试点</th><th>期望</th><th style="width:160px">确认人</th></tr>${tps.map((t, i) => `<tr><td><b>${esc(t.title)}</b><div class="hint mono">${esc(t.id)}</div></td><td>${renderVal(t.expect)}</td><td><input type="text" data-tp="${i}" value="${esc(t.confirmed_by || "")}" placeholder="策划 / QA 名字" style="width:100%"></td></tr>`).join("")}</table>
@@ -989,7 +988,16 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
 const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], released:["已上线","ok"]};
-const BRIEF_SRC = {version:["本版本情报","ok"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
+const BRIEF_SRC = {version:["本版本情报","ok"], inherit:["沿用老情报","gray"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
+const JKIND = {test: "执行测试", brief: "生成需求情报", refresh: "按最新代码刷新情报"};
+// 需求情报来源：本版本写的 / 沿用某个老版本的 / 沿用基础说明书（合入到哪个版本）/ 沿用并按最新代码刷新过
+function briefPill(q){
+  if(q.brief === "version" && q.carried_from) return `<span class="pill ok" title="本版本没改动，沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} 的期望，已按最新代码刷新入口 / UI 路径 / GM / 探针">沿用 ${esc(q.carried_from === "base" ? "基础说明书" : q.carried_from)} · 已刷新</span>`;
+  if(q.brief === "inherit") return `<span class="pill gray" title="本版本没写这个需求的情报，自动沿用最近一个写过它的版本">沿用 ${esc(q.brief_from)} 情报</span>`;
+  if(q.brief === "base") return `<span class="pill gray" title="本版本和之前的版本都没写这个需求的情报，用基础说明书">沿用基础说明书${q.brief_from ? `（${esc(q.brief_from)}）` : ""}</span>`;
+  const [sl, sk] = BRIEF_SRC[q.brief] || [q.brief, "gray"];
+  return `<span class="pill ${sk}">${esc(sl)}</span>`;
+}
 const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
 const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: ""};
 const vtKey = (f, id) => f + "\u0001" + id;
@@ -1032,7 +1040,9 @@ function renderVersion(){
   $("#vtBody").innerHTML = `
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
       <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
-      <span style="flex:1"></span><button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+      <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief)).map(q => q.name);
+        return n.length ? `<button onclick='vtRefreshJob(${JSON.stringify(n).replace(/'/g, "&#39;")})' title="本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针">刷新沿用的情报（${n.length}）</button>` : ""; })()}
+      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="版本上线后，把本版本的情报合入基础说明书">${v.merged_at ? `已合入基础情报（${esc(v.merged_at)}）` : "合入基础情报"}</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
       <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
       ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
     <div class="kpis">
@@ -1058,7 +1068,6 @@ function renderVersion(){
   vtDevices();
 }
 function vtReqCard(q){
-  const [sl, sk] = BRIEF_SRC[q.brief] || [q.brief, "gray"];
   const tps = q.test_points || [], keys = tps.map(t => vtKey(q.name, t.id)), ns = keys.filter(k => VT.sel.has(k)).length;
   const last = {}; let tested = 0; tps.forEach(t => { if(t.last){ tested++; last[t.last.verdict] = (last[t.last.verdict] || 0) + 1; } });
   const basis = {}; tps.forEach(t => basis[t.basis] = (basis[t.basis] || 0) + 1);
@@ -1067,14 +1076,15 @@ function vtReqCard(q){
     <div class="row" style="margin:0;align-items:flex-start">
       <input type="checkbox" style="margin-top:4px" ${tps.length ? "" : "disabled"} ${ns && ns === keys.length ? "checked" : ""} onchange="vtSelReq(${jsq(q.name)}, this.checked)" title="选这个需求的全部用例">
       <div style="flex:1;min-width:0"><div class="row" style="margin:0"><a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}"><b>${esc(q.title || q.name)}</b></a><span class="hint mono">${esc(q.name)}</span>
-        <span class="pill ${sk}">${esc(sl)}</span>${q.jira ? `<span class="pill gray">${esc(q.jira)}</span>` : ""}${q.owner ? `<span class="hint">策划 ${esc(q.owner)}</span>` : ""}</div>
+        ${briefPill(q)}${q.jira ? `<span class="pill gray">${esc(q.jira)}</span>` : ""}${q.owner ? `<span class="hint">策划 ${esc(q.owner)}</span>` : ""}</div>
         ${q.error ? `<div style="color:var(--bad)">${esc(q.error)}</div>` : ""}${q.note ? `<div class="hint">${esc(q.note)}</div>` : ""}
         ${q.brief === "missing" ? `<div class="hint" style="margin-top:4px">还没有需求情报和测试用例。</div>` : `
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:16px;margin-top:6px">
           <div><div class="hint">用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 探索 ${basis.explore || 0}</div>${basisBar(basis, 8)}</div>
           <div><div class="hint">本版本已测 ${tested} / ${tps.length}${last.fail ? ` · <span style="color:var(--v-fail)">失败 ${last.fail}</span>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</div>${stackBar(last, tps.length, 8)}</div></div>
         ${q.pending.length || q.inconsistencies.length ? `<div class="hint" style="margin-top:4px">${[q.pending.length && `<span style="color:var(--warn)">待确认字段 ${q.pending.length}</span>`, q.inconsistencies.length && `<span style="color:var(--v-fail)">不一致 ${q.inconsistencies.length}</span>`].filter(Boolean).join(" · ")}</div>` : ""}`}</div>
-      <div class="row" style="margin:0;flex-shrink:0">${q.brief !== "version" ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief === "base"})" title="让 AI 按需求文档生成这个版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "生成本版本情报"}</button>` : ""}
+      <div class="row" style="margin:0;flex-shrink:0">${["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="本版本没改动这个需求：按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">按最新代码刷新</button>` : ""}
+        ${q.brief !== "version" ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief !== "missing"})" title="本版本改动了这个需求：让 AI 按需求文档生成本版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "本版本有改动"}</button>` : ""}
         ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例" : `选择用例 ▾`}${ns ? `（${ns}）` : ""}</button>` : ""}
         <a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}">数据与报告 →</a></div></div>
     ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th><th>最近结论（本版本）</th></tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
@@ -1109,10 +1119,41 @@ async function vtStart(start){
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 async function vtBriefJob(name, title, hasBase){
-  if(!confirm(`让 AI 生成「${title}」在 ${VT.version} 的需求情报和测试用例？\n${hasBase ? "会以基础说明书为底，只改这个版本变化的部分；" : ""}写到版本目录里，生成后仍需策划确认期望值。`)) return;
+  if(!confirm(`让 AI 生成「${title}」在 ${VT.version} 的需求情报和测试用例？\n${hasBase ? "会以最近的情报为底，只改这个版本变化的部分；" : ""}写到版本目录里，生成后仍需策划确认期望值。`)) return;
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "brief", items: [{feature: name, title}], start: true}); if(!r.ok) return;
   if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+
+// 沿用的需求：按最新代码刷新「怎么操作」（入口 / UI 路径 / GM / 探针），期望和确认不动
+async function vtRefreshJob(names){
+  if(!names.length) return;
+  if(!confirm(`让 AI 按最新代码刷新 ${names.length} 个沿用需求的操作信息？\n只改入口、UI 路径、GM 造数、探针；期望值和确认不动。写成本版本的情报（标「已刷新」）。`)) return;
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "refresh", items: names.map(feature => ({feature})), start: true}); if(!r.ok) return;
+  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+// 版本上线后：把本版本的情报合入基础说明书（先看差异再确认）
+const MG_CH = {added: ["新增", "ok"], changed: ["修改", "warn"], replaced: ["替换", "warn"], deprecated: ["废弃", "gray"], superseded: ["被取代", "gray"]};
+async function vtMerge(){
+  const r = await GET(`/api/version/merge?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
+  const todo = r.items.filter(i => !i.skip), skip = r.items.filter(i => i.skip);
+  const dl = ds => ds.length ? `<table><tr><th>类型</th><th>内容</th><th>变化</th><th>确认</th></tr>${ds.map(d => { const [cl, ck] = MG_CH[d.change] || [d.change, "gray"];
+      return `<tr><td>${d.what === "field" ? "字段" : d.what === "probe" ? "探针" : "用例"}</td><td><b class="mono">${esc(d.key)}</b>${d.title ? `<div class="hint">${esc(d.title)}</div>` : ""}${d.old_id ? `<div class="hint">替换原用例 ${esc(d.old_id)}</div>` : ""}${d.by ? `<div class="hint">由 ${esc(d.by)} 取代</div>` : ""}</td>
+        <td><span class="pill ${ck}">${cl}</span>${d.old !== undefined ? `<div class="hint wrapcell">原：${esc(d.old)}</div>` : ""}${d.new !== undefined ? `<div class="hint wrapcell">新：${esc(d.new)}</div>` : ""}</td><td class="hint">${esc(d.confirm || "")}</td></tr>`; }).join("")}</table>` : `<div class="hint">和基础说明书一致，只记录合入版本</div>`;
+  openDrawer(`合入基础情报：${VT.project} ${VT.version}`, `
+    <div class="hint" style="margin-bottom:8px">把本版本写的需求情报合入基础说明书，之后的版本沿用时拿到的就是最新规则。值变了的字段 / 用例沿用本版本的确认状态（本版本没确认的要重新确认），值没变的保留原确认；
+      被改写或删除的老用例标「已废弃」，不物理删除。${r.status !== "released" ? `<b style="color:var(--warn)">本版本还没标「已上线」，通常上线后再合入。</b>` : ""}${r.merged_at ? `<br>上次合入：${esc(r.merged_at)}` : ""}</div>
+    ${todo.map(i => `<div class="card" style="margin-bottom:10px"><h2>${esc(i.title || i.name)}<span class="hint mono">　${esc(i.name)}</span>${i.new_base ? '<span class="pill ok">新功能，新建基础说明书</span>' : ""}${i.carried ? '<span class="pill gray">刷新过的沿用情报</span>' : ""}</h2>${i.new_base ? `<div class="hint">本版本新功能：整份情报成为基础说明书（${i.counts.fields} 个字段、${i.counts.test_points} 个用例）</div>` : dl(i.diffs)}</div>`).join("")}
+    ${r.others.map(o => `<div class="card" style="margin-bottom:10px"><h2>${esc(o.name)}<span class="hint">　其他功能里被本版本改写取代的用例</span></h2>${dl(o.diffs)}</div>`).join("")}
+    ${skip.length ? `<div class="hint">不合入：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
+    <div class="row" style="margin-top:12px"><button class="primary" ${todo.length ? "" : "disabled"} onclick="vtMergeApply()">确认合入 ${todo.length} 个需求</button><button onclick="closeDrawer()">取消</button></div>`, true);
+}
+async function vtMergeApply(){
+  if(!confirm("确认把这些改动写入基础说明书？（git 仓库里可以回退）")) return;
+  const r = await POST("/api/version/merge", {project: VT.project, version: VT.version}); if(!r.ok) return;
+  toast(`已合入 ${r.merged.length} 个需求${r.superseded_in.length ? `，并在 ${esc(r.superseded_in.join("、"))} 里标了被取代的用例` : ""}`, "ok", 6000);
+  closeDrawer(); loadVersion(true);
 }
 
 /* ---------- 版本清单编辑（策划） */
@@ -1267,7 +1308,10 @@ async function showJob(id){
     ${j.kind === "test" ? `<div class="card" style="margin-bottom:12px"><h2>进度 ${p.done} / ${p.total}<span class="sp"></span>${legendHtml()}</h2>${stackBar(p.counts, p.total, 12)}
       <table style="margin-top:10px"><tr><th>需求</th><th>用例</th><th>结论</th><th>时间</th></tr>${j.items.map(it => { const d = p.items[`${it.feature}/${it.id}`];
         return `<tr><td class="mono">${esc(it.feature)}</td><td>${esc(it.title || it.id)}<div class="hint mono">${esc(it.id)}</div></td><td>${d ? vpill(d.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td><td>${d ? fmtT(d.t) : ""}</td></tr>`; }).join("")}</table></div>`
-    : `<div class="card" style="margin-bottom:12px"><h2>要生成情报的需求</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b><span class="hint mono">${esc(g.write_to || "")}</span></div>`).join("")}</div>`}
+    : `<div class="card" style="margin-bottom:12px"><h2>${j.kind === "refresh" ? "要按最新代码刷新的需求" : "要生成情报的需求"}</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b>${g.base ? `<span class="pill gray">${g.base.kind === "version" ? "本版本已有情报" : g.base.kind === "inherit" ? `以 ${esc(g.base.from)} 情报为底` : "以基础情报为底"}</span>` : (j.kind === "brief" ? '<span class="pill">新功能</span>' : "")}${g.carried_from ? `<span class="pill gray">沿用 ${esc(g.carried_from === "base" ? "基础情报" : g.carried_from)}</span>` : ""}<span class="hint mono">${esc(g.write_to || "")}</span></div>`).join("")}</div>
+      ${j.kind === "brief" ? `<div class="card" style="margin-bottom:12px"><h2>补充的基础情报<span class="hint">　本需求改动 / 依赖的老功能还没有基础情报时，AI 先补上（草稿，待策划确认）</span></h2>${(j.generated_bases || []).length
+        ? `<table><tr><th>功能</th><th>用例</th><th></th></tr>${j.generated_bases.map(b => `<tr><td><b>${esc(b.title || b.name)}</b><div class="hint mono">${esc(b.name)}</div></td><td>${esc(b.test_points)}</td><td><a href="#intel/${encodeURIComponent(j.project)}/${encodeURIComponent(b.name)}">在功能库查看 →</a></td></tr>`).join("")}</table>`
+        : `<div class="hint">${active ? "AI 执行中，补出的基础情报会出现在这里。" : "这次没有需要补的基础情报。"}</div>`}</div>` : ""}`}
     <details class="card" style="margin-bottom:12px" ${j.status === "queued" && !j.runner ? "open" : ""}><summary style="cursor:pointer"><b>交给任意 Agent 的提示词</b><span class="hint">　没配「AI 启动命令」时，把它发给任何接了 device-qa MCP 的 Agent 领取执行</span></summary>
       <div class="row" style="margin:8px 0 0"><button onclick="navigator.clipboard.writeText($('#jobPrompt').textContent).then(() => toast('已复制', 'ok'))">复制</button>${r.agent_command ? "" : `<a href="#settings/global">去配置 AI 启动命令</a>`}</div>
       <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></details>
@@ -1314,7 +1358,7 @@ async function showJobs(project){
   el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row" style="margin:0">
       <select id="jlProject"><option value="">全部项目</option></select>
       <select id="jlStatus"><option value="">全部状态</option>${Object.entries(JSTAT).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
-      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option></select>
+      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option></select>
       <select id="jlVersion"><option value="">全部版本</option></select>
       <input type="text" id="jlText" class="grow" placeholder="搜索任务标题、任务号、需求名、执行者…">
       <span class="hint" id="jlCount"></span></div></div>
@@ -1353,7 +1397,7 @@ function renderJobs(){
   $("#jlBody").innerHTML = Object.keys(groups).sort().map(p => { const g = groups[p];
     const act = g.filter(j => ["queued","running"].includes(j.status)).length;
     return `<div class="card" style="margin-bottom:12px"><h2>${esc(p)}<span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
-        <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">需求情报</a></span></h2>
+        <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">功能库</a></span></h2>
       <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(j => jobRow(j)).join("")}</table></div>`; }).join("");
 }
 function jobRow(j, ver=true){
@@ -1364,7 +1408,7 @@ function jobRow(j, ver=true){
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">测试报告</a>`,
     ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("　");
-  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${test ? "" : " · 生成需求情报"}</div>
+  return `<tr><td><a href="${href}"><b>${esc(j.title)}</b></a><div class="hint mono">${esc(j.id)}${test ? "" : " · " + (JKIND[j.kind] || j.kind)}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
     <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>

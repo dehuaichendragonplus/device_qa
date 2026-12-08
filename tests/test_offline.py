@@ -1066,6 +1066,93 @@ class TestControlRoom(unittest.TestCase):
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
+    def test_version_inherit_refresh_merge(self):
+        """没改动的需求沿用最近版本的情报；「按最新代码刷新」任务拿到沿用的底稿；版本上线后合入基础说明书：变了的字段清确认、没变的保留、改写的用例替换 / 取代。"""
+        import shutil as sh
+        d = os.path.join(TMP, "merge_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            fd = os.path.join(d, "features", "demo")
+            os.makedirs(fd, exist_ok=True)
+            def w(p, o):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(o, f, ensure_ascii=False)
+            def r(p):
+                with open(p, encoding="utf-8") as f:
+                    return json.load(f)
+            w(os.path.join(fd, "shop.json"), {"title": "商店", "doc": "基础", "rule": {"value": "7 天", "source": "requirement", "confirmed_by": "策划甲"},
+                                              "reward": {"value": 100, "source": "requirement", "confirmed_by": "策划乙"},
+                                              "test_points": [{"id": "shop_open", "title": "能打开", "confirmed_by": "策划甲"}, {"id": "shop_old", "title": "老规则"}]})
+            w(os.path.join(fd, "home.json"), {"title": "大厅", "test_points": [{"id": "home_xmas", "title": "圣诞入口"}, {"id": "home_keep", "title": "签到"}]})
+            for v, st in (("1.0.0", "released"), ("1.1.0", "testing")):
+                self.assertEqual(self.post("/api/version", {"project": "demo", "version": v, "create": True, "data": {"status": st, "requirements": [{"name": "shop"}]}})[0], 200)
+            w(os.path.join(fd, "versions", "1.0.0", "shop.json"), {
+                "title": "商店", "doc": "1.0.0 改成 5 天", "touches": {"keywords": ["圣诞"]},
+                "rule": {"value": "5 天", "source": "requirement"}, "reward": {"value": 100, "source": "requirement"},
+                "test_points": [{"id": "shop_open", "title": "能打开"}, {"id": "shop_new", "title": "新规则", "note": "由 shop/shop_old 改写：天数变了"},
+                                {"id": "shop_home", "title": "圣诞入口（新）", "note": "由 home/home_xmas 改写"}]})
+            # 1.1.0 没写 shop 情报：沿用 1.0.0 的
+            st, v = self.get("/api/version?project=demo&version=1.1.0")
+            q = v["requirements"][0]
+            self.assertEqual((q["brief"], q["brief_from"]), ("inherit", "1.0.0"))
+            b = self.ai("feature_brief", project="demo", name="shop", version="1.1.0")
+            self.assertEqual((b["source"]["kind"], b["fields"]["rule"]["value"]), ("inherit", "5 天"))
+            # 按最新代码刷新：底稿是沿用的那份，写到本版本
+            st, jr = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "kind": "refresh", "items": [{"feature": "shop"}]})
+            self.assertEqual(st, 200, jr)
+            g = self.ai("qa_job", op="get", job_id=jr["job"]["id"])["groups"][0]
+            self.assertTrue(g["source_path"].endswith(os.path.join("versions", "1.0.0", "shop.json")))
+            self.assertEqual(g["carried_from"], "1.0.0")
+            self.assertTrue(g["write_to"].endswith(os.path.join("versions", "1.1.0", "shop.json")))
+            self.post("/api/job/cancel", {"id": jr["job"]["id"]})
+            # 生成情报任务：告诉 AI 基础情报写到哪、已有哪些；AI 补出来的基础情报（generated_by_job）在任务详情里列出
+            st, jb = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "kind": "brief", "items": [{"feature": "shop"}, {"feature": "brandnew"}]})
+            bj = self.ai("qa_job", op="get", job_id=jb["job"]["id"])
+            self.assertEqual(bj["base_dir"], fd)
+            self.assertIn("home", [f["name"] for f in bj["base_features"]])
+            self.assertEqual({g["feature"]: (g["base"] or {}).get("kind") for g in bj["groups"]}, {"shop": "inherit", "brandnew": None})
+            self.assertTrue(any("先补基础情报" in x for x in bj["instructions"]))
+            w(os.path.join(fd, "bag.json"), {"title": "背包", "generated_by_job": jb["job"]["id"], "generated_for": "1.1.0", "test_points": [{"id": "bag_open"}]})
+            st, jd = self.get("/api/job?id=" + jb["job"]["id"])
+            self.assertEqual([(b["name"], b["test_points"]) for b in jd["job"]["generated_bases"]], [("bag", 1)])
+            self.assertNotIn("generated_by_job", self.ai("feature_brief", project="demo", name="bag")["fields"])
+            self.post("/api/job/cancel", {"id": jb["job"]["id"]})
+            # 合入预览
+            st, pv = self.get("/api/version/merge?project=demo&version=1.0.0")
+            self.assertEqual(st, 200, pv)
+            diffs = {(x["what"], x["key"]): x for x in pv["items"][0]["diffs"]}
+            self.assertEqual(diffs[("field", "rule")]["confirm"], "原确认作废，需重新确认")
+            self.assertNotIn(("field", "reward"), diffs)
+            self.assertEqual(diffs[("test_point", "shop_new")]["old_id"], "shop_old")
+            self.assertEqual(pv["others"][0]["diffs"][0]["key"], "home_xmas")
+            self.assertFalse(os.path.exists(os.path.join(fd, "shop.json.tmp")))
+            self.assertEqual(r(os.path.join(fd, "shop.json"))["rule"]["value"], "7 天")      # 预览不写盘
+            # 确认合入
+            st, res = self.post("/api/version/merge", {"project": "demo", "version": "1.0.0"})
+            self.assertEqual((st, res["merged"], res["superseded_in"]), (200, ["shop"], ["home"]))
+            base = r(os.path.join(fd, "shop.json"))
+            self.assertEqual((base["rule"]["value"], base["rule"].get("confirmed_by")), ("5 天", None))
+            self.assertEqual(base["reward"]["confirmed_by"], "策划乙")
+            self.assertEqual([t["id"] for t in base["test_points"]], ["shop_open", "shop_new", "shop_home"])
+            self.assertEqual(base["test_points"][0]["confirmed_by"], "策划甲")
+            self.assertEqual((base["updated_in"], base["doc"], len(base["history"])), ("1.0.0", "基础", 1))
+            self.assertNotIn("touches", base)
+            self.assertEqual([t["id"] for t in self.ai("feature_brief", project="demo", name="home")["test_points"]], ["home_keep"])
+            self.assertEqual(r(os.path.join(fd, "home.json"))["test_points"][0]["superseded_by"], "shop/shop_home")
+            # 合入后 1.1.0 沿用基础说明书（已合入到 1.0.0）；编辑版本清单不丢合入记录
+            st, v = self.get("/api/version?project=demo&version=1.1.0")
+            self.assertEqual((v["requirements"][0]["brief"], v["requirements"][0]["brief_from"]), ("base", "1.0.0"))
+            self.post("/api/version", {"project": "demo", "version": "1.0.0", "data": {"status": "released", "requirements": [{"name": "shop"}]}})
+            st, v = self.get("/api/version?project=demo&version=1.0.0")
+            self.assertTrue(v["version"]["merged_at"])
+            # 同一版本可再次合入（幂等：没有新差异）
+            st, pv = self.get("/api/version/merge?project=demo&version=1.0.0")
+            self.assertEqual(pv["items"][0]["diffs"], [])
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
     def test_lease_release_only_dead(self):
         S.acquire_lease("devLease", "tok-live", "demo")                               # 本进程持有：仍然有效
         st, r = self.post("/api/lease/release", {"serial": "devLease"})

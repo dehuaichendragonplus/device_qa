@@ -5,7 +5,9 @@
   - 设置里配了「AI 启动命令」（agent_command）时，控制台点「开始测试」会直接拉起这个 Agent 进程去领这个任务；
   - 进度 = 台账里带这个 job_id 的结论，控制台实时显示。
 
-两类任务：kind="test"（执行测试用例）、kind="brief"（让 AI 按需求文档生成这个版本的需求情报，写到 versions/<版本>/<需求>.json）。
+三类任务：kind="test"（执行测试用例）、kind="brief"（让 AI 按需求文档生成这个版本的需求情报，写到 versions/<版本>/<需求>.json）、
+kind="refresh"（本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM 造数 / 探针这些「怎么操作」的信息，期望和确认不动，
+写成本版本的情报，带 carried_from）。
 """
 import contextlib
 import json
@@ -24,7 +26,7 @@ import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
-KINDS = {"test": "执行测试", "brief": "生成需求情报"}
+KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报"}
 ACTIVE = ("queued", "running")
 
 
@@ -90,7 +92,7 @@ def _resolve_items(project, version, items, kind):
     out = []
     for it in items:
         feat = P.check_name("需求名", (it or {}).get("feature") or "")
-        if kind == "brief":
+        if kind in ("brief", "refresh"):
             out.append({"feature": feat, "title": it.get("title") or feat})
             continue
         try:
@@ -105,7 +107,7 @@ def _resolve_items(project, version, items, kind):
             if i not in tps:
                 raise JobError(f"需求 {feat} 没有测试用例 {i}")
             out.append({"feature": feat, "id": i, "title": tps[i].get("title") or i, "basis": tps[i].get("basis"),
-                        "brief": "version" if b.get("version") else "base"})
+                        "brief": (b.get("source") or {}).get("kind") or "base"})
     seen, uniq = set(), []
     for x in out:
         k = (x["feature"], x.get("id"))
@@ -206,18 +208,31 @@ def detail(job_id, with_points=True):
                 b = P.load_feature(j["project"], feat, j.get("version"))
                 want = {x.get("id") for x in its}
                 g["title"] = b.get("title")
-                g["brief_from"] = "本版本需求情报" if b.get("version") else "基础说明书"
+                src = b.get("source") or {}
+                g["brief_from"] = {"version": "本版本需求情报", "inherit": f"沿用 {src.get('from')} 的需求情报", "base": "基础说明书"}.get(src.get("kind"), "基础说明书")
                 g["test_points"] = [tp for tp in b.get("test_points") or [] if tp.get("id") in want]
                 # 完整情报：规则、入口、造数（GM）、探针、日志、BI、已知限制、不一致……执行前通读，期望以它为准
                 g["brief"] = {k: v for k, v in b.items() if k not in ("test_points", "touches", "rule")}
                 g["brief"]["test_point_ids"] = [tp.get("id") for tp in b.get("test_points") or []]
             except Exception as e:  # noqa: BLE001
                 g["error"] = str(e)
-        if j["kind"] == "brief":
+        if j["kind"] in ("brief", "refresh"):
             vd = P.version_home(j["project"], j["version"]) if j.get("version") else None
             g["write_to"] = os.path.join(vd, feat + ".json") if vd else None
+        if j["kind"] == "brief":
+            src = P.resolve_feature(j["project"], feat, j.get("version"))
+            g["base"] = {"kind": src["kind"], "from": src.get("from"), "path": src["path"]} if src else None
+        if j["kind"] == "refresh":
+            src = P.resolve_feature(j["project"], feat, j.get("version"))
+            if src:   # 刷新的底稿：沿用的那份情报（最近版本的或基础说明书）
+                g["source_path"] = src["path"]
+                g["carried_from"] = src.get("from") if src["kind"] == "inherit" else (src.get("carried_from") or "base")
         feats.append(g)
     out = {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    if j["kind"] == "brief":   # 补基础情报用：写到哪、已经有哪些
+        out["base_dir"] = base_dir(j["project"])
+        out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
+        out["generated_bases"] = generated_bases(j)
     if with_points and j["kind"] == "test" and j.get("version"):
         try:   # 版本背景：本版本的标题、需求文档、需求清单
             m = P.load_version(j["project"], j["version"])
@@ -230,16 +245,47 @@ def detail(job_id, with_points=True):
     return out
 
 
+def base_dir(project):
+    """基础情报（功能说明书）写到哪个目录：项目已有说明书的那个 features/<项目>/。"""
+    ds = P.feature_dirs(project)
+    return next((d for d in ds if os.path.isdir(d)), ds[0] if ds else None)
+
+
+def generated_bases(j):
+    """这个生成情报任务顺带补出来的基础情报（generated_by_job = 任务 id）。"""
+    out = []
+    for f in P.list_features(j["project"]):
+        raw = P._read_json(f["path"]) if f.get("path") else {}
+        if raw.get("generated_by_job") == j["id"]:
+            out.append({"name": f["name"], "title": f.get("title"), "path": f["path"], "test_points": sum((f.get("test_points") or {}).values())})
+    return out
+
+
 def instructions(j):
+    if j["kind"] == "refresh":
+        return [f"这是「按最新代码刷新情报」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求本版本没有改动，沿用老情报；"
+                "只按最新代码 / 预制体刷新「怎么操作」的信息，不改「应该怎样」。",
+                "逐个需求：读 source_path（沿用的老情报）整份复制，写到 write_to，加字段 carried_from（取返回里的 carried_from）和 refreshed（今天日期）。",
+                "可以改（按最新代码 / 预制体 / GM 面板核对，改了的在 doc 末尾写一句「<版本> 按最新代码刷新：改了什么」）："
+                "entry / in_level_ui 等入口和 UI 节点路径、setup 造数步骤（GM 成员名）、probes 探针反射链、test_points 里 steps / observe 的 UI 路径、GM、探针名。",
+                "不许改：开启条件、规则、数值、奖励等期望字段的 value / source / ref / confirmed_by，test_points 的 expect / confirmed_by / id。"
+                "发现代码行为和期望对不上，不改期望，写进 inconsistencies（只列事实：需求 / 配置 / 代码各自是什么）。",
+                "UI 路径、GM 成员有设备时可以 session_open 后用 ui_tree / gm_list 真机核对，没有设备就按代码和预制体改，并在 doc 注明「未真机核对」。",
+                "全部写完调 qa_job(op='finish', summary=…) 说明每个需求改了哪些操作信息、发现了哪些不一致。"]
     if j["kind"] == "brief":
         return [f"这是「生成需求情报」任务：项目 {j['project']} 版本 {j.get('version')}，逐个需求写需求情报（格式同功能说明书）。",
                 f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
                 "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
-                "已有基础说明书的需求：以基础说明书为底，只改本版本变化的部分。",
+                "已有情报的需求（groups[].base 不为空）：以 feature_brief(project, 需求, version) 返回的情报为底，只改本版本变化的部分；本版本删掉的玩法对应的老用例 id 写进 removes。",
+                f"先补基础情报（必做）：本需求改动或依赖的老功能（玩法、界面、系统、活动），在 base_features 里没有的，先按同一个 skill 给它生成基础情报，"
+                f"写到 base_dir/<功能名>.json。基础情报描述上一次发版时的样子：期望照样只取需求文档 / 配置表；读代码优先用上一个发版 tag 的版本（git tag / git log），"
+                f"拿不到就用当前代码，并在 doc 注明「按当前代码生成，可能已含 {j.get('version')} 的改动，待核对」。status=draft、confirmed_by 留空，"
+                f"加 generated_by_job='{j['id']}'、generated_for='{j.get('version')}'。本需求本身是全新功能的不用补（版本上线合入时自动成为基础情报）。"
+                "补完再做下面的跨版本影响扫描，这样才扫得到这些老功能的用例。",
                 f"跨版本影响（必做）：每个需求情报写 touches（改动的配置表 / UI 路径 / 成员 / 关键词），再调 feature_list(project='{j['project']}', version='{j.get('version')}', impact=true)；"
                 "真会受本版本改动影响的老用例，按本版本规则改写后直接加进本版本该需求的 test_points（note 写由哪条老用例改写、为什么），"
                 "和本版本冲突的老规则写进 inconsistencies。不改基础说明书和其他版本的情报。",
-                "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些、哪些字段待策划确认。"]
+                "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些版本情报、补了哪些基础情报、哪些字段待策划确认。"]
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",
             f"先 guide(topic='feature_test') 看测试流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
@@ -309,7 +355,7 @@ def state(j):
 
 # ---------------------------------------------------------------- 拉起 Agent
 def prompt(j):
-    what = "生成需求情报" if j["kind"] == "brief" else "执行测试"
+    what = KINDS.get(j["kind"], "执行测试")
     return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}"
             + (f"，版本 {j['version']}" if j.get("version") else "") + f"，{len(j['items'])} 项），严格按返回的 instructions 逐条执行，"
             "每个测试用例用 qa_record 记录结论，最后 qa_job(op=\"finish\") 收尾。不要问我问题；遇到需要人处理的（锁屏、没有设备、没有依据）"

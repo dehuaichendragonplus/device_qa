@@ -291,7 +291,8 @@ def load(name_or_path, _seen=None):
 #   test_points：结构化测试点列表，每条 {id, title, kind, setup, steps, observe, expect, ref, confirmed_by, note}，
 #                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；否则 explore）。
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
-_FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version")
+_FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version",
+                 "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for")   # 来历 / 合并记录，不是要确认的字段
 _FEATURE_SPECIAL = ("test_points", "probes", "touches")
 FEATURE_RULE = ("期望值判据分三级：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
@@ -526,8 +527,12 @@ def load_version(project, version):
                 if not r.get("name"):
                     continue
                 check_name("需求名", r["name"])
-                vp = os.path.join(d, r["name"] + ".json")
-                r["brief"] = "version" if os.path.isfile(vp) else "base" if _base_feature_path(project, r["name"]) else "missing"
+                src = resolve_feature(project, r["name"], raw.get("version") or version)
+                r["brief"] = src["kind"] if src else "missing"
+                if src and src.get("from"):
+                    r["brief_from"] = src["from"]
+                if src and src["kind"] == "version" and src.get("carried_from"):
+                    r["carried_from"] = src["carried_from"]
                 reqs.append(r)
             return {**raw, "version": raw.get("version") or version, "project": project, "path": p, "dir": d, "requirements": reqs}
     raise FileNotFoundError(f"项目 {project} 没有版本 {version}（查过 {', '.join(version_dirs(project, version))}）")
@@ -541,11 +546,68 @@ def _base_feature_path(project, name):
     return None
 
 
-def load_feature(project, name, version=None):
-    """读功能说明书。给了 version 时先找该版本目录里的同名需求情报，没有再用基础说明书。"""
+def _read_json(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            x = json.load(f)
+        return x if isinstance(x, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _vless(a, b):
+    try:
+        return _version_key(a) < _version_key(b)
+    except TypeError:
+        return str(a) < str(b)
+
+
+def _version_names(project):
+    names = set()
+    for d in version_dirs(project):
+        if os.path.isdir(d):
+            names |= {v for v in os.listdir(d) if os.path.isfile(os.path.join(d, v, "version.json"))}
+    try:
+        return sorted(names, key=_version_key, reverse=True)
+    except TypeError:
+        return sorted(names, reverse=True)
+
+
+def resolve_feature(project, name, version=None):
+    """某个版本测某个需求时用哪份情报：
+      1. 本版本目录里的需求情报（kind=version；按最新代码刷新过的沿用情报带 carried_from）；
+      2. 否则沿用：比本版本早的版本里最近一次写过它的情报（kind=inherit，from=那个版本），
+         但基础说明书已经合入了同一版本或更新的改动（updated_in ≥ 那个版本且 ≤ 本版本）时用基础说明书；
+      3. 都没有：基础说明书（kind=base，from=它合入到的版本 updated_in）；再没有返回 None。"""
     check_name("功能名", name)
-    cands = [os.path.join(d, name + ".json") for d in version_dirs(project, version)] if version else []
-    cands += [os.path.join(d, name + ".json") for d in feature_dirs(project)]
+    if version:
+        for d in version_dirs(project, version):
+            p = os.path.join(d, name + ".json")
+            if os.path.isfile(p):
+                return {"kind": "version", "path": p, "version": version, "carried_from": _read_json(p).get("carried_from")}
+    base = _base_feature_path(project, name)
+    base_in = _read_json(base).get("updated_in") if base else None
+    if version:
+        for vv in _version_names(project):   # 新 → 旧（只看目录，不加载版本清单，免得和 load_version 互相递归）
+            if not _vless(vv, version):
+                continue
+            for d in version_dirs(project, vv):
+                p = os.path.join(d, name + ".json")
+                if os.path.isfile(p):
+                    if base and base_in and not _vless(base_in, vv) and not _vless(version, base_in):
+                        return {"kind": "base", "path": base, "from": base_in}
+                    return {"kind": "inherit", "path": p, "from": vv}
+    if base:
+        return {"kind": "base", "path": base, "from": base_in}
+    return None
+
+
+def load_feature(project, name, version=None):
+    """读功能说明书。给了 version 时按 resolve_feature 的顺序：本版本情报 → 最近一个早版本的情报 → 基础说明书。
+    标了 deprecated 的测试用例（被后续版本取代 / 删掉的玩法）不返回。"""
+    check_name("功能名", name)
+    src = resolve_feature(project, name, version)
+    cands = [src["path"]] if src else []
     for p in cands:
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
@@ -563,7 +625,7 @@ def load_feature(project, name, version=None):
                 by_basis["unconfirmed" if basis == "plain" else basis].append(k)
             points = []
             for tp in raw.get("test_points") or []:
-                if isinstance(tp, dict):
+                if isinstance(tp, dict) and not tp.get("deprecated"):
                     points.append({**tp, "basis": _point_basis(tp)})
             count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "explore")}
             warnings = _config_refs_check(project, raw)
@@ -573,8 +635,11 @@ def load_feature(project, name, version=None):
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
                     "touches": raw.get("touches") or {},
                     "config_warnings": warnings, "rule": FEATURE_RULE,
-                    "version": version if version and os.path.dirname(p) in version_dirs(project, version) else None}
-    raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(os.path.dirname(c) for c in cands)}）")
+                    "version": version if src["kind"] == "version" else None,
+                    "source": {k: src.get(k) for k in ("kind", "from", "carried_from") if src.get(k)},
+                    "updated_in": raw.get("updated_in")}
+    looked = version_dirs(project, version) + feature_dirs(project) if version else feature_dirs(project)
+    raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(looked)}）")
 
 
 if __name__ == "__main__":

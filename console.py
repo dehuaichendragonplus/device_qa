@@ -35,6 +35,7 @@ import settings as SET  # noqa: E402
 import wireless as W  # noqa: E402
 import jobs as J  # noqa: E402
 import report as RP  # noqa: E402
+import basemerge as BM  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
@@ -276,7 +277,7 @@ def intel_project(project):
                     incons.append({"feature": b["name"], "title": b.get("title"), "item": it})
             elif v.get("basis") in ("unconfirmed", "plain"):
                 pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
-        feats.append({"name": b["name"], "title": b.get("title"), "status": b.get("status"), "doc": (b.get("doc") or "")[:240],
+        feats.append({"name": b["name"], "title": b.get("title"), "status": b.get("status"), "updated_in": b.get("updated_in"), "doc": (b.get("doc") or "")[:240],
                       "is_map": b["name"] == "app_map", "fields_total": len([k for k in fields if not k.endswith("_doc")]),
                       "confirmed": len(b.get("confirmed") or []), "config": len(b.get("config") or []),
                       "unconfirmed": len(b.get("unconfirmed") or []), "tp_basis": b.get("test_point_basis") or {},
@@ -564,11 +565,13 @@ def version_save(project, version, data, create=False):
         if r["name"] in [x["name"] for x in reqs]:
             raise ApiError(f"需求 {r['name']} 重复了")
         reqs.append(r)
+    keep = {}
     try:
         cur = P.load_version(project, version)
         if create:
             raise ApiError(f"版本 {version} 已存在", 409)
         path = cur["path"]
+        keep = {k: cur[k] for k in ("merged_at", "merged_features") if cur.get(k)}   # 合入基础说明书的记录不随编辑丢
     except FileNotFoundError:
         if not create:
             raise ApiError("没有这个版本", 404)
@@ -583,7 +586,7 @@ def version_save(project, version, data, create=False):
         os.makedirs(os.path.dirname(path), exist_ok=True)
     obj = {"version": version, "title": data.get("title") or "", "status": data.get("status") or "planning",
            "release_date": data.get("release_date") or "", "doc": data.get("doc") or "", "requirements": reqs,
-           "updated": time.strftime("%Y-%m-%d %H:%M:%S")}
+           "updated": time.strftime("%Y-%m-%d %H:%M:%S")} | keep
     bak = _backup(path)
     tmp = _write_text(path, json.dumps(obj, ensure_ascii=False, indent=2))
     os.replace(tmp, path)
@@ -643,6 +646,16 @@ def _jw(fn, *a, **kw):
         raise ApiError(str(e))
 
 
+def merge_preview(project, version):
+    _need(project, "项目名"); _need(version, "版本号")
+    return _jw(BM.preview, project, version)
+
+
+def merge_apply(b):
+    project, version = _need(b.get("project"), "项目名"), _need(b.get("version"), "版本号")
+    return _jw(BM.apply, project, version, b.get("names") or None)
+
+
 def job_create(b):
     j = _jw(J.create, _need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
             b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台")
@@ -700,6 +713,7 @@ GET_ROUTES = {
     "/api/monitor": lambda q: monitor(),
     "/api/versions": lambda q: versions_list(_q1(q, "project")),
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
+    "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
     "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version"), "limit": _q1(q, "limit")}),
     "/api/job": lambda q: job_detail(_q1(q, "id")),
     "/api/report": report_get,
@@ -772,6 +786,7 @@ POST_ROUTES = {
     "/api/lease/release": lambda b: lease_release(b.get("serial") or ""),
     "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
     "/api/jobs": job_create,
+    "/api/version/merge": merge_apply,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},
     "/api/wifi/pair": lambda b: _w(W.pair, b.get("addr"), b.get("code")),
