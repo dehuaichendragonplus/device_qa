@@ -27,8 +27,9 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile as P  # noqa: E402
+import compat as C  # noqa: E402
 
-DOTNET = shutil.which("dotnet") or "/usr/local/share/dotnet/dotnet"
+DOTNET = shutil.which("dotnet") or (os.path.expandvars(r"%ProgramFiles%\dotnet\dotnet.exe") if C.IS_WIN else "/usr/local/share/dotnet/dotnet")
 DEFAULT_USINGS = ["System", "System.Linq", "System.Collections", "System.Collections.Generic", "UnityEngine"]
 WORK_DIR = os.path.join(os.path.expanduser("~"), ".cache", "device_qa_snippets")
 
@@ -143,7 +144,7 @@ def compile_snippet(code, prof, platform="android"):
     with open(os.path.join(d, "Snippet.cs"), "w", encoding="utf-8") as f:
         f.write(src)
     r = subprocess.run([DOTNET, "build", "-c", "Release", "-nologo", "-v", "q", "-o", os.path.join(d, "out")],
-                       cwd=d, capture_output=True, text=True, timeout=300)
+                       cwd=d, capture_output=True, **C.TEXT, timeout=300)
     dll = os.path.join(d, "out", name + ".dll")
     if r.returncode != 0 or not os.path.isfile(dll):
         errs = [ln for ln in (r.stdout + r.stderr).splitlines() if "error" in ln]

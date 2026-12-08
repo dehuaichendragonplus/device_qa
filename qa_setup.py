@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""QA / 策划机器的一键安装与更新：配置仓库（项目配置 + 功能说明书 + 配置表）+ 注册 MCP。
+"""QA / 策划机器的一键安装与更新：配置仓库（项目配置 + 功能说明书 + 配置表）+ 通用 MCP 配置。
 
-    python3 qa_setup.py install <配置仓库地址> [--name 目录名] [--no-register] [--force-register]
+    python3 qa_setup.py install <配置仓库地址> [--name 目录名] [--register claude|codex …] [--force-register]
         克隆配置仓库到 $DEVICE_QA_HOME/profile-repos/<目录名>（已存在就拉取），检查 adb / Python，
-        并把 device-qa 注册成 Claude Code 的 MCP 服务（user 作用域，在哪个目录开 Claude Code 都能用）。
+        生成通用 MCP 配置 $DEVICE_QA_HOME/mcp.json（标准 stdio 服务，任何支持 MCP 的 Agent 都能接）；
+        --register 只是便利：顺手用 claude / codex 自己的命令行注册，不依赖任何一个 Agent。
+    python3 qa_setup.py mcp-config
+        只生成并打印通用 MCP 配置。
     python3 qa_setup.py update [--no-tool]
         拉取本工具和所有配置仓库（只快进，有本地改动或分叉时报出来不硬改）。
     python3 qa_setup.py status
-        看配置仓库版本、上次拉取时间、能测哪些项目、MCP 是否已注册。
+        看配置仓库版本、上次拉取时间、能测哪些项目、MCP 服务命令与各 Agent 的注册情况。
 
 配置仓库的约定：每个项目一个一级子目录，里面有 .device-qa-root 标记和 profiles/（见 profile.py）。
 默认目录下的仓库会被自动发现，不需要再设 DEVICE_QA_PROFILES。
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -21,13 +25,14 @@ import sys
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOL_DIR)
 import profile as P  # noqa: E402
+import compat as C  # noqa: E402
 
 MCP_NAME = "device-qa"
 
 
 def run(cmd, timeout=600, cwd=None):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        r = subprocess.run([C.exe(cmd[0])] + list(cmd[1:]), capture_output=True, **C.TEXT, timeout=timeout, cwd=cwd)
         return r.returncode, (r.stdout + r.stderr).strip()
     except FileNotFoundError:
         return 127, f"找不到命令 {cmd[0]}"
@@ -69,26 +74,79 @@ def check_env():
     return lines
 
 
-def mcp_registered():
-    if not shutil.which("claude"):
+def mcp_entry():
+    """标准 MCP stdio 服务描述（与具体 Agent 无关）：任何支持 MCP 的客户端都用这一条。"""
+    return {"command": sys.executable, "args": [os.path.join(TOOL_DIR, "mcp_server.py")]}
+
+
+def mcp_config_path():
+    return os.path.join(P.state_dir(), "mcp.json")
+
+
+def write_mcp_config():
+    """写 ~/.device-qa/mcp.json（通用的 mcpServers 格式），各 Agent 照抄或直接引用这个文件。"""
+    path = mcp_config_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cfg = {"mcpServers": {MCP_NAME: mcp_entry()}}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return path, cfg
+
+
+def _argv_str(argv):
+    if C.IS_WIN:
+        return subprocess.list2cmdline(argv)
+    import shlex
+    return " ".join(shlex.quote(x) for x in argv)
+
+
+def mcp_howto():
+    path, cfg = write_mcp_config()
+    e = mcp_entry()
+    cmd = _argv_str([e["command"], *e["args"]])
+    return "\n".join([
+        f"✓ 通用 MCP 配置已写到 {path}：",
+        json.dumps(cfg, ensure_ascii=False, indent=2),
+        "  把它加进你用的 Agent 的 MCP 配置（mcpServers 格式的客户端可直接合并这段），或在客户端里添加 stdio 服务：",
+        f"    {cmd}",
+        "  命令行注册（可选）：qa_setup.py install … --register claude / --register codex",
+    ])
+
+
+# 可选：通过各 Agent 自己的命令行注册。只是便利，不是依赖——不在表里的 Agent 用 mcp.json 手动接入即可。
+AGENTS = {
+    "claude": {"get": ["claude", "mcp", "get", MCP_NAME],
+               "add": lambda argv: ["claude", "mcp", "add", MCP_NAME, "-s", "user", "--", *argv],
+               "remove": [["claude", "mcp", "remove", MCP_NAME, "-s", sc] for sc in ("user", "local", "project")]},
+    "codex": {"get": ["codex", "mcp", "get", MCP_NAME],
+              "add": lambda argv: ["codex", "mcp", "add", MCP_NAME, "--", *argv],
+              "remove": [["codex", "mcp", "remove", MCP_NAME]]},
+}
+
+
+def mcp_registered(agent):
+    a = AGENTS[agent]
+    if not shutil.which(a["get"][0]):
         return None
-    code, out = run(["claude", "mcp", "get", MCP_NAME], timeout=30)
+    code, out = run(a["get"], timeout=30)
     return out if code == 0 else False
 
 
-def register(force):
-    cmd_add = ["claude", "mcp", "add", MCP_NAME, "-s", "user", "--", sys.executable, os.path.join(TOOL_DIR, "mcp_server.py")]
-    manual = " ".join(cmd_add)
-    if not shutil.which("claude"):
-        return f"· 没找到 claude 命令，请装好 Claude Code 后手动执行：\n    {manual}"
-    cur = mcp_registered()
+def register(agent, force):
+    a = AGENTS[agent]
+    e = mcp_entry()
+    cmd_add = a["add"]([e["command"], *e["args"]])
+    manual = _argv_str(cmd_add)
+    if not shutil.which(cmd_add[0]):
+        return f"· 没找到 {cmd_add[0]} 命令，跳过 {agent}；装好后可手动执行：\n    {manual}"
+    cur = mcp_registered(agent)
     if cur and not force:
-        return f"✓ MCP {MCP_NAME} 已注册（要改成指向本工具，加 --force-register）"
+        return f"✓ {agent}：MCP {MCP_NAME} 已注册（要改成指向本工具，加 --force-register）"
     if cur and force:
-        for scope in ("user", "local", "project"):
-            run(["claude", "mcp", "remove", MCP_NAME, "-s", scope], timeout=30)
+        for rm in a["remove"]:
+            run(rm, timeout=30)
     code, out = run(cmd_add, timeout=60)
-    return f"✓ 已注册 MCP {MCP_NAME}（user 作用域）" if code == 0 else f"✗ 注册失败：{out}\n  可手动执行：{manual}"
+    return f"✓ {agent}：已注册 MCP {MCP_NAME}" if code == 0 else f"✗ {agent} 注册失败：{out}\n  可手动执行：{manual}"
 
 
 def print_projects():
@@ -118,8 +176,9 @@ def cmd_install(a):
         print(f"✗ {dest} 里没有项目（每个项目目录要有 {P.ROOT_MARKER} 和 profiles/），检查仓库地址")
     for line in check_env():
         print(line)
-    if not a.no_register:
-        print(register(a.force_register))
+    print(mcp_howto())
+    for agent in (a.register or []):
+        print(register(agent, a.force_register))
     print_projects()
 
 
@@ -153,8 +212,13 @@ def cmd_status(a):
             print("  ⚠ " + i["stale"])
     if not P.profile_repos():
         print("配置仓库：无")
-    reg = mcp_registered()
-    print("MCP：" + ("已注册" if reg else "未注册" if reg is False else "没找到 claude 命令"))
+    e = mcp_entry()
+    print(f"MCP 服务（stdio，任何 Agent 通用）：{_argv_str([e['command'], *e['args']])}")
+    print(f"通用配置：{mcp_config_path()}" + ("" if os.path.exists(mcp_config_path()) else "（未生成，运行 qa_setup.py mcp-config）"))
+    for agent in AGENTS:
+        reg = mcp_registered(agent)
+        if reg is not None:
+            print(f"  {agent}：" + ("已注册" if reg else "未注册"))
     print_projects()
 
 
@@ -164,13 +228,17 @@ def main(argv=None):
     i = sub.add_parser("install", help="克隆配置仓库并注册 MCP")
     i.add_argument("url")
     i.add_argument("--name", help="本地目录名，默认取仓库名")
-    i.add_argument("--no-register", action="store_true", help="不注册 MCP")
+    i.add_argument("--register", action="append", choices=sorted(AGENTS), metavar="AGENT",
+                   help=f"另外用该 Agent 的命令行注册 MCP（可重复；支持 {', '.join(sorted(AGENTS))}）。默认只生成通用配置 mcp.json")
+    i.add_argument("--no-register", action="store_true", help="（兼容旧参数，现在默认就不注册到任何 Agent）")
     i.add_argument("--force-register", action="store_true", help="已注册也重新注册成指向本工具")
     u = sub.add_parser("update", help="拉取工具和所有配置仓库")
     u.add_argument("--no-tool", action="store_true", help="只更新配置仓库")
     sub.add_parser("status", help="看版本与能测的项目")
+    sub.add_parser("mcp-config", help="生成并打印通用 MCP 配置（接入任意 Agent 用）")
     a = ap.parse_args(argv)
-    {"install": cmd_install, "update": cmd_update, "status": cmd_status}[a.cmd](a)
+    {"install": cmd_install, "update": cmd_update, "status": cmd_status,
+     "mcp-config": lambda _: print(mcp_howto())}[a.cmd](a)
 
 
 if __name__ == "__main__":

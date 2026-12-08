@@ -16,7 +16,6 @@
 import atexit
 import collections
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -30,6 +29,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bridge as B  # noqa: E402
 import profile as P  # noqa: E402
+import compat as C  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_HOME") or "~/.device-qa"))
@@ -61,11 +61,11 @@ def _ensure_dirs():
 def _flock(name):
     _ensure_dirs()
     with open(os.path.join(STATE_DIR, name + ".lock"), "a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        C.lock_file(f)
         try:
             yield
         finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+            C.unlock_file(f)
 
 
 def _read_json(path, default):
@@ -84,15 +84,7 @@ def _write_json(path, obj):
 
 
 def _pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except (TypeError, ValueError):
-        return False
+    return C.pid_alive(pid)
 
 
 def _safe(serial):
@@ -172,7 +164,7 @@ def _bindable(port):
 def adb_forwards():
     """[(serial, 'tcp:本地', 'tcp:远端')]。没有 adb 返回空。"""
     try:
-        r = subprocess.run(["adb", "forward", "--list"], capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["adb", "forward", "--list"], capture_output=True, **C.TEXT, timeout=20)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return []
     out = []
@@ -219,7 +211,7 @@ def setup_forward(dev, port, device_port=B.PORT):
 def adb_devices():
     """[{serial, state, model, product, transport}]。"""
     try:
-        r = subprocess.run(["adb", "devices", "-l"], capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["adb", "devices", "-l"], capture_output=True, **C.TEXT, timeout=20)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return []
     out = []
@@ -245,7 +237,7 @@ def ios_devices():
     with tempfile.NamedTemporaryFile(suffix=".json") as tf:
         try:
             subprocess.run(["xcrun", "devicectl", "list", "devices", "--json-output", tf.name],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, **C.TEXT, timeout=30)
             data = json.load(open(tf.name, encoding="utf-8"))
         except Exception:  # noqa: BLE001
             return []

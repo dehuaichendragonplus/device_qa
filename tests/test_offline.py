@@ -690,8 +690,11 @@ class TestProfileRepoInstall(unittest.TestCase):
     def test_install_discover_update(self):
         P, Q = self.P, self.Q
         with contextlib.redirect_stdout(io.StringIO()):
-            Q.main(["install", self.origin, "--name", "team", "--no-register"])
+            Q.main(["install", self.origin, "--name", "team"])
         repo = os.path.join(P.default_repo_home(), "team")
+        with open(Q.mcp_config_path(), encoding="utf-8") as f:              # 默认生成通用 MCP 配置，不依赖任何 Agent
+            entry = json.load(f)["mcpServers"]["device-qa"]
+        self.assertEqual(entry["args"], [os.path.join(ROOT, "mcp_server.py")])
         self.assertEqual(P.profile_repos(), [repo])
         names = {p["name"]: p for p in P.list_projects()}
         self.assertIn("alpha", names)
@@ -728,6 +731,85 @@ class TestProfileRepoInstall(unittest.TestCase):
         self.assertIn("alpha", [p["name"] for p in r["projects"]])
         self.assertEqual(r["profile_repos"][0]["repo"], os.path.abspath(self.origin))
         self.assertNotIn("hint", r)                                  # 刚提交过、没有上游 → 不算过期
+
+
+class TestCompat(unittest.TestCase):
+    def test_pid_alive_and_lock(self):
+        import compat as C
+        self.assertTrue(C.pid_alive(os.getpid()))
+        p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+        self.assertFalse(C.pid_alive(p.pid))
+        self.assertFalse(C.pid_alive("x"))
+        with S._flock("compat_test"):
+            pass
+
+
+class TestConsole(unittest.TestCase):
+    """可视化控制台：HTTP 接口复用 MCP 工具；只接受本机、拒绝跨站。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import console
+        from http.server import ThreadingHTTPServer
+        cls.C = console
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), console.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.orig = S.Session._make_device
+        S.Session._make_device = lambda self: FakeDevice(self.serial)
+
+    @classmethod
+    def tearDownClass(cls):
+        S.Session._make_device = cls.orig
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def req(self, method, path, body=None, headers=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Content-Type": "application/json"} if body is not None else {}
+        h.update(headers or {})
+        c.request(method, path, None if body is None else json.dumps(body), h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def call(self, name, **a):
+        st, data = self.req("POST", "/api/call/" + name, a)
+        self.assertEqual(st, 200)
+        return json.loads(data)
+
+    def test_page_and_meta(self):
+        st, html = self.req("GET", "/")
+        self.assertEqual(st, 200); self.assertIn("device-qa 控制台".encode(), html)
+        st, meta = self.req("GET", "/api/meta")
+        names = {t["name"] for t in json.loads(meta)["tools"]}
+        self.assertTrue({"session_open", "shot_take", "sys_tap", "gm_list", "config_table"} <= names)
+
+    def test_session_flow(self):
+        self.assertIn("demo", [p["name"] for p in self.call("project_list")["result"]["projects"]])
+        o = self.call("session_open", project="demo", serial="devConsole", launch=False)
+        self.assertTrue(o["ok"], o)
+        sid = o["result"]["session_id"]
+        self.assertEqual(self.call("ui_state", session_id=sid)["result"]["stage"], "HallStage")
+        self.assertEqual(self.call("gm_list", session_id=sid, grep="AddItem")["result"]["count"], 1)
+        e = self.call("bridge_call", session_id=sid, cmd="storage", args={"op": "set", "path": "a", "value": 1})
+        self.assertFalse(e["ok"]); self.assertEqual(e["code"], "write_denied"); self.assertTrue(e["hint"])
+        self.assertTrue(self.call("sys_tap", session_id=sid, x=0.5, y=0.5)["ok"])
+        self.assertIn(sid, [s["session_id"] for s in self.call("session_list")["result"]["sessions"]])
+        self.assertTrue(self.call("session_close", session_id=sid)["ok"])
+
+    def test_security(self):
+        st, _ = self.req("POST", "/api/call/device_list", {}, {"Origin": "http://evil.example"})
+        self.assertEqual(st, 403)
+        st, _ = self.req("GET", "/", headers={"Host": "evil.example"})
+        self.assertEqual(st, 403)
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/call/device_list", "{}", {"Content-Type": "text/plain"})
+        self.assertEqual(c.getresponse().status, 415)
+        st, _ = self.req("GET", "/api/file?path=" + os.path.abspath(__file__))
+        self.assertEqual(st, 404)   # 会话产物目录之外的文件不给读
 
 
 if __name__ == "__main__":

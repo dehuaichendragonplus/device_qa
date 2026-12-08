@@ -43,12 +43,19 @@ def main():
 
     server = os.path.join(HERE, "mcp_server.py")
     skill = os.path.join(HERE, "skills", "feature-brief-draft")
-    print("\n在项目目录里注册 MCP（local 作用域；项目有自己的 06 速查等手册时加 -e DEVICE_QA_DOCS=目录）：")
-    print(f"  cd {shlex.quote(repo)} && claude mcp add device-qa -s local -- python3 {shlex.quote(server)}")
-    print("\n启用功能说明书 skill（可选）：")
-    print(f"  mkdir -p {shlex.quote(os.path.join(repo, '.claude', 'skills'))} && ln -sfn {shlex.quote(skill)} {shlex.quote(os.path.join(repo, '.claude', 'skills', 'feature-brief-draft'))}")
+    import json
+    print("\nMCP 服务（标准 stdio，任何支持 MCP 的 Agent 都能用；在项目目录里启动它会自动发现本项目配置）：")
+    print(json.dumps({"mcpServers": {"device-qa": {"command": sys.executable, "args": [server]}}}, ensure_ascii=False, indent=2))
+    print("  例：Claude Code 在项目目录里执行（其他 Agent 把上面这段加进各自的 MCP 配置）：")
+    print(f"  cd {q(repo)} && claude mcp add device-qa -s local -- {py} {q(server)}")
+    print("\n功能说明书草稿 skill（可选，Claude Code 的 skill 格式；其他 Agent 可把 SKILL.md 当提示词用）：")
+    link = os.path.join(repo, ".claude", "skills", "feature-brief-draft")
+    if win:
+        print(f"  mklink /J {q(link)} {q(skill)}")
+    else:
+        print(f"  mkdir -p {q(os.path.dirname(link))} && ln -sfn {q(skill)} {q(link)}")
     print("\n下一步：补全配置里的 probes / ui / hide / feature_scan，然后真机核对：")
-    print(f"  cd {shlex.quote(repo)} && python3 {shlex.quote(os.path.join(HERE, 'qa.py'))} --profile {a.name} doctor")
+    print(f"  cd {q(repo)} && {py} {q(os.path.join(HERE, 'qa.py'))} --profile {a.name} doctor")
 
 
 if __name__ == "__main__":

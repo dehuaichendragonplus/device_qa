@@ -1,7 +1,11 @@
 # device-qa：真机自动化测试 MCP 服务（通用）
 
-让 AI（Claude Code 等）在**真机**上测游戏：经 USB 连游戏内的 AutoTestBridge，看界面、点按、读数值、改 GM、截图、读 BI / 日志，
+让 AI 在**真机**上测游戏：经 USB 连游戏内的 AutoTestBridge，看界面、点按、读数值、改 GM、截图、读 BI / 日志，
 多项目、多设备、多个 AI 会话可以同时用。只依赖 Python 3 标准库（Pillow 可选，用于图像比对）。
+
+- **不绑定任何 Agent**：对外就是一个标准 MCP stdio 服务（`mcp_server.py`），Claude Code、Codex、Cursor 等任何支持 MCP 的 Agent 都能直接接入，见下文「接入任意 Agent」。
+- **可视化控制台**：`console.py` 在浏览器里看设备、实时看画面并点按 / 滑动、查 UI 树 / GM / 日志 / 探针 / BI / 存档 / 说明书 / 配置表，人工测试不需要 Agent。
+- **Windows 与 macOS 双平台**：文件锁、进程检测、子进程编码都走 `compat.py`，两边同一套代码。
 
 > 使用手册在 [`docs/`](docs/README.md)，MCP 设计与决策见 [`docs/09`](docs/09-MCP服务与多项目并发设计.md)。
 
@@ -15,15 +19,44 @@
 | **本仓库 `unity/`** | 游戏内桥 AutoTestBridge 的 Unity 包 `com.deviceqa.autotest-bridge`（C#，只在 `UNITY_EDITOR \|\| DEVELOPMENT_BUILD` 下编译，Release 包里不存在——发版前用 `release_scan.py` 再扫一遍）。和 MCP 服务同仓库，协议版本一起演进 |
 | **项目仓库**（游戏侧） | 在 `Packages/manifest.json` 引用桥包；写一个 `IGameAdapter`（项目名、Stage、就绪、状态快照、清场） |
 
+## 可视化控制台
+
+```bash
+python3 <device-qa>/console.py            # Windows：py <device-qa>\console.py
+```
+
+自动打开 `http://127.0.0.1:8765`（`--port` 改端口，`--no-browser` 不开浏览器）。左栏选项目、选设备、开会话；中间是画面（单击＝系统点按，按住拖动＝滑动，可自动刷新）；
+右栏是状态 / UI 树（点节点直接点击）/ GM（赋值、调用）/ 日志（正则过滤、追新）/ 数值·性能·时间 / BI·事件 / 存档对比 / 功能说明书 / 配置表 / 工具箱（按参数说明自动生成表单，覆盖全部 MCP 工具）/ 手册。
+
+- 控制台直接调用 MCP 服务的同一套工具：租约、端口、写操作门禁、还原栈完全一致；和 AI 的 MCP 会话互相可见，同一台设备不会被两边同时占用。
+- 只监听 127.0.0.1，拒绝跨站请求；写操作同样要勾「测试账号」。Ctrl+C 退出时自动结束本控制台开的会话并还原。
+
+## 接入任意 Agent
+
+MCP 服务是标准 stdio 进程，命令就是 `python3 <device-qa>/mcp_server.py`（Windows 用 Python 的完整路径）。通用配置（`mcpServers` 格式，多数客户端可直接合并）：
+
+```bash
+python3 <device-qa>/qa_setup.py mcp-config   # 生成并打印 ~/.device-qa/mcp.json
+```
+
+```json
+{"mcpServers": {"device-qa": {"command": "/path/to/python3", "args": ["/path/to/device-qa/mcp_server.py"]}}}
+```
+
+- 项目配置的查找：服务在项目仓库目录里启动时自动发现 `Tools/device_qa/profiles/`；Agent 不在项目目录里启动服务时，用配置仓库（`qa_setup.py install`）或在配置里加 `"env": {"DEVICE_QA_PROFILES": "<配置目录>"}`。
+- 有命令行的 Agent 可以顺手注册（只是便利，不是依赖）：`qa_setup.py install <配置仓库> --register claude --register codex`。
+- 配套的 `skills/feature-brief-draft` 是 Claude Code 的 skill 格式；其他 Agent 把其中 `SKILL.md` 当提示词用即可。
+
 ## QA / 策划机器：一键安装（配置仓库）
 
 多个项目的配置、功能说明书和配置表可以放在一个**配置仓库**里（每个项目一个子目录，含 `.device-qa-root` 标记和 `profiles/`；见 [`docs/05`](docs/05-执行器与配置参考.md) §3）。QA 不用克隆项目仓库：
 
 ```bash
 git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa
-python3 ~/device-qa/qa_setup.py install <配置仓库地址>   # 克隆到 ~/.device-qa/profile-repos/，检查 adb / Python，注册 MCP（user 作用域）
+python3 ~/device-qa/qa_setup.py install <配置仓库地址>   # 克隆到 ~/.device-qa/profile-repos/，检查 adb / Python，生成通用 MCP 配置（--register claude 等可选）
 python3 ~/device-qa/qa_setup.py update                    # 每次测试前：拉取工具和所有配置仓库（只快进）
-python3 ~/device-qa/qa_setup.py status                    # 版本、上次拉取、能测哪些项目
+python3 ~/device-qa/qa_setup.py status                    # 版本、上次拉取、能测哪些项目、MCP 服务命令
+python3 ~/device-qa/console.py                            # 可视化控制台（人工测试用）
 ```
 
 默认目录下的配置仓库自动发现，不用设环境变量；配置仓库里新加项目，QA `update` 一下就能测。`project_list` 会带上各配置仓库的版本和"过期"提示（落后远端或超过 24 小时没拉取）。
@@ -38,20 +71,20 @@ python3 ~/device-qa/qa_setup.py status                    # 版本、上次拉�
 "com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#bridge-v1.8.2"
 ```
 
-**Mac 侧**：要有 `adb`（Android）和 Python 3。
+**电脑侧（macOS / Windows）**：要有 `adb`（Android，放进 PATH）和 Python 3。Windows 下命令里的 `python3` 换成 `py` 或 Python 的完整路径。
 
 ```bash
 git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa   # 位置随意，下文记作 <device-qa>
 python3 <device-qa>/init_project.py /path/to/项目仓库 --name myproj --package com.company.myproj --adapter MyProj
 ```
 
-`init_project.py` 在项目仓库生成 `Tools/device_qa/profiles/myproj.json`（从 [`examples/project-template.json`](examples/project-template.json)），并打印下面这条注册命令：
+`init_project.py` 在项目仓库生成 `Tools/device_qa/profiles/myproj.json`（从 [`examples/project-template.json`](examples/project-template.json)），并打印通用 MCP 配置，以及 Claude Code 的注册命令示例：
 
 ```bash
-cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py
+cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py   # 示例：Claude Code；其他 Agent 用上面的通用配置
 ```
 
-- **零配置找项目**：MCP 服务由 Claude Code 在项目目录里拉起，会自动读当前 git 仓库的 `Tools/device_qa/profiles/`（或 `.device-qa/profiles/`）。
+- **零配置找项目**：MCP 服务由 Agent 在项目目录里拉起时，会自动读当前 git 仓库的 `Tools/device_qa/profiles/`（或 `.device-qa/profiles/`）。
 - **项目根**：配置里的路径（`config_tables`、`snippet.unity_project`、`feature_scan.*`）相对项目根。项目根 = 配置里的 `root`（相对配置文件目录）；没写就是配置文件所在的 git 仓库根。
 - 然后按项目实际补 `probes` / `ui` / `hide` / `feature_scan`，真机上跑 `python3 <device-qa>/qa.py --profile myproj doctor` 逐项核对表达式。
 - 时间偏移 / 埋点队列 / 事件总线 / 远程配置这几段跟项目用的 SDK 有关：多个项目共用一套 SDK 时写成框架层配置（[`examples/framework-template.json`](examples/framework-template.json)），项目配置 `extends` 它；否则直接写在项目配置里。
@@ -68,6 +101,7 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 | `DEVICE_QA_HOME` | 租约、端口表等进程间协调文件 | `~/.device-qa` |
 | `DEVICE_QA_OUT` | 会话产物（截图、`flow.jsonl`） | `$DEVICE_QA_HOME/out` |
 | `DEVICE_QA_PORT_BASE` | 按设备分配本地端口的起点 | `27200` |
+| `DEVICE_QA_CONSOLE_PORT` | 可视化控制台的端口 | `8765` |
 
 ## MCP 用法
 
@@ -107,6 +141,8 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 
 | 文件 | 作用 |
 |---|---|
+| `console.py` + `web/console.html` | 可视化控制台：本机 HTTP 服务 + 单页界面，直接复用 `mcp_server.py` 的工具 |
+| `compat.py` | Windows / macOS 兼容层：文件锁、进程存活检测、子进程 UTF-8 解码、命令路径解析 |
 | `mcp_server.py` | MCP 服务（stdio，只用标准库）：32 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
 | `session.py` | 会话层：设备租约（`~/.device-qa/leases/`）、按设备分配本地端口（`ports.json`）、清理串线转发、身份校验、写操作门禁、还原栈、操作流水；`attach_legacy` 给旧脚本占设备 |
 | `bridge.py` | `Device`（adb 设备层）、`IOSDevice`（pymobiledevice3 / devicectl / WebDriverAgent，**未实测**）、`Bridge`（桥协议 v1 客户端）、`image_diff`、`storage_diff` / `numeric_deltas` |
@@ -117,7 +153,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
 | `brief_report.py` | 功能说明书总览与待确认清单（Markdown，交策划 / QA 确认；[docs/11](docs/11-测试情报生成指南.md)） |
 | `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
-| `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、注册 MCP（install）；拉取工具与配置仓库（update）；看版本（status） |
+| `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、生成通用 MCP 配置（install / mcp-config，`--register` 可选注册到 claude / codex）；拉取工具与配置仓库（update）；看版本（status） |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
 | `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill；`subagent-brief.md` 是批量生成时子代理共用规则模板 |

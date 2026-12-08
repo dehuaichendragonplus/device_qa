@@ -17,6 +17,7 @@ import socket
 import subprocess
 import threading
 import time
+import compat as C  # noqa: E402
 
 PORT = 27183                      # 设备侧桥端口；也是单设备手工用时的本地端口默认值
 PACKAGE = None                   # 不内置任何项目的包名：一律从 profile 传 package（Device(package=prof["package"])）
@@ -38,7 +39,7 @@ class Device:
 
     def adb(self, *args, check=True, timeout=120):
         cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + list(args)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, **C.TEXT, timeout=timeout)
         if check and r.returncode != 0:
             raise RuntimeError(f"{' '.join(cmd)} 失败：{r.stderr.strip() or r.stdout.strip()}")
         return r.stdout
@@ -210,14 +211,14 @@ class IOSDevice:
 
     def _pmd(self, *args, check=True, timeout=120):
         cmd = ["pymobiledevice3"] + list(args) + (["--udid", self.udid] if self.udid else [])
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, **C.TEXT, timeout=timeout)
         if check and r.returncode != 0:
             raise RuntimeError(f"{' '.join(cmd)} 失败：{r.stderr.strip() or r.stdout.strip()}")
         return r.stdout
 
     def _devicectl(self, *args, check=True, timeout=300):
         cmd = ["xcrun", "devicectl"] + list(args)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, **C.TEXT, timeout=timeout)
         if check and r.returncode != 0:
             raise RuntimeError(f"{' '.join(cmd)} 失败：{r.stderr.strip() or r.stdout.strip()}")
         return r.stdout

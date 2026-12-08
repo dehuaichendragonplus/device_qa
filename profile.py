@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import time
+import compat as C  # noqa: E402
 
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.join(TOOL_DIR, "profiles")
@@ -32,7 +33,7 @@ _META = ("doc", "layer", "name", "extends", "root")
 def _git_top(path):
     d = path if os.path.isdir(path) else os.path.dirname(path)
     try:
-        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, **C.TEXT, timeout=10)
         return os.path.abspath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
     except Exception:  # noqa: BLE001
         return None
@@ -108,7 +109,7 @@ def repo_profile_dirs(repo):
 
 def _git(repo, *args, timeout=30):
     try:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, **C.TEXT, timeout=timeout)
         return r.stdout.strip() if r.returncode == 0 else None
     except Exception:  # noqa: BLE001
         return None

@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import zipfile
+import compat as C  # noqa: E402
 
 MARKERS = [b"Game.AutoTest", b"AutoTestBridge"]
 PORT = 27183
@@ -73,13 +74,13 @@ def scan_device(serial=None):
     hexport = f":{PORT:04X}"
     lines = []
     for p in ("/proc/net/tcp", "/proc/net/tcp6"):
-        r = subprocess.run(adb + ["shell", "cat", p], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(adb + ["shell", "cat", p], capture_output=True, **C.TEXT, timeout=30)
         for ln in r.stdout.splitlines()[1:]:
             cols = ln.split()
             if len(cols) > 3 and cols[1].upper().endswith(hexport) and cols[3] == "0A":
                 lines.append(f"{p}: {ln.strip()}")
     if not lines:
-        r = subprocess.run(adb + ["shell", "netstat", "-ltn"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(adb + ["shell", "netstat", "-ltn"], capture_output=True, **C.TEXT, timeout=30)
         lines = [ln.strip() for ln in r.stdout.splitlines() if f":{PORT}" in ln and "LISTEN" in ln]
     return bool(lines), lines
 
