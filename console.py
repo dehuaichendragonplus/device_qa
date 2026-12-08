@@ -96,7 +96,8 @@ def monitor():
             "stats": {"running": sum(1 for s in sessions if s["state"] == "running"),
                       "interrupted": sum(1 for s in sessions if s["state"] == "interrupted"),
                       "today": sum(1 for s in sessions if time.strftime("%Y%m%d", time.localtime(s.get("started") or 0)) == today),
-                      "agents_alive": sum(1 for a in agents if a.get("alive"))}}
+                      "agents_alive": sum(1 for a in agents if a.get("alive")),
+                      "ledger_sig": R.ledger_sig()}}
 
 
 def session_detail(sid, since_events=0, since_flow=0):

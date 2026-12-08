@@ -292,6 +292,19 @@ def issue_set(uid, status=None, jira=None, owner=None, note=None, by=""):
     return it
 
 
+def ledger_sig():
+    """台账的变化指纹（各会话 results.jsonl 与问题登记文件的大小 + 修改时间）：控制台轮询它，变了才重新拉台账。"""
+    n, t = 0, 0.0
+    for p in [os.path.join(d, "results.jsonl") for d in session_dirs()] + [_issues_path()]:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        n += st.st_size
+        t = max(t, st.st_mtime)
+    return f"{n}:{t:.3f}"
+
+
 def ledger(limit=None):
     """全部测试结论（新的在前）。每行带会话的项目、设备、机型、包版本、客户端，以及问题处理状态。"""
     iss = issues()

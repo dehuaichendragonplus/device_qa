@@ -332,20 +332,21 @@ function ledgerFill(){
   $("#lgSince").value = f.since || ""; $("#lgUntil").value = f.until || ""; $("#lgText").value = f.text || "";
 }
 function ledgerApply(){
-  LG.f = {...(LG.f.session ? {session: LG.f.session} : {}), project: $("#lgProject").value, feature: $("#lgFeature").value, verdict: $("#lgVerdict").value, issue: $("#lgIssue").value,
+  const keep = Object.fromEntries(["session", "job", "test_version"].filter(k => LG.f[k]).map(k => [k, LG.f[k]]));
+  LG.f = {...keep, project: $("#lgProject").value, feature: $("#lgFeature").value, verdict: $("#lgVerdict").value, issue: $("#lgIssue").value,
           version: $("#lgVersion").value, model: $("#lgModel").value.trim(), since: $("#lgSince").value, until: $("#lgUntil").value, text: $("#lgText").value.trim()};
   loadLedger();
 }
 const lgQuery = () => new URLSearchParams(Object.entries(LG.f).filter(([, v]) => v)).toString();
 async function loadLedger(){
   const q = lgQuery();
-  const r = await GET("/api/ledger?" + q); if(!r.ok) return; LG.data = r;
+  const r = await GET("/api/ledger?" + q); if(!r.ok) return; LG.data = r; LG.sig = MONDATA?.stats?.ledger_sig;
   const fill = (id, items, all) => { const el = $(id), keep = el.value; el.innerHTML = `<option value="">${all}</option>` + items.map(x => `<option>${esc(x)}</option>`).join(""); el.value = keep; };
   fill("#lgProject", r.facets.project, "全部项目"); fill("#lgFeature", r.facets.feature, "全部功能"); fill("#lgVersion", r.facets.version, "全部包版本");
   ledgerFill();
   $("#lgCsv").href = "/api/ledger.csv?" + q;
   const chips = Object.entries(LG.f).filter(([, v]) => v);
-  $("#lgScope").innerHTML = (chips.length ? "当前筛选：" + chips.map(([k, v]) => `<span class="pill gray">${esc({project:"项目",feature:"功能",verdict:"结论",issue:"处理状态",version:"版本",model:"机型",since:"从",until:"到",text:"搜索",session:"会话"}[k] || k)}：${esc(k === "verdict" ? v.split(",").map(x => VERD[x]?.[0] || x).join("/") : k === "issue" ? (ISSUE[v]?.[0] || v) : v)}</span>`).join(" ") + " · " : "") + `共 ${r.total} 条记录，筛出 ${r.count} 条`;
+  $("#lgScope").innerHTML = (chips.length ? "当前筛选：" + chips.map(([k, v]) => `<span class="pill gray">${esc({project:"项目",feature:"功能",verdict:"结论",issue:"处理状态",version:"包版本",model:"机型",since:"从",until:"到",text:"搜索",session:"会话",job:"测试任务",test_version:"测试版本"}[k] || k)}：${esc(k === "verdict" ? v.split(",").map(x => VERD[x]?.[0] || x).join("/") : k === "issue" ? (ISSUE[v]?.[0] || v) : v)}</span>`).join(" ") + " · " : "") + `共 ${r.total} 条记录，筛出 ${r.count} 条`;
   renderLedgerStats(); renderLedgerTable();
 }
 function renderLedgerStats(){
@@ -949,7 +950,11 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
   route();
   setInterval(async () => { if(location.hash.startsWith("#monitor") || !location.hash || document.visibilityState !== "visible") return;
     const m = await fetch("/api/monitor").then(x => x.json()).catch(() => null); if(!m?.ok) return; MONDATA = m; const n = m.stats.running;
-    $("#liveBadge").className = "pill " + (n ? "ok" : "gray"); $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : "没有进行中的会话"; }, 6000);
+    $("#liveBadge").className = "pill " + (n ? "ok" : "gray"); $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : "没有进行中的会话";
+    // 台账页：AI 记了新结论（或别处登记了问题）就自动刷新；正在台账里编辑时不打断
+    if(location.hash.startsWith("#ledger") && LG.data && m.stats.ledger_sig !== LG.sig && !document.activeElement?.closest?.("#lgTable")){
+      const y = window.scrollY; await loadLedger(); LG.sig = m.stats.ledger_sig; window.scrollTo(0, y); }
+  }, 4000);
 })();
 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
@@ -998,7 +1003,7 @@ function renderVersion(){
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
       <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
       <span style="flex:1"></span><button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
-      <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)}}">台账</a></div>
+      <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
       ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
     <div class="kpis">
       <div class="kpi"><div class="l">需求</div><div class="v">${t.requirements}</div><div class="s">${t.missing ? `<span style="color:var(--warn)">${t.missing} 个待生成情报</span>` : "情报齐全"}</div></div>
@@ -1187,11 +1192,12 @@ async function vtQuickStart(){
 /* ---------- 测试任务 */
 function jobsTable(jobs){
   if(!jobs?.length) return `<div class="hint">还没有任务。</div>`;
-  return `<table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建</th></tr>${jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {};
+  return `<table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建</th><th></th></tr>${jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {};
     return `<tr style="cursor:pointer" onclick="location.hash='#job/${encodeURIComponent(j.id)}'"><td><b>${esc(j.title)}</b><div class="hint mono">${esc(j.id)}${j.kind === "brief" ? " · 生成需求情报" : ""}</div></td>
       <td><span class="pill ${sk}">${esc(sl)}</span>${j.note && ["queued","running"].includes(j.status) ? `<div class="hint" style="max-width:260px">${esc(j.note)}</div>` : ""}</td>
       <td style="min-width:140px">${j.kind === "brief" ? "—" : `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}`}</td>
-      <td>${esc(j.claimed?.agent || (j.runner ? "已拉起 pid " + j.runner.pid : "—"))}</td><td>${fmtT(j.created)}</td></tr>`; }).join("")}</table>`;
+      <td>${esc(j.claimed?.agent || (j.runner ? "已拉起 pid " + j.runner.pid : "—"))}</td><td>${fmtT(j.created)}</td>
+      <td style="white-space:nowrap">${j.kind === "test" ? `<a href="#ledger" onclick="event.stopPropagation();LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账 →</a>` : ""}</td></tr>`; }).join("")}</table>`;
 }
 async function showJob(id){
   const el = $("#v-job");
@@ -1202,7 +1208,7 @@ async function showJob(id){
   el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="hint mono">${esc(j.id)}</span><span style="flex:1"></span>
       ${active ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button><button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
-      ${j.kind === "test" ? `<button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
+      ${j.kind === "test" ? `<button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
       <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${j.kind === "test" ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
