@@ -557,6 +557,15 @@ def version_save(project, version, data, create=False):
         raise ApiError("版本内容应是对象")
     if data.get("status") and data["status"] not in P.VERSION_STATUS:
         raise ApiError(f"状态只能是 {list(P.VERSION_STATUS)}")
+    if data.get("status") == "tested":   # 还有测试没跑完 / 问题没回归闭环，版本不能标「测试完成」
+        J.settle(project)
+        op = J.version_open(project, version)
+        if op:
+            lines = []
+            for o in op[:8]:
+                lines.append(f"{o['title']}（{o['status']}" + (f"，{len(o['loose'])} 项没闭环：" + "、".join(
+                    (x.get("jira") or x.get("id") or x.get("title") or "") + "·" + x["status_name"] for x in o["loose"][:5]) if o["loose"] else "") + "）")
+            raise ApiError("还有测试没闭环，不能标「测试完成」：" + "；".join(lines) + "。问题要回归通过关闭，或在台账标「不是问题 / 重复」", 409)
     reqs = []
     for r in data.get("requirements") or []:
         r = {"name": r} if isinstance(r, str) else {k: v for k, v in dict(r).items() if k in ("name", "title", "jira", "owner", "note", "doc")}
@@ -625,6 +634,7 @@ def _job_brief(j, rows=None, sessions=None):
 
 
 def jobs_list(q):
+    J.settle(q.get("project") or None)
     rows, sess = _job_rows(), R.list_sessions()
     limit = min(int(q.get("limit") or 100), 1000)
     return {"jobs": [_job_brief(j, rows, sess) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, limit)],
@@ -632,6 +642,7 @@ def jobs_list(q):
 
 
 def job_detail(job_id):
+    J.settle()
     try:
         d = J.detail(_need(job_id, "任务 id"), with_points=False)
     except J.JobError as e:
@@ -640,7 +651,8 @@ def job_detail(job_id):
             "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d),
             "issues": job_issues(d) if d["kind"] == "test" else [], "jira": JF.configured(d["project"]), "jira_url": (SET.get("jira_url") or "").rstrip("/"),
             "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "fix_notes": it.get("fix_notes") or [], "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
-            "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]]}
+            "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]],
+            "loose_ends": J.loose_ends(d) if d["kind"] == "test" and d["status"] in ("waiting", "done") else []}
 
 
 def report_get(q):
@@ -698,7 +710,9 @@ def jira_save(b):
 
 def jira_sync(b=None):
     """同步工单状态 + 回写回归结论。"""
-    return {"sync": _jf(JF.sync, (b or {}).get("project") or None), "regress": _jf(JF.apply_regressions)}
+    out = {"sync": _jf(JF.sync, (b or {}).get("project") or None), "regress": _jf(JF.apply_regressions)}
+    out["settled"] = J.settle((b or {}).get("project") or None)
+    return out
 
 
 def job_issues(j):
@@ -766,6 +780,7 @@ def _jira_loop():
             if JF.configured():
                 JF.sync()
                 JF.apply_regressions()
+            J.settle()   # 问题全部闭环的「待回归闭环」测试任务转「已完成」
         except Exception as e:  # noqa: BLE001
             print(f"[jira] 同步失败：{e}", flush=True)
 

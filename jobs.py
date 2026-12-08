@@ -28,7 +28,8 @@ import record as R  # noqa: E402
 import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
+STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
+CLOSED_ISSUE = ("verified", "invalid", "dup")   # 问题闭环：回归通过已关闭 / 不是问题 / 重复
 KINDS = {"test": "执行测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试", "merge": "审核并合入基础情报"}
 ACTIVE = ("queued", "running")
 
@@ -174,16 +175,77 @@ def finish(job_id, summary="", status="done"):
         j = get(job_id)
         if j["status"] == "cancelled":
             return j
-        j["status"] = status
+        loose = loose_ends(j) if status == "done" and j.get("kind") == "test" else []
+        j["status"] = "waiting" if loose else status   # 还有问题没回归闭环：执行完了，但任务不算完成
         j["summary"] = summary or ""
         j["finished"] = round(time.time(), 3)
-        j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status]})
+        j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status] + (f"；还有 {len(loose)} 项没闭环，转「待回归闭环」" if loose else "")})
         j = _save(j)
+    if j["status"] == "waiting":
+        return j
     if j.get("kind") == "merge":
         if not j.get("merge_decision"):   # 没给结论就收尾：记下，人可以在控制台看
             _set_review(j, status="failed", reason=f"AI 没有给出审核结论就收尾了：{summary or '—'}")
         return j
     return _after_job(j)
+
+
+# ---------------------------------------------------------------- 回归闭环：问题全部关闭、回归任务全部结束，测试任务才算完成
+def loose_ends(j, rows=None, jobs=None):
+    """测试任务还没闭环的项：本任务发现的问题（每个用例取最新结论）状态不是 回归通过已关闭 / 不是问题 / 重复，
+    以及挂在本任务下还没结束的回归任务。返回 [{kind: issue|regress_job, ...}]。"""
+    if j.get("kind") != "test":
+        return []
+    out, seen = [], set()
+    for r in rows if rows is not None else R.ledger():   # 新的在前
+        it = r.get("issue") or {}
+        if (it.get("job_id") or r.get("job_id")) != j["id"]:
+            continue
+        k = (r.get("feature"), r.get("id"))
+        if k in seen:
+            continue
+        seen.add(k)
+        problem = r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira"))
+        st = it.get("status") or ("open" if problem else None)
+        if problem and st not in CLOSED_ISSUE:
+            out.append({"kind": "issue", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
+                        "verdict": r.get("verdict"), "status": st, "status_name": R.ISSUE_STATUS.get(st, st), "jira": it.get("jira")})
+    for x in jobs if jobs is not None else list_jobs(j["project"], None, 1000):
+        if x.get("parent_job") == j["id"] and x.get("kind") == "regress" and x.get("status") in ACTIVE:
+            out.append({"kind": "regress_job", "id": x["id"], "title": x.get("title"), "status": x["status"], "status_name": STATUS.get(x["status"])})
+    return out
+
+
+def settle(project=None):
+    """「待回归闭环」的测试任务：没闭环项了就转「已完成」（再走收尾后的自动送审基础情报）。返回转完成的任务 id。"""
+    waiting = [x for x in list_jobs(project, None, 1000) if x.get("status") == "waiting"]
+    if not waiting:
+        return []
+    rows, jobs, done = R.ledger(), list_jobs(None, None, 1000), []
+    for x in waiting:
+        if loose_ends(x, rows, jobs):
+            continue
+        with _lock():
+            j = get(x["id"])
+            if j["status"] != "waiting":
+                continue
+            j["status"] = "done"
+            j["events"].append({"t": time.time(), "what": "问题全部回归闭环，任务完成"})
+            j = _save(j)
+        _after_job(j)
+        done.append(j["id"])
+    return done
+
+
+def version_open(project, version):
+    """版本里还没闭环的测试：执行中 / 排队的测试或回归任务、待回归闭环的测试任务（带未闭环项）。"""
+    out = []
+    for x in list_jobs(project, version, 1000):
+        if x.get("kind") in ("test", "regress") and x.get("status") in ACTIVE:
+            out.append({"job": x["id"], "title": x.get("title"), "status": STATUS.get(x["status"]), "loose": []})
+        elif x.get("status") == "waiting":
+            out.append({"job": x["id"], "title": x.get("title"), "status": STATUS["waiting"], "loose": loose_ends(x)})
+    return out
 
 
 # ---------------------------------------------------------------- 基础情报：AI 审核后自动合入
@@ -258,7 +320,7 @@ def merge_decide(job_id, decision, reason="", by="AI"):
 
 def _after_job(j):
     """版本任务收尾后：版本已测试完成 / 已上线、情报有改动，就送 AI 审核合入基础情报。失败只记事件，不影响收尾。"""
-    if not j.get("project") or not j.get("version"):
+    if not j.get("project") or not j.get("version") or j.get("status") != "done":
         return j
     try:
         r = auto_merge(j["project"], j["version"], by=f"任务 {j['id']} 收尾")
@@ -500,6 +562,8 @@ def state(j):
     elif j["status"] == "running" and not (run.get("pid") and alive) and (j.get("claimed") or {}).get("host") == R.HOST \
             and not C.pid_alive((j.get("claimed") or {}).get("pid")):
         note = "领取这个任务的 AI 进程已经退出，任务没收尾：可以「拉起 AI」继续（已记的结论保留），或取消"
+    elif j["status"] == "waiting":
+        note = "AI 已执行完，但还有问题没回归闭环（没提单 / 没修 / 回归没通过 / 回归任务没结束）：全部关闭、标「不是问题 / 重复」后自动转「已完成」"
     elif j["status"] == "queued" and not run:
         note = "等待 AI 领取：在任意接了 device-qa 的 Agent 里发送下面的提示词，或在 设置 → 全局设置 配置「AI 启动命令」后点「开始测试」"
     return {"runner_alive": alive, "note": note}

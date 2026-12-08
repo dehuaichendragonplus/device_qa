@@ -820,6 +820,10 @@ def t_qa_job(op, job_id=None, summary=None, status="done", decision=None, reason
                     out["jira"] = JF.apply_regressions() if JF.configured() else "还没配置 Jira，回归结论没有回写"
                 except Exception as e:  # noqa: BLE001
                     out["jira"] = f"回写 Jira 失败：{e}（控制台会重试）"
+                out["settled"] = J.settle(j["project"])   # 父测试任务问题全部闭环了就转「已完成」
+            if j["status"] == "waiting":
+                out["note"] = "执行完了，但还有问题没回归闭环，任务转「待回归闭环」：问题全部关闭后自动转「已完成」，不用再调 finish"
+                out["loose_ends"] = J.loose_ends(j)
             return out
     except (J.JobError, FileNotFoundError, ValueError) as e:
         raise S.QAError("bad_args", str(e))

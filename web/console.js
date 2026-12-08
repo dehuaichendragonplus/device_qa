@@ -1210,7 +1210,7 @@ function briefPill(q){
   const [sl, sk] = BRIEF_SRC[q.brief] || [q.brief, "gray"];
   return `<span class="pill ${sk}">${esc(sl)}</span>`;
 }
-const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
+const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], waiting:["待回归闭环","warn"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
 const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: ""};
 const vtKey = (f, id) => f + "\u0001" + id;
 
@@ -1556,6 +1556,10 @@ async function showJob(id){
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
         ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
+    ${(r.loose_ends || []).length ? `<div class="card" style="margin-bottom:12px"><h2>没闭环的项<span class="hint">　全部回归通过关闭、或标「不是问题 / 重复」、回归任务都结束后，任务自动转「已完成」</span></h2>
+      <table><tr><th>类型</th><th>内容</th><th>状态</th></tr>${r.loose_ends.map(x => x.kind === "issue"
+        ? `<tr><td>问题</td><td><b>${esc(x.title || x.id)}</b><div class="hint mono">${esc(x.feature || "")} / ${esc(x.id || "")}</div></td><td><span class="pill warn">${esc(x.status_name)}</span>${x.jira ? ` <span class="mono">${esc(x.jira)}</span>` : ""}</td></tr>`
+        : `<tr><td>回归任务</td><td><a href="#job/${encodeURIComponent(x.id)}">${esc(x.title || x.id)}</a></td><td><span class="pill warn">${esc(x.status_name)}</span></td></tr>`).join("")}</table></div>` : ""}
     ${j.kind === "regress" ? regressOfCard(r) : ""}
     ${RUNK.includes(j.kind) ? jobMonCard(r.sessions || [], j) : ""}
     ${RUNK.includes(j.kind) ? jobCasesCard(r)
@@ -1641,7 +1645,7 @@ function renderJobs(){
   const tests = js.filter(j => RUNK.includes(j.kind)), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
   $("#jlKpis").innerHTML = [["任务", js.length, `执行测试 ${tests.length} · 生成情报 ${js.length - tests.length}`],
     ["进行中", n("running") + n("queued"), `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}`],
-    ["已完成", n("done"), `取消 ${n("cancelled")} · 失败 ${n("failed")}`],
+    ["已完成", n("done"), `待回归闭环 ${n("waiting")} · 取消 ${n("cancelled")} · 失败 ${n("failed")}`],
     ["用例覆盖", `${done} / ${tot}`, "已出结论的用例 / 任务里的用例"]]
     .map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
   if(!js.length){ $("#jlBody").innerHTML = `<div class="card"><div class="empty">${all.length ? "没有符合条件的任务" : "还没有测试任务。到「版本测试」里选好需求 / 用例后点「开始测试」。"}</div></div>`; return; }

@@ -1010,9 +1010,21 @@ class TestControlRoom(unittest.TestCase):
                     basis="config:shop.price", steps=["打开商店"])
             self.ai("session_close", session_id=sid)
             fin = self.ai("qa_job", op="finish", summary="1 过 1 失败")
-            self.assertEqual((fin["status"], fin["progress"]["done"]), ("done", 2))
+            # 有问题没回归闭环：执行完了但不算完成，转「待回归闭环」；版本也不能标「测试完成」
+            self.assertEqual((fin["status"], fin["progress"]["done"]), ("waiting", 2))
+            self.assertEqual([(x["kind"], x["id"], x["status"]) for x in fin["loose_ends"]], [("issue", "shop_price", "open")])
             st, jd = self.get("/api/job?id=" + jid)
-            self.assertEqual((jd["job"]["status"], jd["job"]["claimed"]["agent"], jd["job"]["summary"]), ("done", "job-agent", "1 过 1 失败"))
+            self.assertEqual((jd["job"]["status"], jd["loose_ends"][0]["id"]), ("waiting", "shop_price"))
+            st, e = self.post("/api/version", {"project": "demo", "version": "1.2.0", "data": {"status": "tested", "requirements": [{"name": "shop"}, {"name": "xmas"}]}})
+            self.assertEqual(st, 409, e); self.assertIn("shop_price", e["error"])
+            uid = next(x["uid"] for x in jd["issues"] if x["id"] == "shop_price")
+            self.post("/api/ledger/issue", {"uid": uid, "status": "filed", "jira": "DEMO-9"})
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual((jd["job"]["status"], jd["loose_ends"][0]["status"]), ("waiting", "filed"))   # 提单了也不算闭环
+            self.post("/api/ledger/issue", {"uid": uid, "status": "verified"})                        # 回归通过关闭 → 自动转完成
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual((jd["job"]["status"], jd["job"]["claimed"]["agent"], jd["job"]["summary"], jd["loose_ends"]), ("done", "job-agent", "1 过 1 失败", []))
+            self.assertTrue(any("回归闭环" in e["what"] for e in jd["job"]["events"]))
             # 任务 ↔ 会话直接关联：领任务后开的会话登记了 job_id；任务页能直接进监控，会话页能回到任务
             self.assertEqual([x["session_id"] for x in jd["sessions"]], [sid])
             self.assertEqual(jd["sessions"][0]["job_id"], jid)
