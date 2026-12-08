@@ -42,6 +42,62 @@ import jiraflow as JF  # noqa: E402
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
 VERSION = M.VERSION
+BOOT_ID = os.urandom(6).hex()   # 每次启动换一个：页面据此知道后端已换成新代码
+_RELOAD = {"pending": False, "go": False}
+
+
+def _py_mtime():
+    """后端代码（本目录下的 .py）最后修改时间。"""
+    out = 0.0
+    for n in os.listdir(HERE):
+        if n.endswith(".py"):
+            try:
+                out = max(out, os.path.getmtime(os.path.join(HERE, n)))
+            except OSError:
+                pass
+    return out
+
+
+def _web_mtime():
+    return max((os.path.getmtime(os.path.join(WEB, n)) for n in ("console.html", "console.js") if os.path.isfile(os.path.join(WEB, n))), default=0)
+
+
+def _open_sessions():
+    with M.SESSIONS_LOCK:
+        return [k for k, v in M.SESSIONS.items() if not getattr(v, "closed", False)]
+
+
+def _reload_watch(srv):
+    """后端代码改了就自动重启进程加载新代码；控制台开着真机会话时先不重启（重启会结束会话并还原），会话都关了再重启。"""
+    base = _py_mtime()
+    while True:
+        time.sleep(1)
+        cur = _py_mtime()
+        if cur <= base:
+            continue
+        time.sleep(0.8)   # 编辑器 / git 可能连续写多个文件
+        if _open_sessions():
+            if not _RELOAD["pending"]:
+                print("[reload] 后端代码已改，控制台还开着真机会话，关掉会话后自动重启", flush=True)
+            _RELOAD["pending"] = True
+            continue
+        try:   # 改坏了的代码不重启，免得起不来；修好后再改一次会重新检测
+            import py_compile
+            for n in os.listdir(HERE):
+                if n.endswith(".py"):
+                    py_compile.compile(os.path.join(HERE, n), doraise=True)
+        except py_compile.PyCompileError as e:
+            print(f"[reload] 后端代码有语法错误，不重启：{e.msg}", flush=True)
+            base = _py_mtime()
+            continue
+        print("[reload] 后端代码已改，重启加载新代码……", flush=True)
+        _RELOAD["go"] = True
+        srv.shutdown()
+        return
+
+
+def boot_info(q=None):
+    return {"boot": BOOT_ID, "web": _web_mtime(), "reload_pending": _RELOAD["pending"]}
 
 
 class ApiError(Exception):
@@ -855,6 +911,7 @@ GET_ROUTES = {
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
     "/api/version/base": lambda q: base_progress(_q1(q, "project"), _q1(q, "version")),
+    "/api/boot": boot_info,
     "/api/jira": lambda q: jira_status(),
     "/api/ledger/item": lambda q: ledger_item(_need(_q1(q, "uid"), "台账编号")),
     "/api/jira/draft": lambda q: _jf(JF.draft, _need(_q1(q, "uid"), "台账编号"), _q1(q, "role") or None),
@@ -1043,11 +1100,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="device-qa 控制台（AI 自动化测试的控制室 + 监控室）")
     ap.add_argument("--port", type=int, default=SET.get("console_port"))
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    ap.add_argument("--no-reload", action="store_true", help="后端代码改了不自动重启（默认自动重启加载新代码）")
     a = ap.parse_args(argv)
     R.set_agent("device-qa 控制台", VERSION, "console")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     threading.Thread(target=_jira_loop, daemon=True).start()
+    if not a.no_reload:
+        threading.Thread(target=_reload_watch, args=(srv,), daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"device-qa 控制台 {VERSION}：{url}  （Ctrl+C 退出，退出时自动结束本控制台开的会话并还原）", flush=True)
     if not a.no_browser:
@@ -1057,9 +1117,13 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
-        print("正在结束会话并还原……", flush=True)
+        if not _RELOAD["go"]:
+            print("正在结束会话并还原……", flush=True)
         srv.server_close()
         M.close_all()
+    if _RELOAD["go"]:   # 换成新代码：原样带参数重新执行自己（不再开浏览器，页面会提示已更新）
+        args = [x for x in sys.argv[1:] if x != "--no-browser"] + ["--no-browser"]
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + args)
 
 
 if __name__ == "__main__":

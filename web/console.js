@@ -1652,3 +1652,15 @@ function jobRow(j, ver=true){
     <td style="white-space:nowrap">${fmtT(j.created)}<div class="hint">${j.finished ? "完成 " + fmtT(j.finished) : ""}</div></td>
     <td><div class="jlinks">${links}</div></td></tr>`;
 }
+
+/* ---------- 代码更新提示：后端改了自动重启（数据接口立刻就是新逻辑）；页面代码改了提示刷新 */
+const BOOT = {};
+setInterval(async () => {
+  if(document.visibilityState !== "visible") return;
+  let r; try { r = await (await fetch("/api/boot", {cache: "no-store"})).json(); } catch { return; }   // 重启中连不上，下次再看
+  if(!r || !r.ok) return;
+  if(BOOT.boot && r.boot !== BOOT.boot) toast("后台已更新为新代码", "ok", 4000);
+  if(BOOT.web && r.web !== BOOT.web) toast(`页面代码已更新，<a href="javascript:location.reload()">点此刷新</a>`, "", 60000);
+  if(r.reload_pending && !BOOT.pending) toast("后端代码已改，控制台还开着真机会话：结束会话后自动重启加载新代码", "", 8000);
+  Object.assign(BOOT, {boot: r.boot, web: r.web, pending: r.reload_pending});
+}, 3000);
