@@ -556,7 +556,7 @@ function jcRow(c, test, j){
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
       <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${esc(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
-    <td style="white-space:nowrap" onclick="event.stopPropagation()">${test && x?.problem && !it.jira ? `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>` : ""}</td></tr>
+    <td style="white-space:nowrap" onclick="event.stopPropagation()">${test && x?.problem && !it.jira ? `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>　` : ""}${x ? `<a href="javascript:void 0" onclick="jcOpen(${jsq(x.uid)})" title="侧栏查看用例详情、Jira 提单历史与回归记录">详情</a>` : ""}</td></tr>
     ${open ? `<tr><td colspan="${cols}" style="background:var(--line2)">${jcDetail(x.uid, test)}</td></tr>` : ""}`;
 }
 // 一个问题的回归任务历史：每个回归任务（含还没出结论的）+ 该任务对这条问题的回归结论与对 Jira 的操作
@@ -574,13 +574,40 @@ function jcRegTable(x){
     <td>${g.n}</td><td><a href="#job/${encodeURIComponent(g.id)}">${esc(g.title || g.id)}</a><div class="hint mono">${esc(g.id)}</div></td><td>${(([t, k]) => `<span class="pill ${k}">${esc(t)}</span>`)(JSTAT[g.status] || [g.status, "gray"])}</td>
     <td class="hint" style="white-space:nowrap">${fmtT(g.created)}</td><td>${g.rec ? vpill(g.rec.verdict) : '<span class="hint">还没结论</span>'}</td><td>${esc(g.rec?.app_version || "")}</td><td class="hint">${esc(g.rec?.action || "")}</td></tr>`).join("")}</table>`;
 }
+// 侧栏：一个问题的全部信息——用例详情 + Jira 提单 / 状态变化时间线 + 回归任务历史
+const ISSUE_KEYS = {status: "处理状态", jira: "Jira 单号", owner: "负责人", assignee: "指派给", role: "问题归属", jira_status: "Jira 状态",
+  fix_versions: "修复版本", resolved_at: "Jira 解决时间", note: "备注", job_id: "来源测试任务", regress: "回归结论"};
+function jcHistVal(k, v){
+  if(k === "status") return ISSUE[v]?.[0] || v;
+  if(k === "role") return ROLE[v] || v;
+  if(k === "regress") return VERD[v]?.[0] || v;
+  if(k === "resolved_at") return typeof v === "number" ? fmtT(v) : v;
+  return Array.isArray(v) ? v.join("、") : String(v);
+}
+async function jcOpen(uid){
+  if(!JC.det[uid]){ const d = await GET(`/api/ledger/item?uid=${encodeURIComponent(uid)}`); if(!d.ok) return; JC.det[uid] = d; }
+  const d = JC.det[uid], r = d.row, x = (JC.r?.issues || []).find(i => i.uid === uid) || {}, it = x.issue || r.issue || {}, test = JC.r?.job?.kind === "test";
+  const url = JC.r?.jira_url, jl = k => url ? `<a href="${esc(url)}/browse/${encodeURIComponent(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : esc(k);
+  const hist = (it.history || []).slice().reverse();
+  const regs = it.regress || [], gs = jcRegs(x);
+  openDrawer(`问题详情 · ${r.title || r.id}`, `
+    <div class="row" style="margin:0 0 10px">${vpill(r.verdict)}${it.status ? ipill(it.status) : ""}${it.jira ? `<b>${jl(it.jira)}</b><span class="hint">${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}${(it.fix_versions || []).length ? " · 修复版本 " + esc(it.fix_versions.join("、")) : ""}</span>` : '<span class="hint">未提单</span>'}<span class="hint mono">${esc(uid)}</span></div>
+    <h3 style="font-size:13px;margin:6px 0 4px">用例详情</h3>${jcDetail(uid, test, true)}
+    <h3 style="font-size:13px;margin:16px 0 4px">Jira 与处理记录（${hist.length}）</h3>
+    ${hist.length ? `<table><tr><th>时间</th><th>操作人</th><th>变化</th></tr>${hist.map(h => `<tr><td class="hint" style="white-space:nowrap">${fmtT(h.t)}</td><td>${esc(h.by || "")}</td>
+      <td>${Object.entries(h).filter(([k, v]) => !["t", "by"].includes(k) && v !== "" && v != null && !(Array.isArray(v) && !v.length)).map(([k, v]) => `<span class="hint">${esc(ISSUE_KEYS[k] || k)}</span> ${k === "jira" ? `<b>${jl(v)}</b>` : k === "job_id" ? `<a href="#job/${encodeURIComponent(v)}" onclick="closeDrawer()">${esc(v)}</a>` : esc(jcHistVal(k, v))}`).join("　") || '<span class="hint">—</span>'}</td></tr>`).join("")}</table>`
+      : '<div class="hint">还没有处理记录：提 Jira、改状态 / 归属、同步 Jira、回归回写都会记在这里。</div>'}
+    <h3 style="font-size:13px;margin:16px 0 4px">回归记录（${regs.length} 条结论 / ${gs.length} 个回归任务）</h3>
+    ${gs.length ? jcRegTable(x).replace(/^<div class="hint"[^>]*>[^<]*<\/div>/, "") : '<div class="hint">还没有回归任务：Jira 进入「已解决」后点「同步 Jira」，再「回归已解决的问题」。</div>'}
+    ${regs.filter(g => !gs.some(j => j.id === g.job_id)).length ? `<div class="hint" style="margin-top:6px">不属于上面任务的回归结论</div>${regs.filter(g => !gs.some(j => j.id === g.job_id)).map(g => `<div style="font-size:12px">${fmtT(g.t)} ${vpill(g.verdict)} ${esc(g.app_version || "")} ${esc(g.action || "")}</div>`).join("")}` : ""}`, true);
+}
 function jcRender(){ const el = $("#jobCases"); if(el && JC.r) el.outerHTML = jobCasesCard(JC.r); }
 async function jcToggle(uid){
   if(JC.open.has(uid)){ JC.open.delete(uid); return jcRender(); }
   JC.open.add(uid); jcRender();
   if(!JC.det[uid]){ const d = await GET(`/api/ledger/item?uid=${encodeURIComponent(uid)}`); if(d.ok){ JC.det[uid] = d; jcRender(); } }
 }
-function jcDetail(uid, test){
+function jcDetail(uid, test, inDrawer){
   const d = JC.det[uid]; if(!d) return '<div class="hint">加载中…</div>';
   const r = d.row, cx = d.context || {}, tp = cx.tp || {}, it = r.issue || {};
   const fmt = v => typeof v === "string" ? v : JSON.stringify(v);
@@ -595,8 +622,8 @@ function jcDetail(uid, test){
     ${steps.length ? `<div class="hint" style="margin-top:6px">复现步骤</div><ol style="margin:2px 0;padding-left:20px">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${Object.keys(probes).length ? `<div class="hint" style="margin-top:6px">相关探针</div>${Object.entries(probes).map(([n, p]) => `<div class="mono" style="font-size:12px">${esc(n)}${n in (cx.readings || {}) ? ` = <b>${esc(fmt(cx.readings[n]))}</b>` : ""} <span class="hint">${esc(p?.reflect || (p ? fmt(p) : ""))}</span></div>`).join("")}` : ""}
     ${(cx.impl_notes || []).length || (cx.inconsistencies || []).length ? `<div class="hint" style="margin-top:6px">实现线索（本版本功能情报）</div>${[...(cx.impl_notes || []), ...(cx.inconsistencies || []).map(x => "已知不一致：" + x)].map(x => `<div style="font-size:12px">· ${esc(x)}</div>`).join("")}` : ""}
-    ${d.images.length || (r.evidence || []).length ? `<div class="hint" style="margin-top:6px">证据</div><div>${evidenceHtml(r.evidence.map(e => /^\//.test(e) ? e : (r.dir + "/" + e)))}</div>` : ""}
-    ${jcRegTable(JC.r && (JC.r.issues || []).find(i => i.uid === uid))}
+    ${d.images.length || (r.evidence || []).length ? `<div class="hint" style="margin-top:6px">证据</div><div>${evidenceHtml(r.evidence.map(e => /^\//.test(e) || !/\.(png|jpe?g|webp)$/i.test(e) ? e : (r.dir + "/" + e)))}</div>` : ""}
+    ${inDrawer ? "" : jcRegTable(JC.r && (JC.r.issues || []).find(i => i.uid === uid))}
     ${test ? `<div class="row" style="margin:8px 0 2px">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)})">提 Jira</button>` : ""}${r.issue ? `<button onclick="ledgerDetail(0, [JC.det[${jsq(uid)}].row])">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${esc(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}`;
 }
 function regressOfCard(r){
