@@ -1411,6 +1411,11 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(J["issues"]["FAKE-1"]["status"], "Closed")
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual((jd["issues"][0]["issue"]["status"], len(jd["issues"][0]["issue"]["regress"])), ("verified", 2))
+            # 父任务的测试报告带上回归结论：概览分首轮 / 回归后，问题清单按回归后的结论，另列回归记录
+            st, rep = self.get(f"/api/report?project=demo&job={jid}")
+            self.assertEqual((rep["problems"], rep["counts"].get("pass")), (0, 1))
+            self.assertIn("| 首轮 |", rep["markdown"]); self.assertIn("## 回归记录", rep["markdown"])
+            self.assertIn("| ❌ 失败 | ✅ 通过 | FAKE-1 | 回归通过已关闭 |", rep["markdown"])
             # Jira 上直接关闭（没经过我们回归）：同步成「Jira 已关闭」，算闭环
             self.post("/api/ledger/issue", {"uid": uid, "status": "filed"})
             st, jd = self.get("/api/job?id=" + jid)

@@ -39,18 +39,27 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
     job = J.get(job_id) if job_id else None
     if job:
         version = version or job.get("version")
+    # 任务报告带上挂在它下面的回归任务的结论：回归通过 / 未通过后，报告里这条用例就是回归后的最新结论
+    regress_ids = {x["id"] for x in J.list_jobs(project, None, 1000) if x.get("parent_job") == job_id and x.get("kind") == "regress"} if job_id else set()
+    job_ids = {job_id} | regress_ids
     allr = rows if rows is not None else R.ledger()
     sel = [r for r in allr if r.get("project") == project
-           and (not job_id or r.get("job_id") == job_id)
+           and (not job_id or r.get("job_id") in job_ids)
            and (not version or job_id or version in (r.get("test_version"), r.get("app_version")))
            and (not feature or r.get("feature") == feature)
            and (not tp or r.get("id") == tp)]
     sel.sort(key=lambda r: r.get("t") or 0)
-    latest, runs = {}, {}
+    latest, runs, first = {}, {}, {}
     for r in sel:
         k = (r.get("feature") or "", r.get("id"))
         latest[k] = r
         runs.setdefault(k, []).append(r)
+        if r.get("job_id") not in regress_ids:
+            first[k] = r   # 首轮（主任务里）的最新结论
+    for k, r in list(latest.items()):   # 回归结论沿用原问题的处理状态 / Jira（问题登记在首轮那条结论上）
+        if r.get("job_id") in regress_ids and (first.get(k) or {}).get("issue"):
+            latest[k] = {**r, "issue": first[k]["issue"]}
+    regressed = [{"first": first.get(k), "now": r} for k, r in latest.items() if r.get("job_id") in regress_ids]
     # 应测范围：任务的用例 / 版本清单的需求 / 单个需求的全部用例
     expected, feats, notes = [], [], {"pending": [], "inconsistencies": [], "missing_brief": []}
     vmeta = None
@@ -90,7 +99,7 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
                 notes["pending"].append((f, k, v.get("ref") or v.get("source") or ""))
     uncovered = [e for e in expected if (e[0], e[1]) not in latest]
     return {"project": project, "version": version, "feature": feature, "tp": tp, "job": job, "vmeta": vmeta,
-            "latest": list(latest.values()), "runs": runs, "expected": expected, "uncovered": uncovered, "notes": notes, "all": sel}
+            "latest": list(latest.values()), "runs": runs, "first": list(first.values()), "regressed": regressed, "regress_jobs": sorted(regress_ids), "expected": expected, "uncovered": uncovered, "notes": notes, "all": sel}
 
 
 def counts(rows):
@@ -122,11 +131,15 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
     L += [f"- 包版本：{'、'.join(apps) or '—'}；机型：{'、'.join(models) or '—'}；执行者：{'、'.join(agents) or '—'}；会话 {len(sessions)} 个",
           f"- 应测用例 {len(d['expected']) or len(latest)} 条，已有结论 {len(latest)} 条，未覆盖 {len(d['uncovered'])} 条", "",
           "## 一、结论概览", "",
-          "| " + " | ".join(VNAME[v] for v in ORDER) + " | 通过率 |", "|" + "---|" * (len(ORDER) + 1),
-          "| " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |", "",
+          ("| 轮次 | " if d["regressed"] else "| ") + " | ".join(VNAME[v] for v in ORDER) + " | 通过率 |", "|" + "---|" * (len(ORDER) + 1 + bool(d["regressed"])),
+          *([(lambda c0, r0: "| 首轮 | " + " | ".join(str(c0.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (r0 * 100) if r0 is not None else '—'} |")(*counts(d["first"])),
+             "| 回归后 | " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"] if d["regressed"] else
+            ["| " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"]), "",
           "> 通过率 = 通过 /（通过 + 失败 + 不一致）；观察、受阻、跳过不计入。不一致 = 需求、配置、表现对不上，交策划确认，不判谁对。", ""]
     if job and job.get("summary"):
         L += ["**AI 执行总结：**", "", job["summary"], ""]
+    if d["regressed"]:
+        L += [f"> 含 {len(d['regress_jobs'])} 个回归任务的结论：下面的问题清单与用例明细按回归后的最新结论；每条的原结论见「回归记录」。", ""]
     probs = sorted([r for r in latest if r.get("verdict") in ("fail", "mismatch", "blocked")], key=lambda r: ORDER.index(r.get("verdict")))
     L += ["## 二、需要关注的问题", ""]
     if probs:
@@ -147,6 +160,15 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
             L.append("")
     else:
         L += ["无失败、不一致或受阻的用例。", ""]
+    if d["regressed"]:
+        L += ["## 回归记录", "", "| 需求 | 用例 | 原结论 | 回归结论 | Jira | 处理状态 | 回归任务 | 包版本 | 回归时间 |", "|---|---|---|---|---|---|---|---|---|"]
+        for x in sorted(d["regressed"], key=lambda x: x["now"].get("t") or 0):
+            f0, n0 = x["first"] or {}, x["now"]
+            it = f0.get("issue") or {}
+            L.append(f"| {_cell(n0.get('feature'))} | {_cell(n0.get('title'))}<br>`{n0.get('id')}` | {VNAME.get(f0.get('verdict'), f0.get('verdict') or '—')} | "
+                     f"{VNAME.get(n0.get('verdict'), n0.get('verdict'))} | {it.get('jira') or '—'} | {R.ISSUE_STATUS.get(it.get('status'), '—')} | "
+                     f"`{n0.get('job_id')}` | {n0.get('app_version') or '—'} | {_t(n0.get('t'))} |")
+        L.append("")
     L += ["## 三、用例明细", "", "| 需求 | 用例 | 结论 | 期望 | 实际 | 依据 | 执行次数 | 时间 |", "|---|---|---|---|---|---|---|---|"]
     for r in sorted(latest, key=lambda r: (r.get("feature") or "", ORDER.index(r.get("verdict")) if r.get("verdict") in ORDER else 9)):
         k = (r.get("feature") or "", r.get("id"))
