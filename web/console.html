@@ -6,462 +6,240 @@
 <title>device-qa 控制台</title>
 <style>
 :root{
-  --bg:#f4f5f7;--panel:#fff;--line:#e3e5ea;--text:#1d2129;--muted:#6b7280;--accent:#2f6bff;--accent-weak:#e8efff;
-  --ok:#16a34a;--warn:#d97706;--bad:#dc2626;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Cascadia Mono",monospace;
+  color-scheme:light;
+  --bg:#f4f5f7;--panel:#fff;--line:#e3e5ea;--line2:#eef0f3;--text:#1d2129;--muted:#6b7280;--accent:#2f6bff;--accent-weak:#e8efff;
+  --ok:#16a34a;--warn:#b45309;--bad:#dc2626;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Cascadia Mono",monospace;
+  /* 结论配色（已过色觉校验：通过、观察、跳过、受阻、不一致、失败 按此顺序相邻） */
+  --v-pass:#0aac23;--v-observe:#257de0;--v-skip:#9a9a9a;--v-blocked:#f2a600;--v-mismatch:#6a4ce2;--v-fail:#dc3c3d;
 }
-@media (prefers-color-scheme:dark){:root{--bg:#141619;--panel:#1c1f24;--line:#2c3038;--text:#e6e8eb;--muted:#9aa1ad;--accent:#5b8cff;--accent-weak:#1f2b45}}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141619;--panel:#1c1f24;--line:#2c3038;--line2:#24272d;--text:#e6e8eb;--muted:#9aa1ad;--accent:#5b8cff;--accent-weak:#1f2b45;--warn:#f59e0b;
+  --v-pass:#0aac23;--v-observe:#338ced;--v-skip:#7a7a7a;--v-blocked:#d28e05;--v-mismatch:#9887ef;--v-fail:#eb6263}}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:12px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
-header h1{font-size:15px;margin:0;font-weight:600}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+header{display:flex;align-items:center;gap:14px;padding:0 14px;height:46px;background:var(--panel);border-bottom:1px solid var(--line);flex:none}
+header h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap}
+nav{display:flex;gap:2px;height:100%}
+nav a{display:flex;align-items:center;padding:0 12px;color:var(--muted);border-bottom:2px solid transparent;font-weight:500}
+nav a:hover{text-decoration:none;color:var(--text)}
+nav a.on{color:var(--accent);border-bottom-color:var(--accent)}
 header .sp{flex:1}
-.muted{color:var(--muted)}
-.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--accent-weak);color:var(--accent)}
-.pill.ok{background:rgba(22,163,74,.12);color:var(--ok)}.pill.warn{background:rgba(217,119,6,.14);color:var(--warn)}.pill.bad{background:rgba(220,38,38,.12);color:var(--bad)}
-main{flex:1;display:grid;grid-template-columns:300px minmax(320px,1fr) minmax(420px,1.15fr);gap:10px;padding:10px;min-height:0}
-@media (max-width:1100px){main{grid-template-columns:1fr;overflow:auto}.col{overflow:visible}#stage{min-height:420px}#panelCard{min-height:480px}}
-.col{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px}
-.card h2{font-size:13px;margin:0 0 8px;display:flex;align-items:center;gap:6px}
+.muted{color:var(--muted)}.hint{font-size:12px;color:var(--muted)}.mono{font-family:var(--mono)}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:0 8px;border-radius:10px;font-size:12px;line-height:20px;background:var(--accent-weak);color:var(--accent);white-space:nowrap}
+.pill.ok{background:rgba(22,163,74,.12);color:var(--ok)}.pill.warn{background:rgba(217,119,6,.14);color:var(--warn)}.pill.bad{background:rgba(220,38,38,.12);color:var(--bad)}.pill.gray{background:var(--line2);color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.live{animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.35}}
+.view{flex:1;min-height:0;overflow:auto;padding:12px;display:none}
+.view.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}
+.card h2{font-size:13px;margin:0 0 10px;display:flex;align-items:center;gap:8px;font-weight:600}
 .card h2 .sp{flex:1}
-button{font:inherit;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:6px;padding:3px 10px;cursor:pointer}
+.grid{display:grid;gap:12px}
+button{font:inherit;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:6px;padding:3px 10px;cursor:pointer;white-space:nowrap}
 button:hover{border-color:var(--accent)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button.danger{color:var(--bad)}
+button.danger{color:var(--bad)}button.link{border:none;background:none;color:var(--accent);padding:0 2px}
 button:disabled{opacity:.5;cursor:default}
-input,select,textarea{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:6px;padding:3px 7px}
-textarea{font-family:var(--mono);font-size:12px;width:100%}
+input,select,textarea{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:6px;padding:3px 7px;min-width:0}
+textarea{font-family:var(--mono);font-size:12px;width:100%;resize:vertical}
 label{display:inline-flex;align-items:center;gap:4px}
 .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
-.row>input[type=text],.row>select.grow{flex:1;min-width:80px}
-.list{display:flex;flex-direction:column;gap:4px}
-.item{border:1px solid var(--line);border-radius:6px;padding:6px 8px;cursor:pointer}
-.item.sel{border-color:var(--accent);background:var(--accent-weak)}
-.item .t{font-weight:600;word-break:break-all}
+.row>.grow{flex:1;min-width:100px}
 pre{font-family:var(--mono);font-size:12px;margin:0;white-space:pre-wrap;word-break:break-all}
-.out{background:var(--bg);border-radius:6px;padding:8px;max-height:100%;overflow:auto}
-/* 画面 */
-#screenCard{flex:1;display:flex;flex-direction:column;min-height:0}
-#stage{flex:1 1 0;display:flex;align-items:center;justify-content:center;background:#0c0d10;border-radius:6px;min-height:200px;position:relative;overflow:hidden;user-select:none}
-#stage img{height:100%;width:auto;max-width:100%;object-fit:contain;cursor:crosshair;display:block}
-#stage .empty{color:#8a8f98;text-align:center;padding:20px}
-.mark{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid #ff4d4f;border-radius:50%;pointer-events:none;animation:fade 1s forwards}
-@keyframes fade{to{opacity:0;transform:scale(1.8)}}
-#coord{font-family:var(--mono);font-size:12px}
-/* 标签页 */
-.tabs{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:-2px 0 8px}
-.tabs button{border:none;border-bottom:2px solid transparent;border-radius:0;padding:5px 9px;background:none}
-.tabs button.on{border-bottom-color:var(--accent);color:var(--accent);font-weight:600}
-#panelCard{flex:1;display:flex;flex-direction:column;min-height:0}
-#panel{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.out{background:var(--bg);border-radius:6px;padding:8px;overflow:auto}
 table{border-collapse:collapse;width:100%;font-size:12px}
-th,td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top;word-break:break-all}
-th{position:sticky;top:0;background:var(--panel);z-index:1}
-td.mono{font-family:var(--mono)}
-.node{font-family:var(--mono);font-size:12px;display:flex;gap:6px;align-items:center;padding:2px 4px;border-radius:4px}
-.node:hover{background:var(--accent-weak)}
-.node .p{flex:1;word-break:break-all}
-.node.inactive .p{color:var(--muted)}
-.log{font-family:var(--mono);font-size:12px;border-bottom:1px dashed var(--line);padding:2px 0;white-space:pre-wrap;word-break:break-all}
-.log.err{color:var(--bad)}.log.warn{color:var(--warn)}
-#toast{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:6px;z-index:9;max-width:460px}
+th,td{border-bottom:1px solid var(--line2);padding:6px 8px;text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--panel);z-index:1;color:var(--muted);font-weight:500;white-space:nowrap}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--accent-weak)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;font-size:12px}
+.kv>div:nth-child(odd){color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:12px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+.kpi .l{color:var(--muted);font-size:12px}.kpi .v{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.3}.kpi .s{font-size:12px;color:var(--muted)}
+.empty{color:var(--muted);text-align:center;padding:28px 10px}
+/* 结论 */
+.vp{display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap}
+.vp i{font-style:normal;width:16px;height:16px;border-radius:4px;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+.sbar{display:flex;gap:2px;height:10px;border-radius:3px;overflow:hidden;background:var(--line2);min-width:60px}
+.sbar span{display:block;height:100%}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend b{width:10px;height:10px;border-radius:3px;display:inline-block}
+/* 图表 */
+.chart{position:relative}
+.chart svg{display:block;width:100%;overflow:visible}
+.chart text{fill:var(--muted);font-size:11px}
+.chart .grid line{stroke:var(--line2)}
+.tip{position:fixed;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.18);z-index:50;display:none;min-width:150px}
+.tip .h{font-weight:600;margin-bottom:4px}
+.tip .r{display:flex;align-items:center;gap:6px;justify-content:space-between}
+.hbars .hb{display:grid;grid-template-columns:minmax(90px,200px) 1fr 120px;gap:10px;align-items:center;padding:5px 6px;border-radius:6px;cursor:pointer}
+.hbars .hb:hover{background:var(--accent-weak)}
+.hbars .hb .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hbars .hb .bar{display:flex;gap:2px;height:14px}
+.hbars .hb .bar span{height:100%;border-radius:2px}
+.hbars .hb .m{font-size:12px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:none;border-radius:0;padding:3px 10px}
+.seg button.on{background:var(--accent);color:#fff}
+/* 时间线 */
+.tl{display:flex;flex-direction:column}
+.ev{display:grid;grid-template-columns:70px 1fr auto;gap:8px;padding:7px 4px;border-bottom:1px solid var(--line2);cursor:pointer}
+.ev:hover{background:var(--accent-weak)}
+.ev .tm{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.ev .ti{font-weight:500}
+.ev .ar{font-family:var(--mono);font-size:12px;color:var(--muted);word-break:break-all;max-height:3.2em;overflow:hidden}
+.ev .rt{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+.ev .det{grid-column:1/-1;display:none}
+.ev.open .det{display:block}
+.ev img.th{max-height:120px;max-width:100%;border-radius:4px;border:1px solid var(--line);margin-top:4px;cursor:zoom-in}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.shots figure{margin:0;cursor:zoom-in}
+.shots img{width:100%;border-radius:6px;border:1px solid var(--line);display:block}
+.shots figcaption{font-size:11px;color:var(--muted);word-break:break-all}
+.subtabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:10px;flex-wrap:wrap}
+.subtabs button{border:none;border-bottom:2px solid transparent;border-radius:0;padding:5px 10px;background:none}
+.subtabs button.on{border-bottom-color:var(--accent);color:var(--accent);font-weight:600}
+/* 抽屉 / 灯箱 */
+#drawer{position:fixed;top:0;right:0;bottom:0;width:min(720px,96vw);background:var(--panel);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.15);z-index:30;transform:translateX(105%);transition:transform .18s;display:flex;flex-direction:column}
+#drawer.on{transform:none}
+#drawer .dh{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
+#drawer .db{flex:1;overflow:auto;padding:14px}
+#lightbox{position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:60;display:none;align-items:center;justify-content:center;cursor:zoom-out}
+#lightbox.on{display:flex}#lightbox img{max-width:94vw;max-height:90vh;border-radius:6px}
+#lightbox .cap{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:#ddd;font-size:12px}
+#toast{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:6px;z-index:70;max-width:460px}
 .toast{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;padding:8px 10px;box-shadow:0 4px 16px rgba(0,0,0,.15)}
 .toast.bad{border-left-color:var(--bad)}.toast.ok{border-left-color:var(--ok)}
-.busy{position:relative}.busy::after{content:"";position:absolute;inset:0;background:rgba(127,127,127,.08);cursor:progress}
-details summary{cursor:pointer}
-.kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 10px;font-size:12px}
-.kv div:nth-child(odd){color:var(--muted)}
-.hint{font-size:12px;color:var(--muted)}
+.busy{opacity:.6;pointer-events:none}
+/* 手动操作 */
+.manual{display:grid;grid-template-columns:290px minmax(300px,1fr) minmax(420px,1.15fr);gap:12px;height:100%}
+.mcol{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.list{display:flex;flex-direction:column;gap:6px}
+.item{border:1px solid var(--line);border-radius:6px;padding:7px 9px;cursor:pointer}
+.item.sel{border-color:var(--accent);background:var(--accent-weak)}
+.item .t{font-weight:600;word-break:break-all}
+#stage{flex:1 1 0;display:flex;align-items:center;justify-content:center;background:#0c0d10;border-radius:6px;min-height:240px;position:relative;overflow:hidden;user-select:none}
+#stage img{height:100%;width:auto;max-width:100%;object-fit:contain;cursor:crosshair;display:block}
+#stage .empty{color:#8a8f98}
+.mark{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid #ff4d4f;border-radius:50%;pointer-events:none;animation:fade 1s forwards}
+@keyframes fade{to{opacity:0;transform:scale(1.8)}}
+.node{font-family:var(--mono);font-size:12px;display:flex;gap:6px;align-items:center;padding:2px 4px;border-radius:4px}
+.node:hover{background:var(--accent-weak)}.node .p{flex:1;word-break:break-all}.node.inactive .p{color:var(--muted)}
+.log{font-family:var(--mono);font-size:12px;border-bottom:1px dashed var(--line);padding:2px 0;white-space:pre-wrap;word-break:break-all}
+.log.err{color:var(--bad)}.log.warn{color:var(--warn)}
+/* 设置 */
+.setgrid{display:grid;grid-template-columns:200px 1fr;gap:12px;align-items:start}
+.sidenav{display:flex;flex-direction:column;gap:2px}
+.sidenav a{padding:7px 10px;border-radius:6px;color:var(--text)}
+.sidenav a.on{background:var(--accent-weak);color:var(--accent);font-weight:600}
+.sidenav a:hover{text-decoration:none;background:var(--line2)}
+.field{display:grid;grid-template-columns:220px 1fr;gap:4px 16px;padding:10px 0;border-bottom:1px solid var(--line2)}
+.field .fl{font-weight:500}.field .fd{font-size:12px;color:var(--muted)}
+.field input[type=text],.field input[type=number],.field textarea{width:100%}
+@media (max-width:1100px){.manual{grid-template-columns:1fr;height:auto}.setgrid{grid-template-columns:1fr}.field{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <header>
   <h1>device-qa 控制台</h1>
-  <span class="muted" id="ver"></span>
+  <nav id="nav">
+    <a href="#monitor" data-v="monitor">监控室</a>
+    <a href="#ledger" data-v="ledger">测试台账</a>
+    <a href="#intel" data-v="intel">需求情报</a>
+    <a href="#manual" data-v="manual">手动操作</a>
+    <a href="#settings" data-v="settings">设置</a>
+    <a href="#guide" data-v="guide">手册</a>
+  </nav>
   <span class="sp"></span>
-  <span id="curSess" class="pill warn">未开会话</span>
+  <span id="liveBadge" class="pill gray">—</span>
+  <span class="muted" id="ver"></span>
 </header>
-<main>
-  <!-- 左：项目 / 设备 / 会话 -->
-  <div class="col">
-    <div class="card">
-      <h2>项目<span class="sp"></span><button onclick="loadProjects()">刷新</button></h2>
-      <select id="project" class="grow" style="width:100%" onchange="onProject()"></select>
-      <div id="projInfo" class="hint" style="margin-top:6px"></div>
-    </div>
-    <div class="card">
-      <h2>设备<span class="sp"></span><label class="hint"><input type="checkbox" id="chkLock" checked>查锁屏</label><button onclick="loadDevices()">刷新</button></h2>
-      <div id="devices" class="list"><span class="hint">正在查设备（第一次查 iOS 可能要几秒）…</span></div>
-    </div>
-    <div class="card">
-      <h2>开测试会话</h2>
-      <div class="row"><label><input type="checkbox" id="optLaunch" checked>不在前台就拉起</label><label><input type="checkbox" id="optRelaunch">先杀进程再拉起</label></div>
-      <div class="row"><label><input type="checkbox" id="optTest">设备上登录的是<b>测试账号</b>（允许写操作）</label></div>
-      <div class="row"><input type="text" id="optNote" placeholder="占用说明（别人在设备列表里能看到）"></div>
-      <div class="row"><button class="primary" id="btnOpen" onclick="openSession()">开会话</button><span class="hint" id="openHint">选中的设备：自动挑</span></div>
-    </div>
-    <div class="card">
-      <h2>本控制台的会话</h2>
-      <div id="sessions" class="list"><span class="hint">没有</span></div>
-    </div>
-  </div>
 
-  <!-- 中：画面 -->
-  <div class="col">
-    <div class="card" id="screenCard">
-      <h2>画面<span class="sp"></span><span id="coord" class="muted"></span></h2>
-      <div class="row">
-        <button onclick="shot()">截图</button>
-        <label><input type="checkbox" id="auto" onchange="toggleAuto()">自动刷新</label>
-        <select id="autoMs"><option value="1000">1 秒</option><option value="2000" selected>2 秒</option><option value="4000">4 秒</option></select>
-        <select id="shotMode"><option value="bridge">游戏内截图</option><option value="system">系统截图</option></select>
-        <label title="隐藏 GM 悬浮按钮并冻结画面后再截"><input type="checkbox" id="stable">稳定截图</label>
-        <label><input type="checkbox" id="shotAfter" checked>操作后自动截图</label>
-      </div>
-      <div class="row">
-        <button onclick="key(4)">返回</button><button onclick="key(3)">Home</button>
-        <input type="text" id="txt" placeholder="向输入框输入 ASCII 文本" style="flex:1"><button onclick="sendText()">输入</button>
-      </div>
-      <div id="stage"><div class="empty">开会话后点「截图」<br>在画面上<b>单击</b>＝系统点按，<b>按住拖动</b>＝滑动</div></div>
-      <div class="hint" id="shotMeta" style="margin-top:4px"></div>
-    </div>
-  </div>
+<section class="view" id="v-monitor"></section>
+<section class="view" id="v-session"></section>
+<section class="view" id="v-ledger"></section>
+<section class="view" id="v-intel"></section>
+<section class="view" id="v-manual"></section>
+<section class="view" id="v-settings"></section>
+<section class="view" id="v-guide"></section>
 
-  <!-- 右：功能面板 -->
-  <div class="col">
-    <div class="card" id="panelCard">
-      <div class="tabs" id="tabs"></div>
-      <div id="panel"></div>
-    </div>
-  </div>
-</main>
+<div id="drawer"><div class="dh"><b id="drawerTitle" style="flex:1"></b><button onclick="closeDrawer()">关闭</button></div><div class="db" id="drawerBody"></div></div>
+<div id="lightbox" onclick="this.classList.remove('on')"><img id="lbImg" alt=""><div class="cap" id="lbCap"></div></div>
+<div class="tip" id="tip"></div>
 <div id="toast"></div>
 
 <script>
-const $ = s => document.querySelector(s);
+/* ======================================================== 公共 */
+const $ = (s, el=document) => el.querySelector(s);
+const $$ = (s, el=document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const J = o => JSON.stringify(o, null, 2);
-let META = null, SID = null, SERIAL = null, autoTimer = null, logTimer = null, logNext = null, shotBusy = false;
-const SESSIONS = {};
+const jsq = v => esc(JSON.stringify(v));
+let META = null;
+const VORDER = ["pass","observe","skip","blocked","mismatch","fail"];
+const VERD = {pass:["通过","✓"], observe:["观察","◎"], skip:["跳过","–"], blocked:["受阻","!"], mismatch:["不一致","≠"], fail:["失败","✕"]};
+const vcol = v => `var(--v-${v})`;
+const vpill = v => v ? `<span class="vp"><i style="background:${vcol(v)}">${VERD[v]?.[1] ?? "?"}</i>${esc(VERD[v]?.[0] ?? v)}</span>` : "";
+const ISSUE = {open:["待处理","bad"], filed:["已提单","warn"], fixed:["已修复待验证","warn"], verified:["已验证关闭","ok"], invalid:["不是问题","gray"], dup:["重复","gray"]};
+const ipill = st => st ? `<span class="pill ${ISSUE[st]?.[1] || "gray"}">${esc(ISSUE[st]?.[0] || st)}</span>` : "";
+const fmtT = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:false}) : "";
+const fmtHM = t => t ? new Date(t * 1000).toLocaleTimeString("zh-CN", {hour12:false}) : "";
+const fmtDur = s => { s = Math.max(0, Math.round(s)); if(s < 60) return s + " 秒"; if(s < 3600) return Math.floor(s/60) + " 分 " + (s%60) + " 秒"; return Math.floor(s/3600) + " 小时 " + Math.floor(s%3600/60) + " 分"; };
+const ago = t => { const s = Date.now()/1000 - t; return s < 60 ? "刚刚" : s < 3600 ? Math.floor(s/60) + " 分钟前" : s < 86400 ? Math.floor(s/3600) + " 小时前" : Math.floor(s/86400) + " 天前"; };
+const fileUrl = p => "/api/file?path=" + encodeURIComponent(p);
+const base = p => String(p || "").split(/[\\/]/).pop();
+const pct = x => x == null ? "—" : (x * 100).toFixed(x === 1 ? 0 : 1) + "%";
 
-function toast(msg, kind="", ms=5000){
-  const t = document.createElement("div"); t.className = "toast " + kind; t.innerHTML = msg;
-  $("#toast").appendChild(t); setTimeout(() => t.remove(), ms);
+function toast(msg, kind="", ms=5000){ const t = document.createElement("div"); t.className = "toast " + kind; t.innerHTML = msg; $("#toast").appendChild(t); setTimeout(() => t.remove(), ms); }
+async function GET(path){
+  try{ const r = await fetch(path); const j = await r.json(); if(!j.ok) toast(esc(j.error || "请求失败"), "bad"); return j; }
+  catch(e){ toast("控制台连不上：" + esc(e.message) + "（终端里的 console.py 还开着吗？）", "bad"); return {ok:false}; }
 }
-async function api(name, args={}, {quiet=false}={}){
+async function POST(path, body){
+  try{ const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body || {})}); const j = await r.json(); if(!j.ok) toast(esc(j.error || "请求失败"), "bad", 9000); return j; }
+  catch(e){ toast("控制台连不上：" + esc(e.message), "bad"); return {ok:false}; }
+}
+async function tool(name, args={}, {quiet=false}={}){
   let r;
-  try{
-    const res = await fetch("/api/call/" + name, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(args)});
-    r = await res.json();
-  }catch(e){ r = {ok:false, code:"env_error", error:"控制台连不上：" + e.message + "（终端里的 console.py 还开着吗？）"}; }
-  if(r.ok === false && !quiet){
-    toast(`<b>${esc(name)} 失败：${esc(r.code)}</b><br>${esc(r.error)}` + (r.hint ? `<div class="hint" style="margin-top:4px">${esc(r.hint)}</div>` : ""), "bad", 9000);
-  }
+  try{ const res = await fetch("/api/call/" + name, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(args)}); r = await res.json(); }
+  catch(e){ r = {ok:false, code:"env_error", error:"控制台连不上：" + e.message}; }
+  if(r.ok === false && !quiet) toast(`<b>${esc(name)} 失败：${esc(r.code)}</b><br>${esc(r.error)}` + (r.hint ? `<div class="hint" style="margin-top:4px">${esc(r.hint)}</div>` : ""), "bad", 9000);
   return r;
 }
-function needSession(){ if(!SID){ toast("先在左侧开一个测试会话", "bad"); return false; } return true; }
-async function busy(el, fn){ el && el.classList.add("busy"); try{ return await fn(); } finally{ el && el.classList.remove("busy"); } }
+function lightbox(src, cap){ $("#lbImg").src = src; $("#lbCap").textContent = cap || ""; $("#lightbox").classList.add("on"); }
+function openDrawer(title, html){ $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); }
+function closeDrawer(){ $("#drawer").classList.remove("on"); }
+document.addEventListener("keydown", e => { if(e.key === "Escape"){ closeDrawer(); $("#lightbox").classList.remove("on"); } });
+function tipShow(e, html){ const t = $("#tip"); t.innerHTML = html; t.style.display = "block"; const w = t.offsetWidth, h = t.offsetHeight; let x = e.clientX + 14, y = e.clientY + 14; if(x + w > innerWidth - 8) x = e.clientX - w - 14; if(y + h > innerHeight - 8) y = e.clientY - h - 14; t.style.left = x + "px"; t.style.top = y + "px"; }
+function tipHide(){ $("#tip").style.display = "none"; }
+function verdictTip(title, counts, extra=""){
+  return `<div class="h">${esc(title)}</div>` + VORDER.filter(v => counts[v]).map(v => `<div class="r"><span>${vpill(v)}</span><b>${counts[v]}</b></div>`).join("") + extra;
+}
+/* 堆叠条：按结论顺序，段间 2px 间隔 */
+function stackBar(counts, total, height=10){
+  if(!total) return `<div class="sbar" style="height:${height}px"></div>`;
+  return `<div class="sbar" style="height:${height}px">` + VORDER.filter(v => counts[v]).map(v => `<span style="width:${counts[v]/total*100}%;background:${vcol(v)}"></span>`).join("") + `</div>`;
+}
+const legendHtml = (only) => `<div class="legend">${VORDER.filter(v => !only || only.includes(v)).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]}</span>`).join("")}</div>`;
 
-/* ---------------- 项目 / 设备 / 会话 ---------------- */
-let PROJECTS = [];
-async function loadProjects(){
-  const r = await api("project_list"); if(!r.ok) return;
-  PROJECTS = r.result.projects || [];
-  const keep = $("#project").value || localStorage.getItem("dqa.project");
-  $("#project").innerHTML = PROJECTS.map(p => `<option value="${esc(p.name)}" ${p.error ? "disabled" : ""}>${esc(p.name)}${p.package ? "（" + esc(p.package) + "）" : ""}${p.error ? " ⚠ 配置有错" : ""}</option>`).join("") || `<option value="">（没有可测项目）</option>`;
-  if(keep && PROJECTS.some(p => p.name === keep)) $("#project").value = keep;
-  onProject();
-  if(r.result.hint) toast(esc(r.result.hint), "", 10000);
+/* ======================================================== 路由 */
+const TIMERS = {};
+function stopTimers(){ for(const k in TIMERS){ clearInterval(TIMERS[k]); clearTimeout(TIMERS[k]); delete TIMERS[k]; } }
+function route(){
+  const h = location.hash.slice(1) || "monitor";
+  const [v, ...rest] = h.split("/");
+  stopTimers(); closeDrawer(); tipHide();
+  const view = v === "session" ? "session" : (["monitor","ledger","intel","manual","settings","guide"].includes(v) ? v : "monitor");
+  $$(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + view));
+  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === (view === "session" ? "monitor" : view)));
+  ({monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
+    manual: showManual, settings: () => showSettings(rest[0] || "global"), guide: showGuide})[view]();
 }
-function onProject(){
-  const p = PROJECTS.find(x => x.name === $("#project").value);
-  localStorage.setItem("dqa.project", $("#project").value);
-  $("#projInfo").innerHTML = p ? `适配器 ${esc(p.adapter || "-")} · ${p.allow_write ? '<span class="pill warn">允许写操作</span>' : '<span class="pill">只读</span>'}${p.profile_repo ? " · 配置仓库 " + esc(p.profile_repo) : ""}` : "";
-  if(CUR_TAB === "feature" || CUR_TAB === "config") renderTab();
-}
-const ST = {free:["空闲","ok"], leased:["被占用","warn"], locked:["锁屏","bad"], offline:["离线","bad"], unauthorized:["未授权调试","bad"], disconnected:["未连接","bad"]};
-async function loadDevices(){
-  const r = await api("device_list", {check_lock: $("#chkLock").checked}); if(!r.ok) return;
-  const devs = r.result.devices || [];
-  $("#devices").innerHTML = devs.length ? devs.map(d => {
-    const [lab, k] = ST[d.status] || [d.status, ""];
-    const own = d.owner ? `<div class="hint">占用：${esc(d.owner.project)} · pid ${esc(d.owner.pid)}@${esc(d.owner.host)}</div>` : "";
-    return `<div class="item ${d.serial === SERIAL ? "sel" : ""}" onclick="pickDevice('${esc(d.serial)}')">
-      <div class="row" style="margin:0"><span class="t">${esc(d.model || d.serial)}</span><span class="sp" style="flex:1"></span><span class="pill ${k}">${esc(lab)}</span></div>
-      <div class="hint">${esc(d.serial)} · ${esc(d.platform)}${d.size ? " · " + esc(d.size) : ""}${d.installed && d.installed.length ? " · 装了 " + esc(d.installed.join("/")) : ""}</div>${own}</div>`;
-  }).join("") : `<span class="hint">没有发现设备：检查 USB、手机上是否点了"允许 USB 调试"、adb 是否在 PATH 里。</span>`;
-}
-function pickDevice(s){ SERIAL = SERIAL === s ? null : s; $("#openHint").textContent = "选中的设备：" + (SERIAL || "自动挑"); loadDevices(); }
-async function openSession(){
-  const project = $("#project").value; if(!project){ toast("先选项目", "bad"); return; }
-  if($("#optTest").checked && !confirm("确认设备上登录的是测试账号？\n写操作（改存档 / 改时间 / 执行代码）会真实写入并上传服务器。")) return;
-  const args = {project, launch: $("#optLaunch").checked, relaunch: $("#optRelaunch").checked, test_account: $("#optTest").checked, note: $("#optNote").value || "控制台"};
-  if(SERIAL) args.serial = SERIAL;
-  const b = $("#btnOpen"); b.disabled = true; b.textContent = "连接中…（拉起游戏可能要几分钟）";
-  const r = await api("session_open", args);
-  b.disabled = false; b.textContent = "开会话";
-  if(!r.ok) return;
-  SESSIONS[r.result.session_id] = r.result;
-  useSession(r.result.session_id);
-  toast(`已开会话 <b>${esc(r.result.session_id)}</b>（${esc(r.result.serial)}）`, "ok");
-  loadDevices(); shot();
-}
-function useSession(id){
-  SID = id; const s = SESSIONS[id];
-  $("#curSess").className = "pill " + (id ? "ok" : "warn");
-  $("#curSess").textContent = id ? `${s.project} · ${s.serial} · ${id}${s.test_account ? " · 测试账号" : ""}` : "未开会话";
-  logNext = null; renderSessions(); renderTab();
-}
-function renderSessions(){
-  const ids = Object.keys(SESSIONS);
-  $("#sessions").innerHTML = ids.length ? ids.map(id => { const s = SESSIONS[id]; return `<div class="item ${id === SID ? "sel" : ""}" onclick="useSession('${esc(id)}')">
-    <div class="t">${esc(s.project)} · ${esc(s.serial)}</div><div class="hint">${esc(id)} · 端口 ${esc(s.local_port)}${s.test_account ? " · 测试账号" : ""}</div>
-    <div class="row"><button class="danger" onclick="event.stopPropagation();closeSession('${esc(id)}')">结束会话</button></div></div>`; }).join("") : `<span class="hint">没有</span>`;
-}
-async function closeSession(id){
-  if(!confirm("结束会话？会自动撤销冻结 / 隐藏 / 时间偏移 / BI 旁听，并释放设备。")) return;
-  const r = await api("session_close", {session_id: id}); if(!r.ok) return;
-  delete SESSIONS[id];
-  if(SID === id){ stopAuto(); useSession(Object.keys(SESSIONS)[0] || null); }
-  renderSessions(); loadDevices();
-  const x = r.result;
-  toast(`会话已结束。已撤销：${esc((x.restored || []).join("、") || "无")}` + ((x.irreversible || []).length ? `<br><b>撤销不了的写操作（写进报告）：</b>${esc(x.irreversible.join("；"))}` : "") + `<br><span class="hint">流水：${esc(x.flow_file)}</span>`, (x.irreversible || []).length ? "bad" : "ok", 15000);
-}
-async function syncSessions(){
-  const r = await api("session_list", {}, {quiet:true}); if(!r.ok) return;
-  for(const s of r.result.sessions || []) SESSIONS[s.session_id] = s;
-  const ids = Object.keys(SESSIONS); if(ids.length && !SID) useSession(ids[0]); else renderSessions();
-}
-
-/* ---------------- 画面 ---------------- */
-let IMG_W = 0, IMG_H = 0;
-async function shot(){
-  if(!SID || shotBusy) return; shotBusy = true;
-  try{
-    const r = await api("shot_take", {session_id: SID, mode: $("#shotMode").value, stable: $("#stable").checked, scale: 0.5}, {quiet: !!autoTimer});
-    if(!r.ok){ if(autoTimer){ stopAuto(); toast("截图失败，已停止自动刷新：" + esc(r.error), "bad"); } return; }
-    let img = $("#stage img");
-    if(!img){ $("#stage").innerHTML = ""; img = document.createElement("img"); img.draggable = false; $("#stage").appendChild(img); bindStage(img); }
-    img.src = r.image;
-    const m = r.result || {};
-    $("#shotMeta").innerHTML = `原图 ${esc(m.original || "?")} · ${esc(m.mode)} · ${new Date().toLocaleTimeString()} · <a href="/api/file?path=${encodeURIComponent(m.path || "")}" target="_blank">打开原图</a>`;
-  } finally { shotBusy = false; }
-}
-function relPos(img, e){
-  const b = img.getBoundingClientRect();
-  return {x: Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), y: Math.min(1, Math.max(0, (e.clientY - b.top) / b.height)), px: e.clientX - $("#stage").getBoundingClientRect().left, py: e.clientY - $("#stage").getBoundingClientRect().top};
-}
-function bindStage(img){
-  let down = null;
-  img.addEventListener("mousemove", e => { const p = relPos(img, e); $("#coord").textContent = `x ${p.x.toFixed(3)}  y ${p.y.toFixed(3)}`; });
-  img.addEventListener("mouseleave", () => $("#coord").textContent = "");
-  img.addEventListener("mousedown", e => { down = {...relPos(img, e), t: Date.now()}; e.preventDefault(); });
-  img.addEventListener("mouseup", async e => {
-    if(!down || !needSession()) return; const up = relPos(img, e); const d0 = down; down = null;
-    const moved = Math.hypot(up.x - d0.x, up.y - d0.y) > 0.02;
-    mark(d0.px, d0.py); if(moved) mark(up.px, up.py);
-    const r = moved
-      ? await api("sys_swipe", {session_id: SID, x0: +d0.x.toFixed(4), y0: +d0.y.toFixed(4), x1: +up.x.toFixed(4), y1: +up.y.toFixed(4), ms: Math.max(150, Math.min(2000, Date.now() - d0.t))})
-      : await api("sys_tap", {session_id: SID, x: +d0.x.toFixed(4), y: +d0.y.toFixed(4)});
-    if(r.ok) afterAction();
-  });
-}
-function mark(x, y){ const m = document.createElement("div"); m.className = "mark"; m.style.left = x + "px"; m.style.top = y + "px"; $("#stage").appendChild(m); setTimeout(() => m.remove(), 1000); }
-function afterAction(){ if($("#shotAfter").checked && !autoTimer) setTimeout(shot, 700); }
-async function key(k){ if(!needSession()) return; const r = await api("sys_input", {session_id: SID, keycode: k}); if(r.ok) afterAction(); }
-async function sendText(){ if(!needSession()) return; const t = $("#txt").value; if(!t) return; const r = await api("sys_input", {session_id: SID, text: t}); if(r.ok){ $("#txt").value = ""; afterAction(); } }
-function toggleAuto(){ if($("#auto").checked){ if(!needSession()){ $("#auto").checked = false; return; } const tick = async () => { await shot(); if(autoTimer) autoTimer = setTimeout(tick, +$("#autoMs").value); }; autoTimer = setTimeout(tick, 0); } else stopAuto(); }
-function stopAuto(){ clearTimeout(autoTimer); autoTimer = null; $("#auto").checked = false; }
-
-/* ---------------- 右侧功能面板 ---------------- */
-const TABS = [["state","状态"],["tree","UI 树"],["gm","GM"],["logs","日志"],["probes","数值 / 性能 / 时间"],["events","BI / 事件"],["storage","存档对比"],["feature","功能说明书"],["config","配置表"],["tools","工具箱"],["guide","手册"]];
-let CUR_TAB = localStorage.getItem("dqa.tab") || "state";
-function renderTabs(){ $("#tabs").innerHTML = TABS.map(([k, n]) => `<button class="${k === CUR_TAB ? "on" : ""}" onclick="setTab('${k}')">${n}</button>`).join(""); }
-function setTab(k){ CUR_TAB = k; localStorage.setItem("dqa.tab", k); clearInterval(logTimer); logTimer = null; renderTabs(); renderTab(); }
-function out(id, v){ const el = $(id); if(el) el.innerHTML = `<pre>${esc(typeof v === "string" ? v : J(v))}</pre>`; }
-const NOSESS = `<div class="hint">这个面板需要会话：先在左侧开一个测试会话。</div>`;
-
-const PANELS = {
-  state(){ return SID ? `<div class="row"><button class="primary" onclick="doState()">刷新状态</button><button onclick="doPopups()">列弹窗</button><button onclick="doSettle()">清场（关可关的弹窗）</button><button onclick="doDoctor()">配置自检</button></div><div id="o" class="out"></div>` : NOSESS; },
-  tree(){ return SID ? `<div class="row"><input type="text" id="tTarget" placeholder="父节点路径（空 = UI 根）"><input type="number" id="tDepth" value="3" min="1" max="12" style="width:56px"><label><input type="checkbox" id="tActive" checked>只看激活</label><button class="primary" onclick="doTree()">列节点</button></div>
-    <div class="row"><input type="text" id="tFilter" placeholder="按路径筛选" oninput="filterTree()"></div><div class="hint">「点」＝走游戏 UI 事件点击（会检查遮挡）；「展开」＝以它为父节点再列一层。</div><div id="o"></div>` : NOSESS; },
-  gm(){ return SID ? `<div class="row"><input type="text" id="gGrep" placeholder="按分类 / 名字筛选（正则）"><button class="primary" onclick="doGmList()">列 GM</button></div><div class="hint">方法没有参数：先给同分类的属性赋值，再调方法。属性改动关会话时自动改回；方法造成的数值变化不可撤销。</div><div id="o"></div>` : NOSESS; },
-  logs(){ return SID ? `<div class="row"><input type="text" id="lGrep" placeholder="正则过滤（建议填，缓存里多是 SDK 噪音）"><button class="primary" onclick="doLogs(true)">从头读</button><button onclick="doLogs(false)">读新增</button><label><input type="checkbox" id="lAuto" onchange="toggleLogAuto()">每 2 秒追新</label><button onclick="$('#o').innerHTML=''">清屏</button></div><div id="o"></div>` : NOSESS; },
-  probes(){ return SID ? `<div class="row"><button class="primary" onclick="doProbes()">读数值探针</button><input type="text" id="pFeature" placeholder="合并读某功能的专属探针（功能名）"></div><div id="o1"></div>
-    <div class="row" style="margin-top:8px"><button onclick="doPerf()">性能采样</button></div><div id="o2"></div>
-    <div class="row" style="margin-top:8px"><button onclick="doTime('status')">服务器时间</button><input type="number" id="tShift" placeholder="总偏移秒数（1 天 = 86400）" style="width:180px"><button onclick="doTime('shift')">设偏移</button><button onclick="doTime('reset')">复原</button></div><div id="o3"></div>` : NOSESS; },
-  events(){ return SID ? `<div class="row"><select id="eKind"><option value="bi">BI 埋点</option><option value="bus">SDK 事件总线</option></select><input type="text" id="eGrep" placeholder="正则过滤"></div>
-    <div class="row"><button class="primary" onclick="doEv('start')">开始旁听</button><button onclick="doEv('since')">取新增</button><button onclick="doEv('stop')">停止</button><input type="number" id="eSec" value="10" style="width:60px">秒<button onclick="doEv('watch')">收集 N 秒</button></div><div class="hint">开始 → 在画面上操作 → 取新增。</div><div id="o"></div>` : NOSESS; },
-  storage(){ return SID ? `<div class="row"><input type="text" id="sName" placeholder="只看某个存档（可空）"><button class="primary" onclick="doSnap()">存快照</button><select id="sSnap"></select><button onclick="doDiff()">与快照对比</button></div><div class="hint">存快照 → 在游戏里做一个动作 → 对比，看哪些存档字段变了。</div><div id="o"></div>` : NOSESS; },
-  feature(){ return `<div class="row"><button class="primary" onclick="doFeatures()">列说明书</button><span class="hint">项目：${esc($("#project").value || "（未选）")}</span></div><div id="o1"></div><div id="o2" class="out" style="margin-top:6px"></div>`; },
-  config(){ return `<div class="row"><button class="primary" onclick="doTables()">列配置表</button><select id="cTable" class="grow"></select></div>
-    <div class="row"><input type="text" id="cWhere" placeholder='where，如 {"id":"1001"}'><input type="text" id="cFields" placeholder="字段，逗号分隔"><input type="number" id="cLimit" value="50" style="width:60px"><button onclick="doRows()">查</button></div><div id="o" style="overflow:auto"></div>`; },
-  tools(){ return `<div class="row"><select id="toolSel" class="grow" onchange="toolForm()">${META.tools.map(t => `<option value="${t.name}">${esc(t.title)}（${t.name}）${t.read_only ? "" : " ·写"}</option>`).join("")}</select></div><div id="toolDesc" class="hint"></div><div id="toolArgs"></div><div class="row"><button class="primary" onclick="runTool()">执行</button></div><div id="o" class="out"></div>`; },
-  guide(){ return `<div class="row">${META.guide_topics.map(t => `<button onclick="doGuide('${t}')">${t}</button>`).join("")}<button onclick="doGuide('docs')">完整手册</button></div><div id="o" class="out"></div>`; },
-};
-function renderTab(){
-  renderTabs(); $("#panel").innerHTML = PANELS[CUR_TAB]();
-  if(CUR_TAB === "tools") toolForm();
-  if(CUR_TAB === "storage") fillSnaps();
-}
-
-/* 状态 */
-async function doState(){ const r = await api("ui_state", {session_id: SID}); if(r.ok) out("#o", r.result); }
-async function doPopups(){ const r = await api("qa_popups", {session_id: SID}); if(r.ok) out("#o", r.result); }
-async function doSettle(){ const r = await api("qa_settle", {session_id: SID}); if(r.ok){ out("#o", r.result); afterAction(); } }
-async function doDoctor(){ await busy($("#panel"), async () => { const r = await api("qa_doctor", {session_id: SID}); if(r.ok) out("#o", r.result); }); }
-
-/* UI 树 */
-let TREE = [];
-async function doTree(target){
-  if(target !== undefined) $("#tTarget").value = target;
-  const a = {session_id: SID, depth: +$("#tDepth").value || 3, active_only: $("#tActive").checked};
-  if($("#tTarget").value) a.target = $("#tTarget").value;
-  const r = await busy($("#panel"), () => api("ui_tree", a)); if(!r.ok) return;
-  TREE = r.result.nodes || []; filterTree();
-  if(r.result.truncated) toast("节点太多被截断了：填父节点路径缩小范围", "", 6000);
-}
-function filterTree(){
-  const f = ($("#tFilter").value || "").toLowerCase();
-  const rows = TREE.filter(n => !f || String(n.path).toLowerCase().includes(f));
-  $("#o").innerHTML = `<div class="hint">${rows.length} / ${TREE.length} 个节点</div>` + rows.map((n, i) => {
-    const p = String(n.path ?? n); const extra = Object.entries(n).filter(([k]) => !["path","active"].includes(k)).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" ");
-    return `<div class="node ${n.active === false ? "inactive" : ""}"><span class="p" title="${esc(extra)}">${esc(p)}</span><button onclick='uiClick(${JSON.stringify(p)})'>点</button><button onclick='doTree(${JSON.stringify(p)})'>展开</button><button onclick='navigator.clipboard.writeText(${JSON.stringify(p)});toast("已复制路径")'>复制</button></div>`;
-  }).join("");
-}
-async function uiClick(p){ const r = await api("ui_click", {session_id: SID, target: p}); if(r.ok){ toast("已点击 " + esc(p), "ok", 2500); afterAction(); } }
-
-/* GM */
-let GMS = [];
-async function doGmList(){
-  const a = {session_id: SID}; if($("#gGrep").value) a.grep = $("#gGrep").value;
-  const r = await busy($("#panel"), () => api("gm_list", a)); if(!r.ok) return;
-  GMS = r.result.items || [];
-  const cats = [...new Set(GMS.map(i => i.category))];
-  $("#o").innerHTML = `<div class="hint">来源 ${esc(r.result.source)} · ${GMS.length} 项${r.result.hint ? " · " + esc(r.result.hint) : ""}</div>` + cats.map(c => `<details open><summary><b>${esc(c)}</b></summary><table>${
-    GMS.map((it, i) => [it, i]).filter(([it]) => it.category === c).map(([it, i]) => it.kind === "property"
-      ? `<tr><td>${esc(it.name)}</td><td class="mono muted">${esc(it.type)}</td><td><input type="text" id="gv${i}" value="${esc(it.value ?? "")}" style="width:110px"> <button onclick="gmSet(${i})">赋值</button> <button onclick="gmGet(${i})">读</button></td></tr>`
-      : `<tr><td>${esc(it.name)}</td><td class="mono muted">方法</td><td><button class="primary" onclick="gmCall(${i})">调用</button></td></tr>`).join("")
-  }</table></details>`).join("");
-}
-function gmVal(it, raw){ const t = it.type || ""; if(/Int|Byte|Single|Double|Decimal/.test(t)) return Number(raw); if(t === "Boolean") return /^(true|1|是)$/i.test(raw); return raw; }
-async function gmSet(i){ const it = GMS[i]; const r = await api("gm", {session_id: SID, category: it.category, name: it.name, value: gmVal(it, $("#gv" + i).value)}); if(r.ok) toast(`${esc(it.name)} = ${esc($("#gv" + i).value)}`, "ok", 2500); }
-async function gmGet(i){ const it = GMS[i]; const r = await api("gm", {session_id: SID, category: it.category, name: it.name}); if(r.ok){ const v = r.result && (r.result.value ?? r.result.result); if(v !== undefined) $("#gv" + i).value = v; toast(esc(it.name) + "：" + esc(J(r.result)), "", 4000); } }
-async function gmCall(i){ const it = GMS[i]; if(!confirm(`调用 GM 方法 ${it.category}/${it.name}？\n方法造成的数值变化不能自动撤销。`)) return; const r = await api("gm", {session_id: SID, category: it.category, name: it.name}); if(r.ok){ toast(`已调用 ${esc(it.name)}，结果多数在日志里`, "ok"); afterAction(); } }
-
-/* 日志 */
-async function doLogs(fromStart){
-  const a = {session_id: SID, limit: 300}; if(fromStart) a.since = 0; if($("#lGrep").value) a.grep = $("#lGrep").value;
-  const r = await api("logs_read", a, {quiet: !!logTimer}); if(!r.ok) return;
-  const box = $("#o"); if(!box) return; if(fromStart) box.innerHTML = "";
-  for(const l of r.result.logs || []){
-    const lv = String(l.type || l.level || "").toLowerCase();
-    const d = document.createElement("div"); d.className = "log " + (/err|exception|assert/.test(lv) ? "err" : /warn/.test(lv) ? "warn" : "");
-    d.textContent = `#${l.seq ?? ""} ${l.type || l.level || ""} ${l.msg ?? JSON.stringify(l)}`; box.appendChild(d);
-  }
-  box.scrollTop = box.scrollHeight; $("#panel").scrollTop = $("#panel").scrollHeight;
-}
-function toggleLogAuto(){ clearInterval(logTimer); logTimer = $("#lAuto").checked ? setInterval(() => CUR_TAB === "logs" && SID && doLogs(false), 2000) : null; }
-
-/* 数值 / 性能 / 时间 */
-function kvTable(obj){ return `<table>${Object.entries(obj || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("")}</table>`; }
-async function doProbes(){ const a = {session_id: SID}; if($("#pFeature").value) a.feature = $("#pFeature").value; const r = await api("qa_probes", a); if(!r.ok) return; $("#o1").innerHTML = kvTable(r.result.values) + (r.result.errors && Object.keys(r.result.errors).length ? `<div class="hint" style="color:var(--bad)">${esc(J(r.result.errors))}</div>` : ""); }
-async function doPerf(){ const r = await busy($("#panel"), () => api("qa_perf", {session_id: SID})); if(r.ok) $("#o2").innerHTML = kvTable(r.result); }
-async function doTime(op){
-  const a = {session_id: SID, op};
-  if(op === "shift"){ const v = $("#tShift").value; if(v === ""){ toast("填总偏移秒数", "bad"); return; } if(!confirm(`把游戏服务器时间设为 真实时间 + ${v} 秒？关会话会自动复原。`)) return; a.seconds = +v; }
-  const r = await api("qa_time", a); if(r.ok) $("#o3").innerHTML = kvTable(r.result);
-}
-
-/* BI / 事件 */
-async function doEv(op){
-  const a = {session_id: SID, kind: $("#eKind").value, op}; if($("#eGrep").value) a.grep = $("#eGrep").value; if(op === "watch") a.seconds = +$("#eSec").value || 10;
-  const r = await busy(op === "watch" ? $("#panel") : null, () => api("qa_events", a)); if(!r.ok) return;
-  if(!r.result.events){ toast(esc(op) + " 完成", "ok", 2500); return; }
-  $("#o").innerHTML = `<div class="hint">${r.result.count} 条</div><table><tr><th>事件</th><th>参数</th></tr>${r.result.events.map(e => `<tr><td>${esc(e.name ?? e.event ?? "")}</td><td class="mono">${esc(JSON.stringify(e))}</td></tr>`).join("")}</table>`;
-}
-
-/* 存档 */
-const SNAPS = {};
-function fillSnaps(){ const s = SNAPS[SID] || []; if($("#sSnap")) $("#sSnap").innerHTML = s.map(x => `<option>${esc(x)}</option>`).join("") || "<option value=''>（还没有快照）</option>"; }
-async function doSnap(){ const a = {session_id: SID, op: "snapshot"}; if($("#sName").value) a.name = $("#sName").value; const r = await api("qa_storage", a); if(!r.ok) return; (SNAPS[SID] = SNAPS[SID] || []).unshift(r.result.snapshot_id); fillSnaps(); toast("已存快照 " + esc(r.result.snapshot_id), "ok", 2500); }
-async function doDiff(){
-  const id = $("#sSnap").value; if(!id){ toast("先存快照", "bad"); return; }
-  const a = {session_id: SID, op: "diff", snapshot_id: id}; if($("#sName").value) a.name = $("#sName").value;
-  const r = await api("qa_storage", a); if(!r.ok) return; const x = r.result;
-  $("#o").innerHTML = `<div class="hint">${x.count} 处变化</div>` + (x.numeric.length ? `<b>数值增减</b><table>${x.numeric.map(n => `<tr><td class="mono">${esc(n.path)}</td><td>${n.delta > 0 ? "+" : ""}${esc(n.delta)}</td></tr>`).join("")}</table>` : "")
-    + `<b>全部变化</b><table><tr><th>路径</th><th>旧</th><th>新</th></tr>${x.changes.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(JSON.stringify(c.old))}</td><td class="mono">${esc(JSON.stringify(c.new))}</td></tr>`).join("")}</table>`;
-}
-
-/* 说明书 */
-async function doFeatures(){
-  const project = $("#project").value; if(!project) return toast("先选项目", "bad");
-  const r = await api("feature_list", {project}); if(!r.ok) return; const fs = r.result.features || [];
-  $("#o1").innerHTML = fs.length ? `<table><tr><th>功能</th><th>标题</th><th>已确认 / 待确认</th><th></th></tr>${fs.map(f => `<tr><td class="mono">${esc(f.name)}</td><td>${esc(f.title || "")}</td><td>${esc(f.confirmed ?? "")} / ${esc(f.unconfirmed ?? "")}</td><td><button onclick='doBrief(${JSON.stringify(f.name)})'>查看</button></td></tr>`).join("")}</table>` : `<div class="hint">这个项目还没有功能说明书（目录：${esc((r.result.dirs || []).join("、"))}）</div>`;
-}
-async function doBrief(name){ const r = await api("feature_brief", {project: $("#project").value, name}); if(r.ok) out("#o2", r.result); }
-
-/* 配置表 */
-async function doTables(){
-  const project = $("#project").value; if(!project) return toast("先选项目", "bad");
-  const r = await api("config_table", {project}); if(!r.ok) return; const ts = r.result.tables || [];
-  $("#cTable").innerHTML = ts.map(t => `<option value="${esc(t.name ?? t)}">${esc(t.name ?? t)}${t.rows != null ? "（" + t.rows + " 行）" : ""}</option>`).join("");
-  if(!ts.length) out("#o", r.result);
-}
-async function doRows(){
-  const a = {project: $("#project").value, table: $("#cTable").value, limit: +$("#cLimit").value || 50};
-  if(!a.table) return toast("先列配置表并选一张", "bad");
-  if($("#cWhere").value){ try{ a.where = JSON.parse($("#cWhere").value); }catch(e){ return toast("where 不是合法 JSON", "bad"); } }
-  if($("#cFields").value) a.fields = $("#cFields").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-  const r = await api("config_table", a); if(!r.ok) return; const x = r.result; const rows = x.rows || [];
-  if(!rows.length || typeof rows[0] !== "object"){ out("#o", x); return; }
-  const cols = x.fields && x.fields.length && !a.fields ? x.fields : [...new Set(rows.flatMap(Object.keys))];
-  $("#o").innerHTML = `<div class="hint">${esc(x.matched ?? rows.length)} 行${x.note ? " · " + esc(x.note) : ""}</div><table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>${rows.map(rw => `<tr>${cols.map(c => `<td class="mono">${esc(typeof rw[c] === "object" ? JSON.stringify(rw[c]) : rw[c])}</td>`).join("")}</tr>`).join("")}</table>`;
-}
-
-/* 工具箱：按 schema 自动生成表单，覆盖全部 MCP 工具 */
-function toolForm(){
-  const t = META.tools.find(x => x.name === $("#toolSel").value); if(!t) return;
-  $("#toolDesc").textContent = t.description;
-  const props = t.schema.properties || {}, req = t.schema.required || [];
-  $("#toolArgs").innerHTML = Object.entries(props).filter(([k]) => k !== "session_id").map(([k, p]) => {
-    const lab = `<span class="mono" style="min-width:110px">${esc(k)}${req.includes(k) ? " *" : ""}</span>`;
-    let inp;
-    if(p.enum) inp = `<select data-k="${k}" data-t="string">${req.includes(k) ? "" : "<option value=''>（默认）</option>"}${p.enum.map(v => `<option>${esc(v)}</option>`).join("")}</select>`;
-    else if(p.type === "boolean") inp = `<select data-k="${k}" data-t="boolean"><option value="">（默认）</option><option>true</option><option>false</option></select>`;
-    else if(p.type === "object" || p.type === "array" || !p.type) inp = `<input type="text" data-k="${k}" data-t="json" placeholder="JSON" style="flex:1">`;
-    else inp = `<input type="${p.type === "string" ? "text" : "number"}" data-k="${k}" data-t="${p.type}" style="flex:1">`;
-    return `<div class="row" title="${esc(p.description || "")}">${lab}${inp}<span class="hint" style="flex-basis:100%">${esc(p.description || "")}</span></div>`;
-  }).join("") || `<div class="hint">没有参数</div>`;
-}
-async function runTool(){
-  const t = META.tools.find(x => x.name === $("#toolSel").value); const a = {};
-  if((t.schema.required || []).includes("session_id")){ if(!needSession()) return; a.session_id = SID; }
-  for(const el of document.querySelectorAll("#toolArgs [data-k]")){
-    const v = el.value; if(v === "") continue; const ty = el.dataset.t;
-    try{ a[el.dataset.k] = ty === "json" ? JSON.parse(v) : ty === "boolean" ? v === "true" : (ty === "number" || ty === "integer") ? Number(v) : v; }
-    catch(e){ return toast(`${esc(el.dataset.k)} 不是合法 JSON`, "bad"); }
-  }
-  if(!t.read_only && !confirm(`执行「${t.title}」？参数：\n${J(a)}`)) return;
-  const r = await busy($("#panel"), () => api(t.name, a));
-  if(r.image){ $("#o").innerHTML = `<img src="${r.image}" style="max-width:100%">`; return; }
-  out("#o", r.ok ? r.result : r);
-}
-
-/* 手册 */
-async function doGuide(t){ const r = await api("guide", {topic: t}); if(!r.ok) return; const x = r.result;
-  if(x.docs){ $("#o").innerHTML = x.docs.map(d => `<button style="margin:2px" onclick='doGuide(${JSON.stringify("doc:" + d)})'>${esc(d)}</button>`).join(""); return; }
-  out("#o", x.text || x); }
-
-/* 启动 */
-(async function init(){
-  const res = await fetch("/api/meta"); META = await res.json();
-  $("#ver").textContent = `v${META.version} · ${/^win/.test(META.platform) ? "Windows" : META.platform === "darwin" ? "macOS" : META.platform}`;
-  renderTabs(); renderTab();
-  await loadProjects(); loadDevices(); syncSessions();
-  setInterval(() => { if(document.visibilityState === "visible") loadDevices(); }, 15000);
-})();
+addEventListener("hashchange", route);
 </script>
+<script src="/console.js"></script>
 </body>
 </html>

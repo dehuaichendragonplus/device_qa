@@ -4,7 +4,7 @@
 多项目、多设备、多个 AI 会话可以同时用。只依赖 Python 3 标准库（Pillow 可选，用于图像比对）。
 
 - **不绑定任何 Agent**：对外就是一个标准 MCP stdio 服务（`mcp_server.py`），Claude Code、Codex、Cursor 等任何支持 MCP 的 Agent 都能直接接入，见下文「接入任意 Agent」。
-- **可视化控制台**：`console.py` 在浏览器里看设备、实时看画面并点按 / 滑动、查 UI 树 / GM / 日志 / 探针 / BI / 存档 / 说明书 / 配置表，人工测试不需要 Agent。
+- **可视化控制台（AI 自动化测试的控制室 / 监控室）**：`console.py` 在浏览器里实时看所有 AI 会话的每一步操作、截图和测试结论；测试台账按项目 / 功能 / 包版本 / 机型分类统计并跟踪问题；需求情报面板给 QA 看功能说明书与覆盖度；全部设置、项目配置、功能说明书、MCP 接入都能在里面可视化修改；也能人工操作真机。
 - **Windows 与 macOS 双平台**：文件锁、进程检测、子进程编码都走 `compat.py`，两边同一套代码。
 
 > 使用手册在 [`docs/`](docs/README.md)，MCP 设计与决策见 [`docs/09`](docs/09-MCP服务与多项目并发设计.md)。
@@ -19,17 +19,27 @@
 | **本仓库 `unity/`** | 游戏内桥 AutoTestBridge 的 Unity 包 `com.deviceqa.autotest-bridge`（C#，只在 `UNITY_EDITOR \|\| DEVELOPMENT_BUILD` 下编译，Release 包里不存在——发版前用 `release_scan.py` 再扫一遍）。和 MCP 服务同仓库，协议版本一起演进 |
 | **项目仓库**（游戏侧） | 在 `Packages/manifest.json` 引用桥包；写一个 `IGameAdapter`（项目名、Stage、就绪、状态快照、清场） |
 
-## 可视化控制台
+## 可视化控制台（控制室 / 监控室）
 
 ```bash
 python3 <device-qa>/console.py            # Windows：py <device-qa>\console.py
 ```
 
-自动打开 `http://127.0.0.1:8765`（`--port` 改端口，`--no-browser` 不开浏览器）。左栏选项目、选设备、开会话；中间是画面（单击＝系统点按，按住拖动＝滑动，可自动刷新）；
-右栏是状态 / UI 树（点节点直接点击）/ GM（赋值、调用）/ 日志（正则过滤、追新）/ 数值·性能·时间 / BI·事件 / 存档对比 / 功能说明书 / 配置表 / 工具箱（按参数说明自动生成表单，覆盖全部 MCP 工具）/ 手册。
+自动打开 `http://127.0.0.1:8765`（`--port` 改端口，`--no-browser` 不开浏览器）。控制台和 AI 的 MCP 进程是两个独立进程，靠磁盘上的记录层（`record.py`）互通：
+任何 Agent 经 MCP 做的每一次调用都会落盘，控制台随时读，所以 **AI 在跑的时候打开控制台就能实时看到**，关掉控制台也不影响 AI。
 
-- 控制台直接调用 MCP 服务的同一套工具：租约、端口、写操作门禁、还原栈完全一致；和 AI 的 MCP 会话互相可见，同一台设备不会被两边同时占用。
-- 只监听 127.0.0.1，拒绝跨站请求；写操作同样要勾「测试账号」。Ctrl+C 退出时自动结束本控制台开的会话并还原。
+| 页面 | 看什么 / 做什么 |
+|---|---|
+| **监控室** | 进行中的会话、在线 AI 客户端（哪个 Agent、哪个进程）、今日会话数、异常中断（进程死了但会话没关）；设备墙（谁占着哪台设备，占用者已死时可释放） |
+| **会话回放** | 单个会话的操作时间线（每个工具调用的参数、返回、耗时、错误）、测试结论、全部截图、桥命令流水；会话进行中每 2 秒增量刷新，最新画面实时更新 |
+| **测试台账** | 所有会话的 `qa_record` 结论汇总成一本账（同一会话同一测试点取最后一次）：按项目 / 功能 / 结论 / 处理状态 / 包版本 / 机型 / 时间 / 关键字筛选；每日趋势、结论分布、问题处理进度、按项目 / 功能 / 包版本 / 机型 / 执行者分类对比；点一条看期望 / 实际 / 复现步骤 / 证据截图 / 同一测试点历次结论，并登记问题（待处理 / 已提单 / 已修复 / 已验证 / 非问题 / 重复，带 Jira 号、负责人、备注，保留修改历史）；导出 CSV（Excel 直接打开） |
+| **需求情报** | 按项目看全部功能说明书：测试点的期望值依据（已确认 / 来自配置表 / 探索）、台账覆盖率、待策划确认的字段清单、需求 / 配置 / 表现不一致清单、导航地图；点进单个功能看入口、开关、规则、奖励、造数步骤和每个测试点的最近结论 |
+| **手动操作** | 人工测真机：画面（单击＝点按，拖动＝滑动）、状态 / UI 树 / GM / 日志 / 数值 / 事件 / 存档 / 配置表 / 工具箱（覆盖全部 MCP 工具） |
+| **设置** | 全局设置（写 `$DEVICE_QA_HOME/settings.json`，显示每项当前值来自环境变量 / 文件 / 默认）、项目配置（表单或 JSON，保存前校验并备份）、功能说明书（逐条确认测试点、新建）、配置仓库（一键 git pull）、MCP 接入（生成通用配置、注册到 claude / codex） |
+
+- 控制台直接调用 MCP 服务的同一套工具：租约、端口、写操作门禁、还原栈完全一致；同一台设备不会被 AI 和人同时占用。
+- 只监听 127.0.0.1，校验 Host / Origin，拒绝跨站请求；读文件只限产物目录；改配置前自动备份到 `$DEVICE_QA_HOME/backups/`。Ctrl+C 退出时自动结束本控制台开的会话并还原。
+- **让台账有数据**：AI 每测完一个测试点调用 `qa_record`（`id` 用说明书里测试点的 id、`feature` 用功能名，结论 pass / fail / mismatch / observe / blocked / skip）。不调也能在监控室看到全部操作，只是台账和覆盖率里没有这条。
 
 ## 接入任意 Agent
 
@@ -89,7 +99,9 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 - 然后按项目实际补 `probes` / `ui` / `hide` / `feature_scan`，真机上跑 `python3 <device-qa>/qa.py --profile myproj doctor` 逐项核对表达式。
 - 时间偏移 / 埋点队列 / 事件总线 / 远程配置这几段跟项目用的 SDK 有关：多个项目共用一套 SDK 时写成框架层配置（[`examples/framework-template.json`](examples/framework-template.json)），项目配置 `extends` 它；否则直接写在项目配置里。
 
-## 环境变量（都可选）
+## 设置（都可选）
+
+优先级：环境变量 > `$DEVICE_QA_HOME/settings.json`（控制台「设置 → 全局设置」可视化编辑）> 默认值。AI 的 MCP 进程、命令行、控制台读同一份设置。
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
@@ -98,8 +110,9 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 | `DEVICE_QA_NO_AUTODISCOVER` | 设成 `1` 不去当前 git 仓库里找配置 | 自动发现 |
 | `DEVICE_QA_PROJECT` | 命令行工具不带 `--profile` 时用的项目（只找到一个项目时自动用它） | 无 |
 | `DEVICE_QA_DOCS` | 额外的手册目录（`guide(topic='doc:…')` 能读到），放项目专属的速查 | 本仓库 `docs/` |
-| `DEVICE_QA_HOME` | 租约、端口表等进程间协调文件 | `~/.device-qa` |
-| `DEVICE_QA_OUT` | 会话产物（截图、`flow.jsonl`） | `$DEVICE_QA_HOME/out` |
+| `DEVICE_QA_HOME` | 租约、端口表、`settings.json`、台账问题状态等（只能用环境变量指定） | `~/.device-qa` |
+| `DEVICE_QA_OUT` | 会话产物（截图、操作记录、测试结论），监控室和台账从这里读 | `$DEVICE_QA_HOME/out` |
+| `DEVICE_QA_LEASE_HOURS` | 设备默认占用时长（小时） | `4` |
 | `DEVICE_QA_PORT_BASE` | 按设备分配本地端口的起点 | `27200` |
 | `DEVICE_QA_CONSOLE_PORT` | 可视化控制台的端口 | `8765` |
 
@@ -107,7 +120,7 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 
 流程：`guide()` → `project_list` / `device_list` → `session_open(project, serial?)` → 其余工具带 `session_id` → `session_close`。
 
-- 32 个工具都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
+- 33 个工具（含记录测试结论的 `qa_record`）都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
 - **一台设备同一时间只归一个会话**：文件租约默认 4 小时，任何调用自动续；被占返回 `device_busy`。占用进程死了或租约过期，别人可以接管。
 - **本地端口按设备分配**（27200 起，同一设备永远同一个端口），转发一律带序列号；连上后核对 `ping.adapter` 和前台包名，对不上返回 `wrong_target`。
 - **写操作门禁**：`storage set/patch`、`reflect` 赋值、`exec` / `qa_snippet`、`qa_time shift` 需要项目配置 `allow_write: true` 且 `session_open(test_account=true)`。
@@ -141,9 +154,11 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 
 | 文件 | 作用 |
 |---|---|
-| `console.py` + `web/console.html` | 可视化控制台：本机 HTTP 服务 + 单页界面，直接复用 `mcp_server.py` 的工具 |
+| `console.py` + `web/console.html` + `web/console.js` | 可视化控制台：本机 HTTP 服务 + 单页界面（监控室 / 会话回放 / 测试台账 / 需求情报 / 手动操作 / 设置），直接复用 `mcp_server.py` 的工具 |
+| `record.py` | 记录层：每个 MCP 进程（AI 客户端）与会话的操作、桥流水、测试结论落盘；读取侧给控制台汇总会话、台账、问题状态 |
+| `settings.py` | 全局设置：环境变量 > `settings.json` > 默认值，带校验 |
 | `compat.py` | Windows / macOS 兼容层：文件锁、进程存活检测、子进程 UTF-8 解码、命令路径解析 |
-| `mcp_server.py` | MCP 服务（stdio，只用标准库）：32 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
+| `mcp_server.py` | MCP 服务（stdio，只用标准库）：33 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
 | `session.py` | 会话层：设备租约（`~/.device-qa/leases/`）、按设备分配本地端口（`ports.json`）、清理串线转发、身份校验、写操作门禁、还原栈、操作流水；`attach_legacy` 给旧脚本占设备 |
 | `bridge.py` | `Device`（adb 设备层）、`IOSDevice`（pymobiledevice3 / devicectl / WebDriverAgent，**未实测**）、`Bridge`（桥协议 v1 客户端）、`image_diff`、`storage_diff` / `numeric_deltas` |
 | `qa.py` | 用例层入口：`QA.connect(project)` → doctor / settle / popups / probes / time_* / bi_* / bus_* / perf / force_config_group（未实测）/ snippet；也是命令行 |

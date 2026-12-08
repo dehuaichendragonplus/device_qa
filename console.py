@@ -1,42 +1,53 @@
 #!/usr/bin/env python3
-"""device-qa 可视化控制台：在浏览器里看设备、开会话、实时看画面并点按、查 UI 树 / GM / 日志 / 探针 / BI / 说明书 / 配置表。
+"""device-qa 控制台：AI 自动化测试的后台控制室 + 监控室（浏览器打开）。
 
     python3 console.py                 # 默认 http://127.0.0.1:8765 ，自动打开浏览器
     python3 console.py --port 9000 --no-browser
 
-Windows 与 macOS 通用：只用 Python 3 标准库（Pillow 可选，有它截图会缩成 JPEG 传得更快）。
-【我方决策】不另写一套逻辑：直接复用 mcp_server.py 的全部工具（同一套租约 / 端口 / 门禁 / 还原栈），
-网页只是另一个"客户端"。所以控制台里开的会话和 AI 的 MCP 会话互相可见、互不抢设备（device_busy）。
-只监听 127.0.0.1；POST 校验 Origin / Host，防止别的网页跨站调用本机的 adb。
+- 监控室：设备墙、在跑的 AI 客户端、所有会话（AI 开的、控制台开的、历史的）及其实时时间线 / 截图 / 测试结论。
+- 测试台账：所有会话的测试结论汇总，按项目 / 功能 / 结论 / 版本 / 机型 / 时间筛选；问题登记处理状态与 Jira 号；导出 CSV。
+- 设置：全局设置（settings.json）、项目配置、功能说明书、配置仓库、MCP 接入（生成通用配置 / 注册到 Agent）、设备占用。
+- 手动操作：开会话、看画面点按滑动、UI 树、GM、日志、探针、BI、存档、配置表、按参数生成表单调用任意 MCP 工具。
+
+数据来源：AI 的 MCP 进程把每次调用实时写进会话产物目录（record.py），控制台只读这些文件，不经过也不干扰 AI 的会话。
+Windows 与 macOS 通用，只用 Python 3 标准库。只监听 127.0.0.1；POST 校验 Origin / Host / Content-Type，防止别的网页跨站调用本机。
 """
 import argparse
-import base64
 import json
 import mimetypes
 import os
+import shutil
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 _real_stdout = sys.stdout
 import mcp_server as M  # noqa: E402  （导入时会把 sys.stdout 指到 stderr，控制台不走 stdio 协议，改回来）
+import profile as P  # noqa: E402
+import record as R  # noqa: E402
 import session as S  # noqa: E402
+import settings as SET  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
 VERSION = M.VERSION
 
 
+class ApiError(Exception):
+    def __init__(self, msg, status=400):
+        super().__init__(msg)
+        self.status = status
+
+
+# ---------------------------------------------------------------- 调 MCP 工具（手动操作）
 def tools_meta():
-    out = []
-    for n, t in M.TOOLS.items():
-        out.append({"name": n, "title": t["title"], "description": t["desc"], "schema": t["schema"],
-                    "read_only": t["annotations"]["readOnlyHint"]})
-    return out
+    return [{"name": n, "title": t["title"], "description": t["desc"], "schema": t["schema"], "read_only": t["annotations"]["readOnlyHint"]}
+            for n, t in M.TOOLS.items()]
 
 
 def call(name, args):
@@ -61,11 +72,387 @@ def call(name, args):
     return {"ok": True, "result": body}
 
 
+# ---------------------------------------------------------------- 监控室
+def monitor():
+    sessions = R.list_sessions()
+    agents = R.list_agents(60)
+    today = time.strftime("%Y%m%d")
+    leases = []
+    try:
+        for fn in os.listdir(os.path.join(S.STATE_DIR, "leases")):
+            if fn.endswith(".json"):
+                info = S.lease_info(fn[:-5])
+                if info:
+                    leases.append(info)
+    except OSError:
+        pass
+    return {"sessions": sessions, "agents": agents, "leases": leases, "now": time.time(), "out_root": R.out_root(),
+            "stats": {"running": sum(1 for s in sessions if s["state"] == "running"),
+                      "interrupted": sum(1 for s in sessions if s["state"] == "interrupted"),
+                      "today": sum(1 for s in sessions if time.strftime("%Y%m%d", time.localtime(s.get("started") or 0)) == today),
+                      "agents_alive": sum(1 for a in agents if a.get("alive"))}}
+
+
+def session_detail(sid, since_events=0, since_flow=0):
+    d = R.find_session_dir(sid)
+    if not d:
+        raise ApiError(f"找不到会话 {sid}（产物目录 {R.out_root()}）", 404)
+    meta = R.session_info(d, light=False)
+    events, ne = R.read_jsonl(os.path.join(d, "events.jsonl"), since_events)
+    flow, nf = R.read_jsonl(os.path.join(d, "flow.jsonl"), since_flow)
+    results, _ = R.read_jsonl(os.path.join(d, "results.jsonl"))
+    images = sorted((f for f in meta.get("files", []) if f.lower().endswith((".png", ".jpg", ".jpeg"))),
+                    key=lambda f: os.path.getmtime(os.path.join(d, f)))
+    return {"meta": meta, "events": events, "events_next": ne, "flow": flow, "flow_next": nf, "results": results,
+            "images": [os.path.join(d, f) for f in images]}
+
+
+def agent_detail(key, since=0):
+    base = os.path.join(R.out_root(), "_agents", os.path.basename(key))
+    meta = R.read_json(os.path.join(base, "agent.json"))
+    if not meta:
+        raise ApiError("找不到这个客户端进程", 404)
+    events, n = R.read_jsonl(os.path.join(base, "events.jsonl"), since)
+    return {"meta": meta, "events": events, "next": n}
+
+
+# ---------------------------------------------------------------- 测试台账
+def ledger_query(q):
+    rows = R.ledger()
+    f = {k: (q.get(k) or [""])[0].strip() for k in ("project", "feature", "verdict", "issue", "version", "model", "text", "since", "until", "session")}
+    if f["project"]:
+        rows = [r for r in rows if r.get("project") == f["project"]]
+    if f["feature"]:
+        rows = [r for r in rows if (r.get("feature") or "") == f["feature"]]
+    if f["verdict"]:
+        want = set(f["verdict"].split(","))
+        rows = [r for r in rows if r.get("verdict") in want]
+    if f["issue"]:
+        want = set(f["issue"].split(","))
+        rows = [r for r in rows if (r.get("issue") or {}).get("status", "none") in want]
+    if f["version"]:
+        rows = [r for r in rows if f["version"] in f"{r.get('app_version') or ''} {r.get('app_code') or ''}"]
+    if f["model"]:
+        rows = [r for r in rows if f["model"].lower() in f"{r.get('model') or ''} {r.get('serial') or ''}".lower()]
+    if f["session"]:
+        rows = [r for r in rows if r.get("session_id") == f["session"]]
+    for key, cmp in (("since", lambda t, x: t >= x), ("until", lambda t, x: t < x + 86400)):
+        if f[key]:
+            try:
+                x = time.mktime(time.strptime(f[key], "%Y-%m-%d"))
+                rows = [r for r in rows if cmp(r.get("t") or 0, x)]
+            except ValueError:
+                pass
+    if f["text"]:
+        words = f["text"].lower().split()
+        rows = [r for r in rows if all(w in json.dumps(r, ensure_ascii=False).lower() for w in words)]
+    return rows
+
+
+def ledger_payload(q):
+    all_rows = R.ledger()
+    rows = ledger_query(q)
+    facets = {"project": sorted({r.get("project") for r in all_rows if r.get("project")}),
+              "feature": sorted({r.get("feature") for r in all_rows if r.get("feature")}),
+              "version": sorted({r.get("app_version") for r in all_rows if r.get("app_version")}, reverse=True)}
+    summary = {}
+    for r in rows:
+        summary[r.get("verdict")] = summary.get(r.get("verdict"), 0) + 1
+    open_issues = sum(1 for r in rows if (r.get("issue") or {}).get("status") == "open")
+    history = {}
+    for r in all_rows:   # 同一测试点的历次结论（台账里点开看回归）
+        history.setdefault(f"{r.get('project')}|{r.get('id')}", []).append(
+            {"t": r.get("t"), "verdict": r.get("verdict"), "app_version": r.get("app_version"), "session_id": r.get("session_id"), "uid": r.get("uid")})
+    for r in rows:
+        r["history"] = history.get(f"{r.get('project')}|{r.get('id')}", [])[:20]
+    return {"rows": rows[:2000], "count": len(rows), "summary": summary, "open_issues": open_issues, "facets": facets,
+            "issue_status": R.ISSUE_STATUS, "total": len(all_rows), "stats": ledger_stats(rows)}
+
+
+STAT_DIMS = {"project": "项目", "feature": "功能", "app_version": "包版本", "model": "机型", "agent": "执行者"}
+JUDGED = ("pass", "fail", "mismatch")   # 通过率 = 通过 / (通过 + 失败 + 不一致)；观察、受阻、跳过不计入
+
+
+def _bucket(rows):
+    c = {}
+    for r in rows:
+        c[r.get("verdict")] = c.get(r.get("verdict"), 0) + 1
+    judged = sum(c.get(v, 0) for v in JUDGED)
+    return {"total": len(rows), "counts": c, "judged": judged,
+            "pass_rate": round(c.get("pass", 0) / judged, 4) if judged else None,
+            "problems": sum(c.get(v, 0) for v in R.PROBLEM_VERDICTS),
+            "open_issues": sum(1 for r in rows if (r.get("issue") or {}).get("status") == "open")}
+
+
+def ledger_stats(rows):
+    """台账看板：总览、按维度分组、按天趋势、问题处理进度。都基于当前筛选结果。"""
+    out = {"overall": _bucket(rows), "dims": {}, "days": [], "issues": {}}
+    for dim, title in STAT_DIMS.items():
+        groups = {}
+        for r in rows:
+            groups.setdefault(r.get(dim) or "（未填）", []).append(r)
+        items = [{"key": k, **_bucket(v)} for k, v in groups.items()]
+        items.sort(key=lambda x: (-x["problems"], -x["total"], str(x["key"])))
+        out["dims"][dim] = {"title": title, "items": items[:30], "more": max(0, len(items) - 30)}
+    days = {}
+    for r in rows:
+        days.setdefault(time.strftime("%Y-%m-%d", time.localtime(r.get("t") or 0)), []).append(r)
+    out["days"] = [{"day": d, **_bucket(days[d])} for d in sorted(days)[-30:]]
+    for r in rows:
+        st = (r.get("issue") or {}).get("status")
+        if st:
+            out["issues"][st] = out["issues"].get(st, 0) + 1
+    return out
+
+
+# ---------------------------------------------------------------- 需求情报（功能说明书可视化 + 台账覆盖）
+def _coverage(project):
+    """台账里该项目每个测试点 id 的历次结论（新的在前）。"""
+    cov = {}
+    for r in R.ledger():
+        if r.get("project") == project:
+            cov.setdefault(r.get("id"), []).append({"t": r.get("t"), "verdict": r.get("verdict"), "feature": r.get("feature"),
+                                                     "app_version": r.get("app_version"), "uid": r.get("uid"), "session_id": r.get("session_id")})
+    return cov
+
+
+def _tp_cov(tp_id, feature, cov):
+    hist = [h for h in cov.get(tp_id, []) if not h.get("feature") or h.get("feature") == feature]
+    return {"last": hist[0] if hist else None, "runs": len(hist), "history": hist[:10]}
+
+
+def intel_project(project):
+    if not project:
+        raise ApiError("缺项目名")
+    cov = _coverage(project)
+    feats, pending, incons = [], [], []
+    for f in P.list_features(project):
+        if f.get("error"):
+            feats.append({"name": f["name"], "error": f["error"], "path": f.get("path")})
+            continue
+        try:
+            b = P.load_feature(project, f["name"])
+        except Exception as e:  # noqa: BLE001
+            feats.append({"name": f["name"], "error": str(e)})
+            continue
+        tps = b.get("test_points") or []
+        tested = {"total": len(tps), "tested": 0, "last": {}}
+        for tp in tps:
+            c = _tp_cov(tp.get("id"), b["name"], cov)
+            if c["last"]:
+                tested["tested"] += 1
+                v = c["last"]["verdict"]
+                tested["last"][v] = tested["last"].get(v, 0) + 1
+        fields = b.get("fields") or {}
+        for k, v in fields.items():
+            if k.endswith("_doc") or not isinstance(v, dict):
+                continue
+            if k == "inconsistencies" and v.get("value"):
+                for it in (v["value"] if isinstance(v["value"], list) else [v["value"]]):
+                    incons.append({"feature": b["name"], "title": b.get("title"), "item": it})
+            elif v.get("basis") in ("unconfirmed", "plain"):
+                pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
+        feats.append({"name": b["name"], "title": b.get("title"), "status": b.get("status"), "doc": (b.get("doc") or "")[:240],
+                      "is_map": b["name"] == "app_map", "fields_total": len([k for k in fields if not k.endswith("_doc")]),
+                      "confirmed": len(b.get("confirmed") or []), "config": len(b.get("config") or []),
+                      "unconfirmed": len(b.get("unconfirmed") or []), "tp_basis": b.get("test_point_basis") or {},
+                      "coverage": tested, "probes": len(b.get("probes") or {}), "config_warnings": b.get("config_warnings") or [],
+                      "path": b.get("path")})
+    tot = {"features": len([f for f in feats if not f.get("is_map")]), "test_points": 0, "tested": 0, "basis": {}, "last": {},
+           "fields_confirmed": 0, "fields_config": 0, "fields_unconfirmed": 0}
+    for f in feats:
+        if f.get("error"):
+            continue
+        tot["test_points"] += f["coverage"]["total"]
+        tot["tested"] += f["coverage"]["tested"]
+        tot["fields_confirmed"] += f["confirmed"]
+        tot["fields_config"] += f["config"]
+        tot["fields_unconfirmed"] += f["unconfirmed"]
+        for k, v in f["tp_basis"].items():
+            tot["basis"][k] = tot["basis"].get(k, 0) + v
+        for k, v in f["coverage"]["last"].items():
+            tot["last"][k] = tot["last"].get(k, 0) + v
+    return {"project": project, "features": feats, "totals": tot, "pending": pending, "inconsistencies": incons,
+            "dirs": P.feature_dirs(project)}
+
+
+def intel_feature(project, name):
+    try:
+        b = P.load_feature(project, name)
+    except Exception as e:  # noqa: BLE001
+        raise ApiError(f"读说明书失败：{e}", 404)
+    cov = _coverage(project)
+    for tp in b.get("test_points") or []:
+        tp["coverage"] = _tp_cov(tp.get("id"), b["name"], cov)
+    return {"brief": b}
+
+
+# ---------------------------------------------------------------- 设置：项目配置 / 功能说明书
+def _profile_files():
+    """可编辑的配置文件：各配置目录顶层的 *.json（项目配置 + 框架层配置）。"""
+    out = []
+    for d in P.profile_dirs():
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if fn.endswith(".json"):
+                p = os.path.join(d, fn)
+                item = {"file": fn, "name": fn[:-5], "path": p, "dir": d}
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        raw = json.load(f)
+                    item.update(package=raw.get("package"), layer=raw.get("layer"), extends=raw.get("extends"), doc=(raw.get("doc") or "")[:200])
+                except (OSError, ValueError) as e:
+                    item["error"] = str(e)
+                repo = P._repo_of(d)
+                if repo:
+                    item["repo"] = repo
+                out.append(item)
+    return out
+
+
+def _backup(path):
+    if os.path.exists(path):
+        bd = os.path.join(SET.home(), "backups")
+        os.makedirs(bd, exist_ok=True)
+        dst = os.path.join(bd, time.strftime("%Y%m%d_%H%M%S_") + os.path.basename(path))
+        shutil.copy2(path, dst)
+        return dst
+    return None
+
+
+def _parse_obj(text):
+    try:
+        obj = json.loads(text)
+    except ValueError as e:
+        raise ApiError(f"不是合法 JSON：{e}")
+    if not isinstance(obj, dict):
+        raise ApiError("顶层必须是 JSON 对象 {…}")
+    return obj
+
+
+def _write_text(path, text):
+    tmp = path + ".console.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text if text.endswith("\n") else text + "\n")
+    return tmp
+
+
+def profile_get(path):
+    allowed = {x["path"]: x for x in _profile_files()}
+    if path not in allowed:
+        raise ApiError("不是已知的配置文件", 404)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    merged, err = None, None
+    try:
+        merged = P.load(path)
+    except Exception as e:  # noqa: BLE001
+        err = str(e)
+    return {"file": allowed[path], "text": text, "merged": merged, "merge_error": err}
+
+
+def profile_save(path, text):
+    allowed = {x["path"] for x in _profile_files()}
+    if path not in allowed:
+        raise ApiError("只能保存已知的配置文件", 403)
+    obj = _parse_obj(text)
+    if obj.get("name") and obj["name"] != os.path.basename(path)[:-5]:
+        raise ApiError(f"name 字段（{obj['name']}）要和文件名（{os.path.basename(path)[:-5]}）一致")
+    tmp = _write_text(path, text)
+    try:
+        P.load(tmp)   # extends 能不能解析、合并后是否合法
+    except Exception as e:  # noqa: BLE001
+        os.remove(tmp)
+        raise ApiError(f"保存前校验失败，未保存：{e}")
+    bak = _backup(path)
+    os.replace(tmp, path)
+    return {"saved": path, "backup": bak}
+
+
+def _feature_path(project, name):
+    for f in P.list_features(project):
+        if f.get("name") == name:
+            return f["path"]
+    return None
+
+
+def feature_get(project, name):
+    path = _feature_path(project, name)
+    if not path:
+        raise ApiError("没有这份说明书", 404)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    brief, err = None, None
+    try:
+        brief = P.load_feature(project, name)
+    except Exception as e:  # noqa: BLE001
+        err = str(e)
+    return {"path": path, "text": text, "brief": brief, "error": err}
+
+
+def feature_save(project, name, text, create=False):
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or ""):
+        raise ApiError("功能名只能用字母、数字、下划线、点、横线")
+    obj = _parse_obj(text)
+    path = _feature_path(project, name)
+    if not path:
+        if not create:
+            raise ApiError("没有这份说明书", 404)
+        dirs = P.feature_dirs(project)
+        base = next((x for x in dirs if os.path.isdir(x)), None) or (dirs[0] if dirs else None)
+        if not base:
+            raise ApiError("找不到这个项目的说明书目录")
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, name + ".json")
+    obj.setdefault("name", name)
+    bak = _backup(path)
+    tmp = _write_text(path, json.dumps(obj, ensure_ascii=False, indent=2) if create else text)
+    os.replace(tmp, path)
+    try:
+        b = P.load_feature(project, name)
+        return {"saved": path, "backup": bak, "config_warnings": b.get("config_warnings"),
+                "confirmed": len(b.get("confirmed") or []), "unconfirmed": len(b.get("unconfirmed") or [])}
+    except Exception as e:  # noqa: BLE001
+        return {"saved": path, "backup": bak, "warning": f"已保存，但读取校验报错：{e}"}
+
+
+# ---------------------------------------------------------------- 设置：MCP 接入 / 配置仓库 / 设备占用
+def mcp_info():
+    import qa_setup as Q
+    e = Q.mcp_entry()
+    regs = {}
+    for a in Q.AGENTS:
+        try:
+            r = Q.mcp_registered(a)
+            regs[a] = "missing" if r is None else ("registered" if r else "not_registered")
+        except Exception as ex:  # noqa: BLE001
+            regs[a] = f"error: {ex}"
+    return {"entry": e, "command": Q._argv_str([e["command"], *e["args"]]), "config": {"mcpServers": {Q.MCP_NAME: e}},
+            "config_path": Q.mcp_config_path(), "config_exists": os.path.exists(Q.mcp_config_path()), "agents": regs}
+
+
+def repos_info():
+    return {"repos": [P.repo_info(r) for r in P.profile_repos()], "home": P.default_repo_home()}
+
+
+def lease_release(serial):
+    info = S.lease_info(serial)
+    if not info:
+        return {"released": False, "note": "没有占用记录"}
+    if info.get("active"):
+        raise ApiError("占用仍然有效（进程还在、未到期）：请让占用的一方 session_close，或等它到期。控制台不强抢设备。", 409)
+    S.release_lease(serial, info.get("token"))
+    return {"released": True, "was": {k: info.get(k) for k in ("project", "pid", "host", "token")}, "why": info.get("why_inactive")}
+
+
+# ---------------------------------------------------------------- HTTP
 def _safe_file(path):
-    """只允许读会话产物目录下的文件（截图、flow.jsonl）。"""
+    """只允许读会话产物目录下的文件（截图、jsonl）。"""
     try:
         p = os.path.realpath(path)
-        root = os.path.realpath(S.OUT_ROOT)
+        root = os.path.realpath(R.out_root())
         if os.path.commonpath([p, root]) != root or not os.path.isfile(p):
             return None
         return p
@@ -73,14 +460,92 @@ def _safe_file(path):
         return None
 
 
+def _q1(q, k, default=""):
+    return (q.get(k) or [default])[0]
+
+
+GET_ROUTES = {
+    "/api/meta": lambda q: {"version": VERSION, "platform": sys.platform, "out_root": R.out_root(), "tools": tools_meta(),
+                            "guide_topics": list(M.GUIDE), "verdicts": M.VERDICTS, "issue_status": R.ISSUE_STATUS},
+    "/api/monitor": lambda q: monitor(),
+    "/api/session": lambda q: session_detail(_q1(q, "id"), int(_q1(q, "since", "0") or 0), int(_q1(q, "flow_since", "0") or 0)),
+    "/api/agent": lambda q: agent_detail(_q1(q, "key"), int(_q1(q, "since", "0") or 0)),
+    "/api/ledger": lambda q: ledger_payload(q),
+    "/api/settings": lambda q: SET.describe(),
+    "/api/profiles": lambda q: {"files": _profile_files(), "dirs": P.profile_dirs(), "projects": P.list_projects()},
+    "/api/profile": lambda q: profile_get(_q1(q, "path")),
+    "/api/features": lambda q: {"features": P.list_features(_q1(q, "project")), "dirs": P.feature_dirs(_q1(q, "project"))},
+    "/api/feature": lambda q: feature_get(_q1(q, "project"), _q1(q, "name")),
+    "/api/mcp": lambda q: mcp_info(),
+    "/api/intel": lambda q: intel_project(_q1(q, "project")),
+    "/api/intel/feature": lambda q: intel_feature(_q1(q, "project"), _q1(q, "name")),
+    "/api/repos": lambda q: repos_info(),
+}
+
+
+def _post_register(b):
+    import qa_setup as Q
+    if b.get("agent") not in Q.AGENTS:
+        raise ApiError(f"只支持 {list(Q.AGENTS)}")
+    return {"message": Q.register(b["agent"], bool(b.get("force")))}
+
+
+def _post_write_mcp(b):
+    import qa_setup as Q
+    p, cfg = Q.write_mcp_config()
+    return {"path": p, "config": cfg}
+
+
+def _post_pull(b):
+    import qa_setup as Q
+    repos = P.profile_repos()
+    if b.get("repo"):
+        if b["repo"] not in repos:
+            raise ApiError("不是已知的配置仓库")
+        repos = [b["repo"]]
+    out = []
+    for r in repos:
+        ok, msg = Q.pull(r)
+        out.append({"repo": r, "ok": ok, "message": msg})
+    return {"results": out}
+
+
+def _post_settings(b):
+    try:
+        return SET.save(b.get("values") or {})
+    except ValueError as e:
+        raise ApiError(str(e))
+
+
+def _post_issue(b):
+    if not b.get("uid"):
+        raise ApiError("缺 uid")
+    try:
+        return R.issue_set(b["uid"], status=b.get("status"), jira=b.get("jira"), owner=b.get("owner"), note=b.get("note"), by="控制台")
+    except ValueError as e:
+        raise ApiError(str(e))
+
+
+POST_ROUTES = {
+    "/api/settings": _post_settings,
+    "/api/profile": lambda b: profile_save(b.get("path"), b.get("text") or ""),
+    "/api/feature": lambda b: feature_save(b.get("project"), b.get("name"), b.get("text") or "{}", bool(b.get("create"))),
+    "/api/mcp/register": _post_register,
+    "/api/mcp/write": _post_write_mcp,
+    "/api/repos/pull": _post_pull,
+    "/api/lease/release": lambda b: lease_release(b.get("serial") or ""),
+    "/api/ledger/issue": _post_issue,
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "device-qa-console/" + VERSION
 
-    def log_message(self, fmt, *a):   # 安静一点：只打错误
+    def log_message(self, fmt, *a):
         pass
 
     def _host_ok(self):
-        host = (self.headers.get("Host") or "").split(":")[0]
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") else "[::1]"
         return host in ("127.0.0.1", "localhost", "[::1]")
 
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
@@ -98,23 +563,35 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(403, {"ok": False, "error": "只接受本机访问"})
         u = urlparse(self.path)
+        q = parse_qs(u.query)
         if u.path in ("/", "/index.html"):
             with open(os.path.join(WEB, "console.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
-        if u.path == "/api/meta":
-            return self._send(200, {"ok": True, "version": VERSION, "platform": sys.platform, "out_root": S.OUT_ROOT,
-                                    "tools": tools_meta(), "guide_topics": list(M.GUIDE)})
+        if u.path == "/console.js":
+            with open(os.path.join(WEB, "console.js"), "rb") as f:
+                return self._send(200, f.read(), "text/javascript; charset=utf-8")
         if u.path == "/api/file":
-            p = _safe_file((parse_qs(u.query).get("path") or [""])[0])
+            p = _safe_file(_q1(q, "path"))
             if not p:
                 return self._send(404, {"ok": False, "error": "文件不存在或不在会话产物目录下"})
             with open(p, "rb") as f:
                 data = f.read()
-            ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
-            if p.endswith(".jsonl"):
-                ctype = "text/plain; charset=utf-8"
-            return self._send(200, data, ctype)
-        return self._send(404, {"ok": False, "error": "not found"})
+            ctype = "text/plain; charset=utf-8" if p.endswith((".jsonl", ".json", ".txt", ".log")) else (mimetypes.guess_type(p)[0] or "application/octet-stream")
+            return self._send(200, data, ctype, {"Cache-Control": "max-age=3600"})
+        if u.path == "/api/ledger.csv":
+            data = R.ledger_csv(ledger_query(q)).encode("utf-8")
+            fn = time.strftime("测试台账_%Y%m%d_%H%M.csv")
+            return self._send(200, data, "text/csv; charset=utf-8",
+                              {"Content-Disposition": f"attachment; filename=ledger.csv; filename*=UTF-8''{quote(fn)}"})
+        fn = GET_ROUTES.get(u.path)
+        if not fn:
+            return self._send(404, {"ok": False, "error": "not found"})
+        try:
+            return self._send(200, {"ok": True, **fn(q)})
+        except ApiError as e:
+            return self._send(e.status, {"ok": False, "error": str(e)})
+        except Exception as e:  # noqa: BLE001
+            return self._send(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
 
     def do_POST(self):
         if not self._host_ok():
@@ -125,22 +602,30 @@ class Handler(BaseHTTPRequestHandler):
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             return self._send(415, {"ok": False, "error": "需要 application/json"})
         u = urlparse(self.path)
-        if not u.path.startswith("/api/call/"):
-            return self._send(404, {"ok": False, "error": "not found"})
-        name = u.path[len("/api/call/"):]
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            args = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         except ValueError:
             return self._send(400, {"ok": False, "code": "bad_args", "error": "请求体不是 JSON"})
-        return self._send(200, call(name, args))
+        if u.path.startswith("/api/call/"):
+            return self._send(200, call(u.path[len("/api/call/"):], body))
+        fn = POST_ROUTES.get(u.path)
+        if not fn:
+            return self._send(404, {"ok": False, "error": "not found"})
+        try:
+            return self._send(200, {"ok": True, **fn(body)})
+        except ApiError as e:
+            return self._send(e.status, {"ok": False, "error": str(e)})
+        except Exception as e:  # noqa: BLE001
+            return self._send(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="device-qa 可视化控制台")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("DEVICE_QA_CONSOLE_PORT") or 8765))
+    ap = argparse.ArgumentParser(description="device-qa 控制台（AI 自动化测试的控制室 + 监控室）")
+    ap.add_argument("--port", type=int, default=SET.get("console_port"))
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     a = ap.parse_args(argv)
+    R.set_agent("device-qa 控制台", VERSION, "console")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     url = f"http://127.0.0.1:{srv.server_address[1]}/"

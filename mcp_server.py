@@ -28,17 +28,20 @@ sys.path.insert(0, HERE)
 import bridge as B  # noqa: E402
 import profile as P  # noqa: E402
 import session as S  # noqa: E402
+import settings as SET  # noqa: E402
+import record as R  # noqa: E402
 
 VERSION = "0.2.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
-DOC_DIRS = [d for d in os.environ.get("DEVICE_QA_DOCS", "").split(os.pathsep) if d] + [
+DOC_DIRS = list(SET.get("docs")) + [
     os.path.join(HERE, "docs")]
 
 INSTRUCTIONS = """device-qa：在真机上测试游戏（游戏内 AutoTestBridge + adb/WDA）。不需要也不应该读游戏源码。
 第一步：guide()（不带参数）看标准流程；然后 project_list / device_list → session_open → 其余工具都带 session_id → 结束必须 session_close。
 红线：不输入任何密码 / PIN / 支付信息；写操作只在测试账号上做（session_open 时 test_account=true）；设备被占（device_busy）就换设备或告诉用户，不要抢。
 期望值只能来自需求文档、配置表或 feature_brief 里已确认的字段，不能凭印象判通过。
-出错时看返回里的 hint 和 next_tools。"""
+出错时看返回里的 hint 和 next_tools。
+每个测试点得出结论后调 qa_record 记下（期望 / 实际 / 结论 / 依据 / 证据），人在 device-qa 控制台的监控室实时看到过程和结论。"""
 
 SESSIONS = {}
 SESSIONS_LOCK = threading.Lock()
@@ -125,14 +128,15 @@ GUIDE = {
 3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
 4 人确认：把计划给用户过目（有现成用例时跳过）。
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
-6 报告：逐条 期望 / 实际 / 结论（通过 / 失败 / 与配置不一致 / 观察）/ 依据（表名+行+字段 或 确认人）/ 证据。
+6 记录：每个测试点得出结论就调 qa_record（id / 标题 / 结论 / 期望 / 实际 / 依据 / 证据），控制台监控室实时可见，也是报告的数据源。
+7 报告：逐条 期望 / 实际 / 结论（通过 / 失败 / 与配置不一致 / 观察）/ 依据（表名+行+字段 或 确认人）/ 证据。
 红线：猜出来的期望不能当结论；需求、配置、表现三者对不上时单列「不一致」，交策划确认，不判哪边对。
 没有说明书、只有包时，报告标题注明"探索式测试"，只测崩溃、报错、卡死、点不通、显示错误；但仍可用 config_table 对照界面上显示的数值。""",
 
     "errors": "\n".join(f"- {k}：{v[0]}" + (f"（下一步：{', '.join(v[1])}）" if v[1] else "") for k, v in HINTS.items()),
     "report": """报告要素：
 - 环境：项目、包版本、桥版本（session_open 返回）、设备机型和分辨率、网络、账号类型（测试账号与否）。
-- 每个测试点：期望 / 实际 / 结论（通过 / 失败 / 观察）/ 证据（截图路径、日志原文、flow.jsonl）。
+- 每个测试点：期望 / 实际 / 结论（通过 / 失败 / 观察）/ 证据（截图路径、日志原文、flow.jsonl）；测试过程中就用 qa_record 逐条记下。
 - 复现步骤里写清用了哪些 GM、填了什么值、改了多少时间。
 - 环境限制（广告 NoFill、国内网络连不上 Google 支付）单独列出，不算缺陷。
 - session_close 返回的 irreversible（撤销不了的写操作）原样写进报告。""",
@@ -449,6 +453,7 @@ def t_shot_take(session_id, mode="bridge", stable=True, scale=0.5, name=None):
                     s.br.unfreeze()
                 if hid:
                     s.br.show("")
+    s.last_image = local
     img, dims = _image_content(local, scale)
     meta = {"path": local, "mode": mode}
     if dims:
@@ -468,7 +473,7 @@ def _sys(s, cmd, args, fn):
     with s.lock:
         S.renew_lease(s.serial, s.id, s.lease_hours)
         r = fn()
-    s.flow.append({"t": round(time.time(), 3), "cmd": cmd, "args": args, "ok": True})
+    s.add_flow({"t": round(time.time(), 3), "cmd": cmd, "args": args, "ok": True})
     return r
 
 
@@ -709,6 +714,38 @@ def t_qa_snippet(session_id, code, input=None):
 
 
 # ---------------------------------------------------------------- 功能说明书（§14）
+VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置不一致", "observe": "观察（探索式，无确认期望）",
+            "blocked": "受阻（环境 / 前置条件不满足）", "skip": "跳过"}
+
+
+@tool("qa_record", "记录测试结论", "记下一个测试点的结论，写进会话目录的 results.jsonl；控制台监控室实时显示，也是报告的数据源。"
+      "每个测试点得出结论就调一次（同一个 id 再记一次视为更新）。verdict：pass 通过 / fail 失败 / mismatch 需求、配置、表现对不上（交策划确认，不判谁对）/ "
+      "observe 探索式观察（没有确认过的期望）/ blocked 环境或前置条件不满足 / skip 跳过。"
+      "期望必须有依据（basis：confirmed 确认人、config 表名+行+字段、unconfirmed / explore）；evidence 不给时自动附上本会话最近一张截图。",
+      {"title": d(STR, "测试点标题"), "verdict": {"type": "string", "enum": list(VERDICTS), "description": "结论"},
+       "id": d(STR, "测试点 id（说明书 test_points 的 id；探索点自己起）"), "feature": d(STR, "所属功能（feature_list 的名字）"),
+       "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / unconfirmed / explore"),
+       "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
+       "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注")},
+      ["title", "verdict"], idempotent=True)
+def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None):
+    s = _s(session_id)
+    if verdict not in VERDICTS:
+        raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
+    if not evidence and getattr(s, "last_image", None):
+        evidence = [s.last_image]
+    rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
+           "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note}
+    rec = {k: v for k, v in rec.items() if v not in (None, "")}
+    s.__dict__.setdefault("_results", []).append(rec)
+    R.result(s, rec)
+    latest = {}
+    for r in s._results:
+        latest[r["id"]] = r["verdict"]
+    counts = {v: list(latest.values()).count(v) for v in VERDICTS if v in latest.values()}
+    return {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
+
+
 @tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。",
       {"project": d(STR, "项目名")}, ["project"], session=False, read_only=True, idempotent=True)
 def t_feature_list(project):
@@ -861,7 +898,57 @@ def _err_result(payload):
     return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}], "isError": True}
 
 
+def _event(name, arguments, res, t0):
+    """把一次工具调用记下来：客户端进程的 events.jsonl 一份，所属会话的 events.jsonl 一份。"""
+    args = dict(arguments or {})
+    sid = args.pop("session_id", None)
+    content = res.get("content") or []
+    ev = {"t": round(t0, 3), "dur_ms": int((time.time() - t0) * 1000), "tool": name,
+          "title": (TOOLS.get(name) or {}).get("title", name), "args": R.clip(args, 20_000), "ok": not res.get("isError")}
+    body = None
+    texts = [c.get("text") for c in content if c.get("type") == "text"]
+    if texts:
+        try:
+            body = json.loads(texts[-1])
+        except (TypeError, ValueError):
+            body = texts[-1]
+    if res.get("isError"):
+        ev["error"] = body
+    else:
+        if any(c.get("type") == "image" for c in content) and isinstance(body, dict):
+            ev["image"] = body.get("path")
+        ev["result"] = R.clip(body)
+    if name == "session_open" and ev["ok"] and isinstance(body, dict):
+        sid = body.get("session_id")
+    ev["session_id"] = sid
+    R.agent_event(ev)
+    with SESSIONS_LOCK:
+        s = SESSIONS.get(sid) if sid else None
+    s = s or _CLOSED.get(sid)
+    if s is not None and getattr(s, "opened", None):
+        R.session_event(s, ev)
+
+
+_CLOSED = {}   # 刚关掉的会话：session_close 这一步也要记进它自己的时间线
+
+
 def call_tool(name, arguments):
+    t0 = time.time()
+    sid = (arguments or {}).get("session_id")
+    if name == "session_close" and sid:
+        with SESSIONS_LOCK:
+            if sid in SESSIONS:
+                _CLOSED[sid] = SESSIONS[sid]
+    res = _call_tool(name, arguments)
+    try:
+        _event(name, arguments, res, t0)
+    except Exception:  # noqa: BLE001
+        pass
+    _CLOSED.pop(sid, None)
+    return res
+
+
+def _call_tool(name, arguments):
     t = TOOLS.get(name)
     if not t:
         return _err_result(_err_payload(S.QAError("unknown_tool", f"没有工具 {name}")))
@@ -891,6 +978,8 @@ def handle(msg):
         return None   # 客户端发来的响应，不处理
     try:
         if method == "initialize":
+            ci = params.get("clientInfo") or {}
+            R.set_agent(ci.get("title") or ci.get("name") or "MCP 客户端", ci.get("version", ""), "mcp")
             want = params.get("protocolVersion")
             result = {"protocolVersion": want if want in PROTOCOLS else PROTOCOLS[0],
                       "capabilities": {"tools": {"listChanged": True}, "resources": {"listChanged": False}, "prompts": {"listChanged": False}},

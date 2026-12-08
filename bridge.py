@@ -73,6 +73,18 @@ class Device:
                 return line.strip()
         return ""
 
+    def app_version(self, package=None):
+        """已装包的 versionName / versionCode（读不到返回空字典）。"""
+        out = self.adb("shell", "dumpsys", "package", package or self.package, check=False, timeout=30)
+        v = {}
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("versionName=") and "name" not in v:
+                v["name"] = line.split("=", 1)[1].strip()
+            elif line.startswith("versionCode=") and "code" not in v:
+                v["code"] = line.split("=", 1)[1].split()[0]
+        return v
+
     def is_foreground(self, package=None):
         return (package or self.package) in self.foreground()
 

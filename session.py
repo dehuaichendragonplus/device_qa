@@ -29,14 +29,16 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bridge as B  # noqa: E402
 import profile as P  # noqa: E402
+import settings as SET  # noqa: E402
+import record as R  # noqa: E402
 import compat as C  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_HOME") or "~/.device-qa"))
-PORT_BASE = int(os.environ.get("DEVICE_QA_PORT_BASE") or 27200)
+PORT_BASE = SET.get("port_base")
 PORT_MAX = PORT_BASE + 200
-LEASE_HOURS = 4.0
-OUT_ROOT = os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_OUT") or os.path.join(STATE_DIR, "out")))   # 会话产物（截图、flow.jsonl）
+LEASE_HOURS = SET.get("lease_hours")
+OUT_ROOT = R.out_root()   # 会话产物（截图、flow.jsonl）
 RENEW_MARGIN_S = 300          # 剩余时间少于"租期 - 5 分钟"才写文件续租，免得每条命令都写盘
 HOST = socket.gethostname()
 
@@ -350,6 +352,8 @@ class Session:
         self.opened = None
         self.log_next = 0
         self.closed = False
+        self.app_version = {}
+        self.device_model = ""
         self.out_dir = os.path.join(out_root or OUT_ROOT, self.project, time.strftime("%Y%m%d_%H%M%S") + "_" + self.id)
 
     # ---- 属性
@@ -416,7 +420,16 @@ class Session:
             self.qa = Q.QA(self.br, self.prof, self.device)
             self.qa.session = self
             self.opened = time.time()
+            try:   # 包版本记进会话信息，测试台账按版本查问题
+                self.app_version = self.device.app_version() if hasattr(self.device, "app_version") else {}
+            except Exception:  # noqa: BLE001
+                self.app_version = {}
+            try:
+                self.device_model = self.device.model() if hasattr(self.device, "model") else ""
+            except Exception:  # noqa: BLE001
+                self.device_model = ""
             os.makedirs(self.out_dir, exist_ok=True)
+            R.session_started(self)
             return self
         except BaseException:
             self._teardown()
@@ -460,8 +473,11 @@ class Session:
             self._save_flow()
             self._teardown()
             self.closed = True
-            return {"restored": restored, "failed": failed, "irreversible": self.irreversible,
-                    "pending_undo": [d for _, (_, _, d) in self.undo.items()] if not restore else []}
+            res = {"restored": restored, "failed": failed, "irreversible": self.irreversible,
+                   "pending_undo": [d for _, (_, _, d) in self.undo.items()] if not restore else []}
+            if self.opened:
+                R.session_closed(self, res)
+            return res
 
     def reconnect(self, timeout_s=180, relaunch=False):
         """装包 / 拉起 / 杀进程之后重连桥并重新校验身份。冻结、隐藏、BI 旁路这些桥侧状态随进程重启已失效，还原栈里对应项一并清掉。"""
@@ -500,7 +516,7 @@ class Session:
         rec = {"t": round(time.time(), 3), "cmd": cmd, "args": _brief({k: v for k, v in args.items() if k not in ("dll", "config", "rules")}, 200),
                "ok": err is None}
         rec["result" if err is None else "error"] = _brief(data if err is None else str(err), 200)
-        self.flow.append(rec)
+        self.add_flow(rec)
         if err is not None:
             return
         sub = args.get("op") if cmd in ("time", "bi", "bus") else None
@@ -512,7 +528,15 @@ class Session:
         if is_write(cmd, args) and cmd != "time":
             self.irreversible.append(f"{cmd} {_brief({k: v for k, v in args.items() if k != 'dll'}, 160)}")
 
+    def add_flow(self, rec):
+        """桥命令级流水：内存里留一份，同时实时追加到 flow.jsonl（监控室能边测边看）。"""
+        self.flow.append(rec)
+        if self.opened:
+            R.flow(self, rec)
+
     def _save_flow(self):
+        if self.opened:
+            return   # 开会话后已经边做边追加到 flow.jsonl
         try:
             os.makedirs(self.out_dir, exist_ok=True)
             with open(os.path.join(self.out_dir, "flow.jsonl"), "w", encoding="utf-8") as f:

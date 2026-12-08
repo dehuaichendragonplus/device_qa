@@ -22,6 +22,7 @@ import re
 import subprocess
 import time
 import compat as C  # noqa: E402
+import settings as SET  # noqa: E402
 
 TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.join(TOOL_DIR, "profiles")
@@ -41,9 +42,9 @@ def _git_top(path):
 
 def profile_dirs(cwd=None):
     """配置目录列表（先找到先用）：DEVICE_QA_PROFILES → 当前 git 仓库的约定位置 → 本仓库 profiles/。"""
-    dirs = [d for d in os.environ.get("DEVICE_QA_PROFILES", "").split(os.pathsep) if d]
+    dirs = list(SET.get("profiles"))
     dirs = [os.path.abspath(os.path.expanduser(d)) for d in dirs]
-    if os.environ.get("DEVICE_QA_NO_AUTODISCOVER") != "1":
+    if not SET.get("no_autodiscover"):
         top = _git_top(os.path.abspath(cwd or os.getcwd()))
         if top and top != _git_top(TOOL_DIR):
             dirs += [os.path.join(top, rel) for rel in PROJECT_PROFILE_DIRS if os.path.isdir(os.path.join(top, rel))]
@@ -87,7 +88,7 @@ def default_repo_home():
 
 def profile_repos():
     """配置仓库列表：DEVICE_QA_PROFILE_REPOS（os.pathsep 分隔）在前，默认目录下的子目录在后（按名字排序）。"""
-    repos = [os.path.abspath(os.path.expanduser(d)) for d in os.environ.get("DEVICE_QA_PROFILE_REPOS", "").split(os.pathsep) if d]
+    repos = [os.path.abspath(os.path.expanduser(d)) for d in SET.get("profile_repos")]
     home = default_repo_home()
     if os.path.isdir(home):
         repos += [os.path.join(home, d) for d in sorted(os.listdir(home))
@@ -185,7 +186,7 @@ def project_root(prof):
 
 def default_project():
     """命令行没给 --profile 时用：环境变量 DEVICE_QA_PROJECT；否则可用项目恰好只有一个就用它；都不满足返回 None。"""
-    env = os.environ.get("DEVICE_QA_PROJECT")
+    env = SET.get("default_project")
     if env:
         return env
     projs = [p for p in list_projects() if not p.get("error")]

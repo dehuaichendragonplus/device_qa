@@ -1,0 +1,856 @@
+/* device-qa 控制台界面逻辑（公共函数、路由在 console.html 里） */
+
+/* ======================================================== 监控室 */
+const MON = {project: "", state: "", text: ""};
+async function showMonitor(){
+  const el = $("#v-monitor");
+  if(!el.dataset.built){
+    el.dataset.built = 1;
+    el.innerHTML = `
+      <div class="kpis" id="monKpis"></div>
+      <div class="grid" style="grid-template-columns:320px 1fr;align-items:start">
+        <div class="grid">
+          <div class="card"><h2>设备<span class="sp"></span><button onclick="loadDeviceWall(true)">刷新</button></h2><div id="devWall" class="list"><div class="empty">正在查设备…</div></div></div>
+          <div class="card"><h2>AI 客户端<span class="hint">（接入 MCP 的 Agent 进程）</span></h2><div id="agentList" class="list"></div></div>
+        </div>
+        <div class="card">
+          <h2>测试会话<span class="sp"></span>
+            <select id="monProject" onchange="MON.project=this.value;renderSessions()"><option value="">全部项目</option></select>
+            <select id="monState" onchange="MON.state=this.value;renderSessions()"><option value="">全部状态</option><option value="running">进行中</option><option value="interrupted">异常中断</option><option value="closed">已结束</option></select>
+            <input type="text" id="monText" placeholder="搜索会话 / 设备 / 执行者" oninput="MON.text=this.value;renderSessions()" style="width:200px">
+          </h2>
+          <div id="sessTable" style="overflow:auto"></div>
+        </div>
+      </div>`;
+  }
+  await loadMonitor(); loadDeviceWall();
+  TIMERS.mon = setInterval(() => { if(document.visibilityState === "visible") loadMonitor(); }, 3000);
+  TIMERS.dev = setInterval(() => { if(document.visibilityState === "visible") loadDeviceWall(); }, 20000);
+}
+let MONDATA = null;
+async function loadMonitor(){
+  const r = await GET("/api/monitor"); if(!r.ok) return; MONDATA = r;
+  const st = r.stats;
+  $("#liveBadge").className = "pill " + (st.running ? "ok" : "gray");
+  $("#liveBadge").innerHTML = st.running ? `<span class="dot live" style="background:var(--ok)"></span>${st.running} 个会话进行中` : "没有进行中的会话";
+  const kp = $("#monKpis"); if(!kp) return;
+  kp.innerHTML = [
+    ["进行中的会话", st.running, st.running ? "AI 正在测试" : "当前空闲"],
+    ["在线 AI 客户端", st.agents_alive, "接入 MCP 的进程"],
+    ["今日会话", st.today, "含已结束"],
+    ["异常中断", st.interrupted, st.interrupted ? "进程退出前没关会话，需人工核对设备状态" : "无"],
+  ].map(([l, v, s], i) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${i === 3 && v ? "color:var(--bad)" : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
+  const projs = [...new Set(r.sessions.map(s => s.project))].sort();
+  const sel = $("#monProject"); const keep = sel.value;
+  sel.innerHTML = `<option value="">全部项目</option>` + projs.map(p => `<option ${p === keep ? "selected" : ""}>${esc(p)}</option>`).join("");
+  renderSessions(); renderAgents();
+}
+const STATE = {running:["进行中","ok"], interrupted:["异常中断","bad"], closed:["已结束","gray"]};
+function renderSessions(){
+  if(!MONDATA || !$("#sessTable")) return;
+  let rows = MONDATA.sessions;
+  if(MON.project) rows = rows.filter(s => s.project === MON.project);
+  if(MON.state) rows = rows.filter(s => s.state === MON.state);
+  if(MON.text){ const w = MON.text.toLowerCase(); rows = rows.filter(s => JSON.stringify([s.session_id, s.serial, s.model, s.agent?.name, s.note]).toLowerCase().includes(w)); }
+  if(!rows.length){ $("#sessTable").innerHTML = `<div class="empty">还没有会话记录。AI 通过 MCP 调 session_open 开始测试后，这里会实时出现。<br>产物目录：${esc(MONDATA.out_root)}</div>`; return; }
+  $("#sessTable").innerHTML = `<table><tr><th>状态</th><th>项目</th><th>设备</th><th>执行者</th><th>开始</th><th class="num">时长</th><th class="num">步数</th><th style="min-width:160px">测试结论</th><th>提醒</th></tr>${rows.map(s => {
+    const [lab, k] = STATE[s.state] || [s.state, "gray"];
+    const end = s.state === "closed" ? (s.closed_at || s.last_activity) : Date.now() / 1000;
+    const res = s.results || {}; const counts = {}; VORDER.forEach(v => { if(res[v]) counts[v] = res[v]; });
+    const irr = (s.close?.irreversible || s.irreversible || []).length;
+    return `<tr class="click" onclick="location.hash='#session/${encodeURIComponent(s.session_id)}'">
+      <td><span class="pill ${k}">${s.state === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${lab}</span></td>
+      <td>${esc(s.project)}</td><td>${esc(s.model || s.serial || "")}<div class="hint">${esc(s.model ? s.serial : "")}</div></td>
+      <td>${esc(s.agent?.name || (s.legacy ? "旧版记录" : "-"))}</td>
+      <td>${fmtT(s.started)}</td><td class="num">${s.started ? fmtDur(end - s.started) : ""}</td><td class="num">${s.steps}</td>
+      <td>${res.total ? `<div title="${VORDER.filter(v => res[v]).map(v => VERD[v][0] + " " + res[v]).join("，")}">${stackBar(counts, res.total)}</div><div class="hint">${res.total} 个测试点${res.fail || res.mismatch ? `，<b style="color:var(--v-fail)">${(res.fail || 0) + (res.mismatch || 0)} 个有问题</b>` : ""}</div>` : '<span class="hint">未记录</span>'}</td>
+      <td>${irr ? `<span class="pill bad" title="撤销不了的写操作，要写进报告">写操作 ${irr}</span>` : ""}${s.test_account ? ' <span class="pill warn">测试账号</span>' : ""}</td></tr>`;
+  }).join("")}</table>`;
+}
+function renderAgents(){
+  const el = $("#agentList"); if(!el || !MONDATA) return;
+  const ags = MONDATA.agents.slice(0, 12);
+  el.innerHTML = ags.length ? ags.map(a => `<div class="item" onclick="showAgent(${jsq(a.key)})">
+    <div class="row" style="margin:0"><span class="dot ${a.alive ? "live" : ""}" style="background:${a.alive ? "var(--ok)" : "var(--v-skip)"}"></span><span class="t">${esc(a.name)}</span><span class="sp" style="flex:1"></span><span class="hint">${a.alive ? "在线" : "已退出"}</span></div>
+    <div class="hint">pid ${esc(a.pid)} · 最后活动 ${ago(a.last_seen)}</div><div class="hint mono" style="word-break:break-all">${esc(a.cwd)}</div></div>`).join("")
+    : `<div class="empty">还没有客户端接入过。<br>到「设置 → MCP 接入」拿配置。</div>`;
+}
+async function showAgent(key){
+  const r = await GET("/api/agent?key=" + encodeURIComponent(key)); if(!r.ok) return;
+  const m = r.meta;
+  openDrawer(`客户端：${m.name}`, `<div class="kv"><div>进程</div><div>pid ${esc(m.pid)} @ ${esc(m.host)}</div><div>启动</div><div>${fmtT(m.started)}</div><div>最后活动</div><div>${fmtT(m.last_seen)}</div><div>工作目录</div><div class="mono">${esc(m.cwd)}</div></div>
+    <h3 style="font-size:13px;margin:14px 0 6px">全部工具调用（${r.events.length}）</h3><div class="tl">${r.events.slice().reverse().map(evRow).join("") || '<div class="empty">没有调用</div>'}</div>`);
+}
+let DEVS = [];
+async function loadDeviceWall(){
+  const r = await tool("device_list", {check_lock: false}, {quiet: true}); if(!r.ok) return;
+  DEVS = r.result.devices || [];
+  const leases = (MONDATA?.leases) || [];
+  const ST = {free:["空闲","ok"], leased:["占用中","warn"], locked:["锁屏","bad"], offline:["离线","bad"], unauthorized:["未授权调试","bad"], disconnected:["未连接","gray"], connected:["已连接（iOS 未实测）","gray"]};
+  const el = $("#devWall"); if(!el) return;
+  el.innerHTML = DEVS.length ? DEVS.map(d => {
+    const [lab, k] = ST[d.status] || [d.status, "gray"];
+    const run = MONDATA?.sessions.find(s => s.serial === d.serial && s.state === "running");
+    const ls = leases.find(l => l.serial === d.serial && !l.active);
+    return `<div class="item" ${run ? `onclick="location.hash='#session/${encodeURIComponent(run.session_id)}'"` : ""}>
+      <div class="row" style="margin:0"><span class="t">${esc(d.model || d.serial)}</span><span class="sp" style="flex:1"></span><span class="pill ${k}">${esc(lab)}</span></div>
+      <div class="hint">${esc(d.serial)} · ${esc(d.platform)}${d.size ? " · " + esc(d.size) : ""}${d.installed?.length ? " · 装了 " + esc(d.installed.join("/")) : ""}</div>
+      ${run ? `<div class="hint">正在测 <b>${esc(run.project)}</b>（${esc(run.agent?.name || "")}）→ 点击查看</div>` : d.owner ? `<div class="hint">占用：${esc(d.owner.project)} · pid ${esc(d.owner.pid)}</div>` : ""}
+      ${ls ? `<div class="row"><span class="hint">残留占用（${esc(ls.why_inactive)}）</span><button onclick="event.stopPropagation();releaseLease(${jsq(d.serial)})">释放</button></div>` : ""}</div>`;
+  }).join("") : `<div class="empty">没有发现设备：检查 USB、手机上是否点了"允许 USB 调试"、adb 是否在 PATH 里。</div>`;
+}
+async function releaseLease(serial){
+  if(!confirm(`释放设备 ${serial} 的残留占用？\n只有占用进程已退出或已过期才能释放。`)) return;
+  const r = await POST("/api/lease/release", {serial}); if(r.ok){ toast("已释放", "ok"); loadMonitor(); loadDeviceWall(); }
+}
+
+/* ======================================================== 会话回放 / 实时监看 */
+const SV = {id: null, ev: [], flow: [], next: 0, fnext: 0, tab: "timeline", meta: null, results: [], images: []};
+async function showSession(id){
+  Object.assign(SV, {id, ev: [], flow: [], next: 0, fnext: 0, meta: null, results: [], images: []});
+  $("#v-session").innerHTML = `<div class="empty">加载会话 ${esc(id)}…</div>`;
+  await pollSession(true);
+  TIMERS.sess = setInterval(() => { if(SV.meta?.state === "running" && document.visibilityState === "visible") pollSession(false); }, 2000);
+}
+async function pollSession(first){
+  const r = await GET(`/api/session?id=${encodeURIComponent(SV.id)}&since=${SV.next}&flow_since=${SV.fnext}`);
+  if(!r.ok){ $("#v-session").innerHTML = `<div class="empty">${esc(r.error || "找不到会话")}<br><a href="#monitor">返回监控室</a></div>`; return; }
+  const grew = r.events.length || first || r.results.length !== SV.results.length;
+  SV.ev.push(...r.events); SV.flow.push(...r.flow); SV.next = r.events_next; SV.fnext = r.flow_next;
+  SV.meta = r.meta; SV.results = r.results; SV.images = r.images;
+  if(first) renderSessionShell();
+  renderSessionHead();
+  if(grew) renderSessionTab();
+}
+function renderSessionShell(){
+  $("#v-session").innerHTML = `
+    <div class="row" style="margin:0 0 10px"><a href="#monitor">← 监控室</a><span class="sp" style="flex:1"></span>
+      <a class="hint" id="svFiles" target="_blank"></a></div>
+    <div class="card" id="svHead" style="margin-bottom:12px"></div>
+    <div class="grid" style="grid-template-columns:1fr 360px;align-items:start">
+      <div class="card"><div class="subtabs" id="svTabs"></div><div id="svBody"></div></div>
+      <div class="grid">
+        <div class="card"><h2>最新画面<span class="sp"></span><span class="hint" id="svShotT"></span></h2><div id="svShot"></div></div>
+        <div class="card"><h2>测试结论</h2><div id="svRes"></div></div>
+      </div>
+    </div>`;
+}
+function renderSessionHead(){
+  const m = SV.meta; const [lab, k] = STATE[m.state] || [m.state, "gray"];
+  const end = m.state === "closed" ? (m.closed_at || m.last_activity) : Date.now() / 1000;
+  const av = m.app_version || {};
+  const close = m.close;
+  $("#svHead").innerHTML = `
+    <div class="row" style="margin:0 0 8px"><span class="pill ${k}">${m.state === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${lab}</span>
+      <b style="font-size:15px">${esc(m.project)} · ${esc(m.model || m.serial || "")}</b><span class="muted mono">${esc(m.session_id)}</span>
+      ${m.test_account ? '<span class="pill warn">测试账号（允许写操作）</span>' : '<span class="pill gray">只读会话</span>'}</div>
+    <div class="kv" style="grid-template-columns:max-content 1fr max-content 1fr max-content 1fr">
+      <div>执行者</div><div>${esc(m.agent?.name || "-")} ${esc(m.agent?.version || "")}</div>
+      <div>包版本</div><div>${esc(av.name || "-")}${av.code ? " (" + esc(av.code) + ")" : ""}</div>
+      <div>桥</div><div>${esc(m.bridge || "-")} · ${esc(m.adapter || "")}</div>
+      <div>开始</div><div>${fmtT(m.started)}</div>
+      <div>${m.state === "closed" ? "结束" : "已进行"}</div><div>${m.state === "closed" ? fmtT(m.closed_at) + "（" + fmtDur(end - m.started) + "）" : fmtDur(end - m.started)}</div>
+      <div>设备</div><div>${esc(m.serial || "")} · ${esc(m.platform || "")} · ${esc(m.screen || "")}</div>
+    </div>
+    ${m.state === "interrupted" ? `<div class="toast bad" style="margin-top:10px;box-shadow:none">客户端进程已退出，但会话没有正常结束：冻结、隐藏、时间偏移等改动可能没有撤销，请人工核对设备状态。</div>` : ""}
+    ${close ? `<div style="margin-top:10px" class="kv"><div>已自动撤销</div><div>${esc((close.restored || []).join("、") || "无")}</div>
+      ${(close.failed || []).length ? `<div style="color:var(--bad)">撤销失败</div><div>${esc(close.failed.join("；"))}</div>` : ""}
+      <div style="${(close.irreversible || []).length ? "color:var(--bad)" : ""}">撤销不了的写操作</div><div>${esc((close.irreversible || []).join("；") || "无")}</div></div>`
+      : (m.pending_undo || []).length ? `<div class="hint" style="margin-top:8px">关会话时会自动撤销：${esc(m.pending_undo.join("、"))}</div>` : ""}`;
+  $("#svFiles").textContent = "产物目录：" + (m.dir || ""); $("#svFiles").removeAttribute("href");
+  const last = SV.images[SV.images.length - 1];
+  $("#svShot").innerHTML = last ? `<div style="display:flex;justify-content:center;background:#0c0d10;border-radius:6px"><img src="${fileUrl(last)}" style="max-width:100%;max-height:min(52vh,520px);object-fit:contain;cursor:zoom-in;display:block" onclick="lightbox(this.src, ${jsq(base(last))})"></div>` : `<div class="empty">还没有截图</div>`;
+  $("#svShotT").textContent = last ? base(last) : "";
+  const latest = latestResults(SV.results); const counts = {}; latest.forEach(x => counts[x.verdict] = (counts[x.verdict] || 0) + 1);
+  $("#svRes").innerHTML = latest.length ? `${stackBar(counts, latest.length, 12)}<div class="legend" style="margin:6px 0 8px">${VORDER.filter(v => counts[v]).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]} ${counts[v]}</span>`).join("")}</div>
+    ${latest.slice(0, 8).map(x => `<div class="row" style="cursor:pointer" onclick="SV.tab='results';renderSessionTab()">${vpill(x.verdict)}<span style="flex:1">${esc(x.title)}</span></div>`).join("")}
+    <div class="row"><a href="#ledger" onclick="LG.f={session:${jsq(m.session_id)}}">在测试台账中查看 →</a></div>`
+    : `<div class="hint">AI 还没有用 qa_record 记录结论。</div>`;
+}
+function latestResults(rows){ const m = new Map(); rows.forEach(r => m.set(r.id || r.title, r)); return [...m.values()].reverse(); }
+function renderSessionTab(){
+  const tabs = [["timeline", `操作时间线（${SV.ev.length}）`], ["results", `测试结论（${latestResults(SV.results).length}）`], ["shots", `截图（${SV.images.length}）`], ["flow", `桥命令流水（${SV.flow.length}）`]];
+  $("#svTabs").innerHTML = tabs.map(([k, n]) => `<button class="${k === SV.tab ? "on" : ""}" onclick="SV.tab='${k}';renderSessionTab()">${n}</button>`).join("");
+  const b = $("#svBody");
+  if(SV.tab === "timeline"){
+    const open = new Set($$(".ev.open", b).map(e => e.dataset.i));
+    b.innerHTML = SV.ev.length ? `<div class="hint" style="margin-bottom:6px">新的在上；点一行看完整参数和返回。${SV.meta.state === "running" ? "正在实时刷新。" : ""}</div><div class="tl">${SV.ev.map((e, i) => [e, i]).reverse().map(([e, i]) => evRow(e, i, open.has(String(i)))).join("")}</div>`
+      : `<div class="empty">${SV.meta.legacy ? "这是旧版本留下的会话，没有工具级记录；看「桥命令流水」。" : "还没有操作"}</div>`;
+  } else if(SV.tab === "results"){
+    const rs = latestResults(SV.results);
+    b.innerHTML = rs.length ? `<table><tr><th>结论</th><th>测试点</th><th>期望</th><th>实际</th><th>依据</th><th>证据</th></tr>${rs.map(x => `<tr>
+      <td>${vpill(x.verdict)}</td><td><b>${esc(x.title)}</b><div class="hint mono">${esc(x.id)}${x.feature ? " · " + esc(x.feature) : ""}</div>${x.note ? `<div class="hint">${esc(x.note)}</div>` : ""}</td>
+      <td>${esc(x.expected || "")}</td><td>${esc(x.actual || "")}</td><td class="hint">${esc(x.basis || "")}</td><td>${evidenceHtml(x.evidence)}</td></tr>`).join("")}</table>`
+      : `<div class="empty">还没有测试结论。AI 每测完一个点调用 qa_record，就会出现在这里和测试台账里。</div>`;
+  } else if(SV.tab === "shots"){
+    b.innerHTML = SV.images.length ? `<div class="shots">${SV.images.slice().reverse().map(p => `<figure onclick="lightbox(${jsq(fileUrl(p))}, ${jsq(base(p))})"><img loading="lazy" src="${fileUrl(p)}"><figcaption>${esc(base(p))}</figcaption></figure>`).join("")}</div>` : `<div class="empty">没有截图</div>`;
+  } else {
+    b.innerHTML = SV.flow.length ? `<table><tr><th>时间</th><th>桥命令</th><th>参数</th><th>结果</th></tr>${SV.flow.slice().reverse().map(f => `<tr><td class="mono">${fmtHM(f.t)}</td><td>${f.ok ? "" : '<span class="pill bad">失败</span> '}${esc(f.cmd)}</td><td class="mono hint">${esc(typeof f.args === "string" ? f.args : JSON.stringify(f.args))}</td><td class="mono hint">${esc(f.ok ? (typeof f.result === "string" ? f.result : JSON.stringify(f.result)) : f.error)}</td></tr>`).join("")}</table>` : `<div class="empty">没有桥命令</div>`;
+  }
+}
+function evidenceHtml(list){
+  return (list || []).map(p => /\.(png|jpe?g)$/i.test(p) ? `<img src="${fileUrl(p)}" style="height:56px;border-radius:4px;border:1px solid var(--line);cursor:zoom-in;margin:2px" onclick="event.stopPropagation();lightbox(this.src, ${jsq(base(p))})">` : `<div class="hint mono">${esc(p)}</div>`).join("");
+}
+function briefArgs(a){
+  if(!a || typeof a !== "object") return "";
+  return Object.entries(a).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join("  ").slice(0, 300);
+}
+function evRow(e, i, open){
+  const err = e.error && typeof e.error === "object" ? e.error : null;
+  return `<div class="ev ${open ? "open" : ""}" data-i="${i ?? ""}" onclick="if(!event.target.closest('.det'))this.classList.toggle('open')">
+    <div class="tm">${fmtHM(e.t)}</div>
+    <div><div class="ti">${esc(e.title || e.tool)} <span class="hint mono">${esc(e.tool)}</span></div><div class="ar">${esc(briefArgs(e.args))}</div>
+      ${!e.ok && err ? `<div style="color:var(--bad);font-size:12px">${esc(err.code)}：${esc(err.error)}</div>` : ""}
+      ${e.image ? `<img class="th" loading="lazy" src="${fileUrl(e.image)}" onclick="event.stopPropagation();lightbox(this.src, ${jsq(base(e.image))})">` : ""}</div>
+    <div class="rt">${e.ok ? '<span class="pill ok">成功</span>' : '<span class="pill bad">失败</span>'}<span class="hint">${e.dur_ms != null ? (e.dur_ms >= 1000 ? (e.dur_ms / 1000).toFixed(1) + " 秒" : e.dur_ms + " ms") : ""}</span></div>
+    <div class="det"><div class="out" style="max-height:420px"><pre>${esc(J({参数: e.args, ...(e.ok ? {返回: e.result} : {错误: e.error})}))}</pre></div></div></div>`;
+}
+
+/* ======================================================== 测试台账 */
+const LG = {f: {}, dim: "project", data: null};
+const PROBLEM = ["fail", "mismatch", "blocked"];
+function showLedger(){
+  const el = $("#v-ledger");
+  el.innerHTML = `
+    <div class="card" style="margin-bottom:12px">
+      <div class="row" style="margin:0">
+        <select id="lgProject"><option value="">全部项目</option></select>
+        <select id="lgFeature"><option value="">全部功能</option></select>
+        <select id="lgVerdict"><option value="">全部结论</option><option value="fail,mismatch,blocked">有问题（失败 / 不一致 / 受阻）</option>${VORDER.map(v => `<option value="${v}">${VERD[v][0]}</option>`).join("")}</select>
+        <select id="lgIssue"><option value="">全部处理状态</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
+        <select id="lgVersion"><option value="">全部包版本</option></select>
+        <input type="text" id="lgModel" placeholder="机型 / 设备" style="width:110px">
+        <label class="hint">从<input type="date" id="lgSince"></label><label class="hint">到<input type="date" id="lgUntil"></label>
+        <input type="text" id="lgText" class="grow" placeholder="搜索标题、期望、实际、备注、Jira…">
+        <button class="primary" onclick="ledgerApply()">查询</button><button onclick="LG.f={};ledgerFill();loadLedger()">重置</button>
+        <a id="lgCsv" class="pill" href="#" download>导出 CSV</a>
+      </div>
+      <div class="hint" id="lgScope" style="margin-top:6px"></div>
+    </div>
+    <div class="kpis" id="lgKpis"></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);margin-bottom:12px">
+      <div class="card"><h2>每日测试趋势<span class="sp"></span>${legendHtml()}</h2><div class="chart" id="lgTrend"></div></div>
+      <div class="card"><h2>结论分布</h2><div id="lgDist"></div><h2 style="margin-top:16px">问题处理进度</h2><div id="lgIssues"></div></div>
+    </div>
+    <div class="card" style="margin-bottom:12px"><h2>分类对比<span class="seg" id="lgDims"></span><span class="sp"></span><span class="hint">条越长＝测得越多；按「有问题数」排序；点一行只看这一类</span></h2><div id="lgGroups" class="hbars"></div></div>
+    <div class="card"><h2>台账明细<span class="hint" id="lgCount"></span></h2><div id="lgTable" style="overflow:auto"></div></div>`;
+  $$("#v-ledger select, #v-ledger input[type=date]").forEach(x => x.addEventListener("change", ledgerApply));
+  $("#lgText").addEventListener("keydown", e => { if(e.key === "Enter") ledgerApply(); });
+  $("#lgModel").addEventListener("keydown", e => { if(e.key === "Enter") ledgerApply(); });
+  loadLedger();
+}
+function ledgerFill(){
+  const f = LG.f;
+  $("#lgProject").value = f.project || ""; $("#lgFeature").value = f.feature || ""; $("#lgVerdict").value = f.verdict || "";
+  $("#lgIssue").value = f.issue || ""; $("#lgVersion").value = f.version || ""; $("#lgModel").value = f.model || "";
+  $("#lgSince").value = f.since || ""; $("#lgUntil").value = f.until || ""; $("#lgText").value = f.text || "";
+}
+function ledgerApply(){
+  LG.f = {...(LG.f.session ? {session: LG.f.session} : {}), project: $("#lgProject").value, feature: $("#lgFeature").value, verdict: $("#lgVerdict").value, issue: $("#lgIssue").value,
+          version: $("#lgVersion").value, model: $("#lgModel").value.trim(), since: $("#lgSince").value, until: $("#lgUntil").value, text: $("#lgText").value.trim()};
+  loadLedger();
+}
+const lgQuery = () => new URLSearchParams(Object.entries(LG.f).filter(([, v]) => v)).toString();
+async function loadLedger(){
+  const q = lgQuery();
+  const r = await GET("/api/ledger?" + q); if(!r.ok) return; LG.data = r;
+  const fill = (id, items, all) => { const el = $(id), keep = el.value; el.innerHTML = `<option value="">${all}</option>` + items.map(x => `<option>${esc(x)}</option>`).join(""); el.value = keep; };
+  fill("#lgProject", r.facets.project, "全部项目"); fill("#lgFeature", r.facets.feature, "全部功能"); fill("#lgVersion", r.facets.version, "全部包版本");
+  ledgerFill();
+  $("#lgCsv").href = "/api/ledger.csv?" + q;
+  const chips = Object.entries(LG.f).filter(([, v]) => v);
+  $("#lgScope").innerHTML = (chips.length ? "当前筛选：" + chips.map(([k, v]) => `<span class="pill gray">${esc({project:"项目",feature:"功能",verdict:"结论",issue:"处理状态",version:"版本",model:"机型",since:"从",until:"到",text:"搜索",session:"会话"}[k] || k)}：${esc(k === "verdict" ? v.split(",").map(x => VERD[x]?.[0] || x).join("/") : k === "issue" ? (ISSUE[v]?.[0] || v) : v)}</span>`).join(" ") + " · " : "") + `共 ${r.total} 条记录，筛出 ${r.count} 条`;
+  renderLedgerStats(); renderLedgerTable();
+}
+function renderLedgerStats(){
+  const st = LG.data.stats, o = st.overall, c = o.counts;
+  const probs = PROBLEM.reduce((s, v) => s + (c[v] || 0), 0);
+  $("#lgKpis").innerHTML = [
+    ["测试点记录", o.total, "每个会话里同一测试点取最后一次"],
+    ["通过率", pct(o.pass_rate), `通过 ${c.pass || 0} / 有判定 ${o.judged}（不含观察、受阻、跳过）`, o.pass_rate != null && o.pass_rate < 0.9 ? "var(--v-fail)" : ""],
+    ["有问题", probs, `失败 ${c.fail || 0} · 不一致 ${c.mismatch || 0} · 受阻 ${c.blocked || 0}`, probs ? "var(--v-fail)" : ""],
+    ["待处理问题", o.open_issues, "还没提单 / 定性的问题", o.open_issues ? "var(--warn)" : ""],
+  ].map(([l, v, s, col]) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${col ? "color:" + col : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
+  // 结论分布：一条 100% 堆叠条 + 可点击的图例
+  $("#lgDist").innerHTML = o.total ? `${stackBar(c, o.total, 18)}<div class="list" style="margin-top:10px">${VORDER.filter(v => c[v]).map(v => `
+    <div class="row" style="margin:0;cursor:pointer" onclick="LG.f.verdict='${v}';ledgerFill();ledgerApply()"><span style="width:90px">${vpill(v)}</span>
+      <span style="flex:1"><span style="display:block;height:8px;border-radius:2px;background:${vcol(v)};width:${c[v] / o.total * 100}%"></span></span>
+      <b style="width:48px;text-align:right">${c[v]}</b><span class="hint" style="width:52px;text-align:right">${(c[v] / o.total * 100).toFixed(1)}%</span></div>`).join("")}</div>` : `<div class="empty">没有数据</div>`;
+  // 问题处理进度
+  const iss = st.issues, itot = Object.values(iss).reduce((a, b) => a + b, 0);
+  $("#lgIssues").innerHTML = itot ? Object.keys(ISSUE).filter(k => iss[k]).map(k => `<div class="row" style="margin:3px 0;cursor:pointer" onclick="LG.f.issue='${k}';ledgerFill();ledgerApply()">
+      <span style="width:110px">${ipill(k)}</span><span style="flex:1"><span style="display:block;height:8px;border-radius:2px;background:var(--muted);opacity:.55;width:${iss[k] / itot * 100}%"></span></span><b style="width:40px;text-align:right">${iss[k]}</b></div>`).join("")
+    : `<div class="hint">没有需要处理的问题（失败、不一致、受阻的条目会自动进入「待处理」）。</div>`;
+  // 分类对比
+  const DIMS = {project:"项目", feature:"功能", app_version:"包版本", model:"机型", agent:"执行者"};
+  $("#lgDims").innerHTML = Object.entries(DIMS).map(([k, t]) => `<button class="${k === LG.dim ? "on" : ""}" onclick="LG.dim='${k}';renderLedgerStats()">${t}</button>`).join("");
+  const g = st.dims[LG.dim], items = g?.items || [], max = Math.max(1, ...items.map(x => x.total));
+  const fkey = {project:"project", feature:"feature", app_version:"version", model:"model"}[LG.dim];
+  $("#lgGroups").innerHTML = items.length ? items.map((x, i) => `<div class="hb" data-i="${i}" ${fkey && x.key !== "（未填）" ? `onclick="LG.f.${fkey}=${jsq(x.key)};ledgerFill();ledgerApply()"` : ""}>
+      <span class="n" title="${esc(x.key)}">${esc(x.key)}</span>
+      <span class="bar" style="width:${x.total / max * 100}%">${VORDER.filter(v => x.counts[v]).map(v => `<span style="flex:${x.counts[v]};background:${vcol(v)}"></span>`).join("")}</span>
+      <span class="m">${x.total} 个 · 通过率 ${pct(x.pass_rate)}${x.problems ? ` · <b style="color:var(--v-fail)">${x.problems} 问题</b>` : ""}</span></div>`).join("") + (g.more ? `<div class="hint">还有 ${g.more} 类没显示，加筛选条件缩小范围</div>` : "")
+    : `<div class="empty">没有数据</div>`;
+  $$("#lgGroups .hb").forEach(el => { const x = items[+el.dataset.i];
+    el.addEventListener("mousemove", e => tipShow(e, verdictTip(x.key, x.counts, `<div class="hint" style="margin-top:4px">通过率 ${pct(x.pass_rate)} · 待处理 ${x.open_issues}</div>`)));
+    el.addEventListener("mouseleave", tipHide); });
+  drawTrend(st.days);
+}
+function drawTrend(days){
+  const el = $("#lgTrend");
+  if(!days.length){ el.innerHTML = `<div class="empty">没有数据</div>`; return; }
+  const W = Math.max(320, el.clientWidth || 600), H = 200, L = 34, B = 24, T = 8, plotW = W - L - 6, plotH = H - B - T;
+  const max = Math.max(...days.map(d => d.total));
+  const step = Math.max(1, Math.ceil(max / 4)), top = step * Math.ceil(max / step) || 1;
+  const bw = Math.min(36, plotW / days.length * 0.62), gap = plotW / days.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}"><g class="grid">`;
+  for(let y = 0; y <= top; y += step){ const yy = T + plotH - y / top * plotH; svg += `<line x1="${L}" x2="${W - 6}" y1="${yy}" y2="${yy}"/><text x="${L - 6}" y="${yy + 4}" text-anchor="end">${y}</text>`; }
+  svg += `</g>`;
+  days.forEach((d, i) => {
+    const cx = L + gap * i + gap / 2; let y = T + plotH;
+    VORDER.filter(v => d.counts[v]).forEach((v, j, arr) => {
+      const h = d.counts[v] / top * plotH; const hh = Math.max(1, h - (j < arr.length - 1 ? 2 : 0));
+      y -= h; svg += `<rect x="${cx - bw / 2}" y="${y + (h - hh)}" width="${bw}" height="${hh}" rx="2" fill="${vcol(v)}"/>`;
+    });
+    if(days.length <= 16 || i % Math.ceil(days.length / 10) === 0) svg += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${d.day.slice(5)}</text>`;
+    svg += `<rect class="hit" data-i="${i}" x="${L + gap * i}" y="${T}" width="${gap}" height="${plotH}" fill="transparent"/>`;
+  });
+  el.innerHTML = svg + `</svg>`;
+  $$("#lgTrend .hit").forEach(r => { const d = days[+r.dataset.i];
+    r.addEventListener("mousemove", e => tipShow(e, verdictTip(d.day, d.counts, `<div class="hint" style="margin-top:4px">共 ${d.total} 个 · 通过率 ${pct(d.pass_rate)}</div>`)));
+    r.addEventListener("mouseleave", tipHide);
+    r.addEventListener("click", () => { LG.f.since = d.day; LG.f.until = d.day; ledgerFill(); ledgerApply(); }); r.style.cursor = "pointer"; });
+}
+function renderLedgerTable(){
+  const rows = LG.data.rows;
+  $("#lgCount").textContent = `（${LG.data.count} 条${LG.data.count > rows.length ? "，显示前 " + rows.length + " 条" : ""}）`;
+  $("#lgTable").innerHTML = rows.length ? `<table><tr><th>时间</th><th>项目 / 功能</th><th>测试点</th><th>结论</th><th>期望 → 实际</th><th>包版本</th><th>机型</th><th>处理</th><th>历次</th></tr>${rows.map((r, i) => `
+    <tr class="click" onclick="ledgerDetail(${i})"><td class="hint" style="white-space:nowrap">${fmtT(r.t)}</td>
+      <td>${esc(r.project)}<div class="hint">${esc(r.feature || "")}</div></td>
+      <td><b>${esc(r.title)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
+      <td style="max-width:320px">${r.expected ? `<div><span class="hint">期望</span> ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div><span class="hint">实际</span> ${esc(String(r.actual).slice(0, 80))}</div>` : ""}</td>
+      <td>${esc(r.app_version || "")}<div class="hint">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}</td>
+      <td>${r.issue ? ipill(r.issue.status) : ""}${r.issue?.jira ? `<div class="hint">${esc(r.issue.jira)}</div>` : ""}</td>
+      <td>${historyDots(r.history)}</td></tr>`).join("")}</table>`
+    : `<div class="empty">${LG.data.total ? "没有符合条件的记录" : "台账还是空的：AI 在测试中每个测试点调用 qa_record 记下结论后，会自动汇总到这里。"}</div>`;
+}
+function historyDots(h){
+  if(!h || h.length < 2) return "";
+  return `<span style="display:inline-flex;gap:2px" title="同一测试点最近 ${h.length} 次（新的在左）">${h.slice(0, 10).map(x => `<span class="dot" style="background:${vcol(x.verdict)}"></span>`).join("")}</span>`;
+}
+function ledgerDetail(i){
+  const r = LG.data.rows[i], it = r.issue || {};
+  const field = (k, v) => v ? `<div>${k}</div><div>${esc(v)}</div>` : "";
+  openDrawer(`台账 · ${r.title}`, `
+    <div class="row" style="margin:0 0 10px">${vpill(r.verdict)}${r.issue ? ipill(it.status) : ""}<span class="hint mono">${esc(r.uid)}</span></div>
+    <div class="kv">${field("项目", r.project)}${field("功能", r.feature)}${field("测试点", r.id)}${field("时间", fmtT(r.t))}
+      ${field("期望", r.expected)}${field("实际", r.actual)}${field("依据", r.basis)}${field("备注", r.note)}
+      ${field("包版本", [r.app_version, r.app_code].filter(Boolean).join(" / "))}${field("机型", [r.model, r.serial, r.platform].filter(Boolean).join(" · "))}
+      ${field("执行者", r.agent)}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
+      <div>会话</div><div><a href="#session/${encodeURIComponent(r.session_id)}">${esc(r.session_id)} → 回放</a></div></div>
+    ${(r.steps || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">复现步骤</h3><ol style="margin:0;padding-left:20px">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+    ${(r.evidence || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">证据</h3>${evidenceHtml(r.evidence)}` : ""}
+    ${(r.history || []).length > 1 ? `<h3 style="font-size:13px;margin:14px 0 4px">同一测试点的历次结论</h3><table><tr><th>时间</th><th>结论</th><th>包版本</th><th>会话</th></tr>${r.history.map(h => `<tr><td>${fmtT(h.t)}</td><td>${vpill(h.verdict)}</td><td>${esc(h.app_version || "")}</td><td><a href="#session/${encodeURIComponent(h.session_id)}">${esc(h.session_id)}</a></td></tr>`).join("")}</table>` : ""}
+    <h3 style="font-size:13px;margin:16px 0 6px">问题处理</h3>
+    <div class="field" style="grid-template-columns:90px 1fr"><div>处理状态</div><select id="isSt"><option value="">（不是问题条目）</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}" ${it.status === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+      <div>Jira</div><input type="text" id="isJira" value="${esc(it.jira || "")}" placeholder="如 FOODF1-123">
+      <div>负责人</div><input type="text" id="isOwner" value="${esc(it.owner || "")}">
+      <div>备注</div><textarea id="isNote" rows="3">${esc(it.note || "")}</textarea></div>
+    <div class="row"><button class="primary" onclick="saveIssue(${jsq(r.uid)})">保存</button>${it.updated ? `<span class="hint">上次更新 ${fmtT(it.updated)}</span>` : ""}</div>
+    ${(it.history || []).length ? `<details style="margin-top:8px"><summary class="hint">处理记录（${it.history.length}）</summary>${it.history.slice().reverse().map(h => `<div class="hint">${fmtT(h.t)} ${esc(Object.entries(h).filter(([k]) => k !== "t").map(([k, v]) => k + "=" + (k === "status" ? (ISSUE[v]?.[0] || v) : v)).join("，"))}</div>`).join("")}</details>` : ""}`);
+}
+async function saveIssue(uid){
+  const r = await POST("/api/ledger/issue", {uid, status: $("#isSt").value || undefined, jira: $("#isJira").value, owner: $("#isOwner").value, note: $("#isNote").value});
+  if(r.ok){ toast("已保存", "ok", 2500); closeDrawer(); loadLedger(); }
+}
+
+/* ======================================================== 需求情报 */
+const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
+const FBASIS = {confirmed:["已确认","ok"], config:["配置表","pill"], unconfirmed:["待确认","warn"], plain:["未标来源","warn"]};
+const FIELD_NAMES = {docs:"需求来源", entry:"入口", switch_source:"开关来源", open_condition:"开启条件", rules:"规则", rewards:"奖励", group_rule:"分组规则",
+  config_tables:"配置表", server_config_fields:"服务端配置字段", setup:"造数步骤（GM / 改时间）", probes:"数值探针", observe_logs:"日志关键字", bi:"BI 埋点",
+  known_limits:"已知限制", inconsistencies:"需求 / 配置 / 表现不一致", states:"状态", screens:"界面", hall_entries:"大厅入口", gm_categories:"GM 分类",
+  common_setup:"通用造数", feature_index:"功能索引", config_table_index:"配置表索引"};
+const IN = {project: "", tab: "features", q: "", only: "", data: null};
+async function showIntel(project, feature){
+  const el = $("#v-intel");
+  const pr = await GET("/api/profiles"); if(!pr.ok) return;
+  const projs = (pr.projects || []).filter(p => !p.error).map(p => p.name);
+  IN.project = project || IN.project || localStorage.getItem("dqa.project") || projs[0] || "";
+  if(!IN.project){ el.innerHTML = `<div class="empty">没有可用的项目配置。到「设置 → 全局设置」添加配置目录或配置仓库。</div>`; return; }
+  localStorage.setItem("dqa.project", IN.project);
+  if(feature) return showIntelFeature(IN.project, feature);
+  el.innerHTML = `<div class="row" style="margin:0 0 10px"><b>项目</b><select id="inProj" onchange="location.hash='#intel/'+encodeURIComponent(this.value)">${projs.map(p => `<option ${p === IN.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <span class="hint">功能说明书 = 测试情报：入口、规则、造数方法、测试点和期望值依据；结合测试台账看覆盖。</span></div>
+    <div id="inBody"><div class="empty">加载中…</div></div>`;
+  const r = await GET("/api/intel?project=" + encodeURIComponent(IN.project)); if(!r.ok) return; IN.data = r;
+  renderIntel();
+}
+function basisBar(b, h=10){
+  const tot = Object.values(b || {}).reduce((a, x) => a + x, 0); if(!tot) return `<div class="sbar" style="height:${h}px"></div>`;
+  return `<div class="sbar" style="height:${h}px">${Object.keys(BASIS).filter(k => b[k]).map(k => `<span style="width:${b[k] / tot * 100}%;background:${BASIS[k][1]}"></span>`).join("")}</div>`;
+}
+function renderIntel(){
+  const d = IN.data, t = d.totals;
+  const incBy = {}; d.inconsistencies.forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
+  const penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1);
+  const covRate = t.test_points ? t.tested / t.test_points : null;
+  const untested = t.test_points - t.tested;
+  $("#inBody").innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">另有导航地图 app_map</div></div>
+      <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
+      <div class="kpi"><div class="l">已测覆盖</div><div class="v">${pct(covRate)}</div><div class="s">台账里测过 ${t.tested} 个，还有 ${untested} 个没测</div></div>
+      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${d.pending.length ? "color:var(--warn)" : ""}">${d.pending.length}</div><div class="s">字段的期望还没人确认</div></div>
+      <div class="kpi"><div class="l">三方不一致</div><div class="v" style="${d.inconsistencies.length ? "color:var(--v-fail)" : ""}">${d.inconsistencies.length}</div><div class="s">需求 / 配置 / 表现对不上</div></div>
+    </div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;margin-bottom:12px">
+      <div class="card"><h2>测试点的期望值依据</h2>${basisBar(t.basis, 18)}
+        <div class="list" style="margin-top:10px">${Object.entries(BASIS).map(([k, [n, c, desc]]) => `<div class="row" style="margin:0"><b style="width:10px;height:10px;border-radius:3px;background:${c};display:inline-block"></b><span style="width:80px">${n}</span><b style="width:44px;text-align:right">${t.basis[k] || 0}</b><span class="hint" style="flex:1">${desc}</span></div>`).join("")}</div></div>
+      <div class="card"><h2>测试覆盖（按最近一次结论）</h2>
+        ${t.test_points ? `<div class="sbar" style="height:18px">${VORDER.filter(v => t.last[v]).map(v => `<span style="width:${t.last[v] / t.test_points * 100}%;background:${vcol(v)}"></span>`).join("")}<span style="flex:1;background:var(--line2)"></span></div>` : ""}
+        <div class="legend" style="margin-top:10px">${VORDER.filter(v => t.last[v]).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]} ${t.last[v]}</span>`).join("")}<span><b style="background:var(--line2);border:1px solid var(--line)"></b>未测 ${untested}</span></div>
+        <div class="hint" style="margin-top:8px">按测试点 id 和台账对应；AI 用 qa_record 记结论时带上说明书里的测试点 id 和功能名，覆盖才算得上。</div></div>
+    </div>
+    <div class="card"><div class="subtabs" id="inTabs"></div>
+      <div class="row" id="inTools"></div><div id="inList"></div></div>`;
+  renderIntelTab(incBy, penBy);
+}
+function renderIntelTab(incBy, penBy){
+  const d = IN.data;
+  if(!incBy){ incBy = {}; d.inconsistencies.forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
+  const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.length}）`], ["map", "导航地图"]];
+  $("#inTabs").innerHTML = tabs.map(([k, n]) => `<button class="${k === IN.tab ? "on" : ""}" onclick="IN.tab='${k}';renderIntelTab()">${n}</button>`).join("");
+  $("#inTools").innerHTML = IN.tab === "map" ? "" : `<input type="text" id="inQ" class="grow" placeholder="搜索功能名、标题、字段、内容…" value="${esc(IN.q)}" oninput="IN.q=this.value;renderIntelTab()">` +
+    (IN.tab === "features" ? `<select onchange="IN.only=this.value;renderIntelTab()"><option value="">全部功能</option><option value="untested" ${IN.only === "untested" ? "selected" : ""}>还有没测的</option><option value="problem" ${IN.only === "problem" ? "selected" : ""}>测出了问题</option><option value="incons" ${IN.only === "incons" ? "selected" : ""}>有不一致</option></select>` : "");
+  const q = IN.q.toLowerCase(), match = o => !q || JSON.stringify(o).toLowerCase().includes(q);
+  const L = $("#inList");
+  if(IN.tab === "features"){
+    let fs = d.features.filter(f => !f.is_map && match(f));
+    if(IN.only === "untested") fs = fs.filter(f => f.coverage && f.coverage.tested < f.coverage.total);
+    if(IN.only === "problem") fs = fs.filter(f => f.coverage && PROBLEM.some(v => f.coverage.last[v]));
+    if(IN.only === "incons") fs = fs.filter(f => incBy[f.name]);
+    L.innerHTML = fs.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${fs.map(f => f.error ? `<div class="card"><b>${esc(f.name)}</b><div style="color:var(--bad)">${esc(f.error)}</div></div>` : `
+      <div class="card" style="cursor:pointer" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(f.name)}'">
+        <div class="row" style="margin:0 0 4px"><b style="flex:1">${esc(f.title || f.name)}</b><span class="pill ${f.status === "confirmed" ? "ok" : "gray"}">${esc(f.status || "草稿")}</span></div>
+        <div class="hint mono" style="margin-bottom:6px">${esc(f.name)}</div>
+        <div class="hint" style="height:3em;overflow:hidden;margin-bottom:8px">${esc(f.doc)}</div>
+        <div class="row" style="margin:2px 0"><span class="hint" style="width:62px">测试点</span><span style="flex:1">${basisBar(f.tp_basis)}</span><span style="width:40px;text-align:right">${f.coverage.total}</span></div>
+        <div class="row" style="margin:2px 0"><span class="hint" style="width:62px">已测</span><span style="flex:1"><div class="sbar">${VORDER.filter(v => f.coverage.last[v]).map(v => `<span style="width:${f.coverage.last[v] / Math.max(1, f.coverage.total) * 100}%;background:${vcol(v)}"></span>`).join("")}</div></span><span style="width:40px;text-align:right">${f.coverage.tested}</span></div>
+        <div class="row" style="margin:6px 0 0">${penBy[f.name] ? `<span class="pill warn">待确认 ${penBy[f.name]}</span>` : ""}${incBy[f.name] ? `<span class="pill bad">不一致 ${incBy[f.name]}</span>` : ""}${PROBLEM.some(v => f.coverage.last[v]) ? `<span class="pill bad">测出问题 ${PROBLEM.reduce((s, v) => s + (f.coverage.last[v] || 0), 0)}</span>` : ""}${f.config_warnings.length ? `<span class="pill warn" title="${esc(f.config_warnings.join("\n"))}">引用的配置表有问题 ${f.config_warnings.length}</span>` : ""}</div>
+      </div>`).join("")}</div>` : `<div class="empty">没有符合条件的功能</div>`;
+  } else if(IN.tab === "pending"){
+    const rows = d.pending.filter(match);
+    L.innerHTML = rows.length ? `<div class="hint" style="margin:4px 0 8px">这些字段的内容来自需求文档 / 代码推断，还没有策划或 QA 确认，AI 只能当参考，不能据此判通过 / 失败。确认后在「设置 → 功能说明书」里给字段填 confirmed_by。</div>
+      <table><tr><th>功能</th><th>字段</th><th>来源</th><th>出处</th></tr>${rows.map(x => `<tr class="click" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(x.feature)}'"><td>${esc(x.title || x.feature)}<div class="hint mono">${esc(x.feature)}</div></td><td>${esc(FIELD_NAMES[x.field] || x.field)}<div class="hint mono">${esc(x.field)}</div></td><td>${esc(x.source || "")}</td><td>${linkify(x.ref)}</td></tr>`).join("")}</table>` : `<div class="empty">没有待确认的字段</div>`;
+  } else if(IN.tab === "incons"){
+    const rows = d.inconsistencies.filter(match);
+    L.innerHTML = rows.length ? `<div class="hint" style="margin:4px 0 8px">需求、配置表、游戏表现三者对不上的地方。交策划确认，不判哪边对。</div>
+      <table><tr><th style="width:200px">功能</th><th>不一致</th></tr>${rows.map(x => `<tr class="click" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(x.feature)}'"><td>${esc(x.title || x.feature)}<div class="hint mono">${esc(x.feature)}</div></td><td>${renderVal(x.item)}</td></tr>`).join("")}</table>` : `<div class="empty">没有不一致</div>`;
+  } else {
+    const m = d.features.find(f => f.is_map);
+    L.innerHTML = m ? `<div class="empty">加载导航地图…</div>` : `<div class="empty">这个项目还没有 app_map（全局导航：界面、入口、GM 分类、探针）</div>`;
+    if(m) GET(`/api/intel/feature?project=${encodeURIComponent(IN.project)}&name=app_map`).then(r => { if(r.ok) L.innerHTML = fieldsHtml(r.brief); });
+  }
+}
+const linkify = s => { s = String(s ?? ""); return esc(s).replace(/(https?:\/\/[^\s"'<>，。；]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); };
+function renderVal(v, depth=0){
+  if(v == null || v === "") return '<span class="hint">—</span>';
+  if(typeof v !== "object") return `<span style="white-space:pre-wrap">${linkify(v)}</span>`;
+  if(Array.isArray(v)){
+    if(v.every(x => typeof x !== "object") && v.join("").length < 80 && v.length <= 6) return v.map(x => `<span class="pill gray mono" style="margin:1px">${esc(x)}</span>`).join(" ");
+    return `<ul style="margin:2px 0;padding-left:18px">${v.map(x => `<li style="margin:2px 0">${renderVal(x, depth + 1)}</li>`).join("")}</ul>`;
+  }
+  if(depth > 3) return `<pre>${esc(J(v))}</pre>`;
+  return `<div class="kv" style="margin:2px 0">${Object.entries(v).map(([k, x]) => `<div>${esc(FIELD_NAMES[k] || ({gm:"GM", why:"目的", time:"改时间", note:"备注", table:"表", where:"条件", field:"字段", relation:"关系", from_config:"取自配置", ui:"界面节点", probe:"探针", log:"日志", value:"值"})[k] || k)}</div><div>${renderVal(x, depth + 1)}</div>`).join("")}</div>`;
+}
+function fieldsHtml(b){
+  const fields = b.fields || {};
+  const keys = Object.keys(fields).filter(k => !k.endsWith("_doc"));
+  return keys.map(k => { const f = fields[k] || {}, [bn, bk] = FBASIS[f.basis] || [f.basis || "", "gray"]; const doc = fields[k + "_doc"];
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--line2)">
+      <div class="row" style="margin:0 0 4px"><b>${esc(FIELD_NAMES[k] || k)}</b><span class="hint mono">${esc(k)}</span><span class="pill ${bk}">${esc(bn)}</span>${f.confirmed_by ? `<span class="hint">确认人：${esc(f.confirmed_by)}</span>` : ""}${f.source ? `<span class="hint">来源：${esc(f.source)}</span>` : ""}${f.ref ? `<span class="hint">出处：${linkify(f.ref)}</span>` : ""}</div>
+      ${doc?.value ? `<div class="hint" style="margin-bottom:4px">${linkify(doc.value)}</div>` : ""}
+      <div>${renderVal(f.value)}</div></div>`; }).join("") || `<div class="empty">没有字段</div>`;
+}
+async function showIntelFeature(project, name){
+  const el = $("#v-intel"); el.innerHTML = `<div class="empty">加载 ${esc(name)}…</div>`;
+  const r = await GET(`/api/intel/feature?project=${encodeURIComponent(project)}&name=${encodeURIComponent(name)}`); if(!r.ok) return;
+  const b = r.brief, tps = b.test_points || [];
+  const tested = tps.filter(t => t.coverage?.last).length;
+  el.innerHTML = `
+    <div class="row" style="margin:0 0 10px"><a href="#intel/${encodeURIComponent(project)}">← ${esc(project)} 需求情报</a><span class="sp" style="flex:1"></span>
+      <a href="#ledger" onclick="LG.f={project:${jsq(project)},feature:${jsq(b.name)}}">这个功能的测试台账</a><a href="#settings/features" onclick="FE.project=${jsq(project)};FE.name=${jsq(b.name)}">编辑说明书</a></div>
+    <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(b.title || b.name)}</b><span class="pill ${b.status === "confirmed" ? "ok" : "gray"}">${esc(b.status || "草稿")}</span><span class="hint mono">${esc(b.name)}</span></div>
+      <div style="margin-top:6px;white-space:pre-wrap">${linkify(b.doc || "")}</div>
+      <div class="row" style="margin-top:10px"><span class="pill ok">已确认字段 ${(b.confirmed || []).length}</span><span class="pill">配置表字段 ${(b.config || []).length}</span><span class="pill warn">待确认字段 ${(b.unconfirmed || []).length}</span>
+        <span class="pill gray">测试点 ${tps.length}，已测 ${tested}</span>${(b.config_warnings || []).length ? `<span class="pill bad" title="${esc(b.config_warnings.join("\n"))}">配置表引用问题 ${b.config_warnings.length}</span>` : ""}</div>
+      ${(b.config_warnings || []).length ? `<div class="hint" style="color:var(--bad);margin-top:6px">${b.config_warnings.map(esc).join("<br>")}</div>` : ""}</div>
+    <div class="card" style="margin-bottom:12px"><h2>测试点<span class="sp"></span><span class="legend">${Object.entries(BASIS).map(([k, [n, c]]) => `<span><b style="background:${c}"></b>${n}</span>`).join("")}</span></h2>
+      ${tps.length ? `<table><tr><th>测试点</th><th>依据</th><th>造数</th><th>操作</th><th>观察</th><th>期望</th><th>最近结论</th></tr>${tps.map(t => { const c = t.coverage || {}; const [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+        return `<tr><td style="min-width:180px"><b>${esc(t.title)}</b><div class="hint mono">${esc(t.id)}${t.kind ? " · " + esc(t.kind) : ""}</div>${t.note ? `<div class="hint">${linkify(t.note)}</div>` : ""}</td>
+          <td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span>${t.confirmed_by ? `<div class="hint">${esc(t.confirmed_by)}</div>` : ""}</td>
+          <td style="min-width:140px">${renderVal(t.setup)}</td><td style="min-width:140px">${renderVal(t.steps)}</td><td style="min-width:140px">${renderVal(t.observe)}</td><td style="min-width:160px">${renderVal(t.expect)}</td>
+          <td>${c.last ? `${vpill(c.last.verdict)}<div class="hint">${fmtT(c.last.t)}${c.last.app_version ? " · " + esc(c.last.app_version) : ""}</div>${historyDots(c.history)}<div><a class="hint" href="#session/${encodeURIComponent(c.last.session_id)}">回放</a></div>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : `<div class="empty">没有测试点</div>`}</div>
+    <div class="card"><h2>功能情报</h2>${fieldsHtml(b)}</div>`;
+}
+
+/* ======================================================== 手动操作（人工测试 / 帮 AI 处理现场） */
+const MS = {sid: null, serial: null, sessions: {}, tab: "state", auto: null, shotBusy: false, tree: [], gms: [], snaps: {}};
+async function showManual(){
+  const el = $("#v-manual");
+  if(!el.dataset.built){
+    el.dataset.built = 1;
+    el.innerHTML = `<div class="manual">
+      <div class="mcol">
+        <div class="card"><h2>项目</h2><select id="mProject" style="width:100%" onchange="localStorage.setItem('dqa.project', this.value)"></select></div>
+        <div class="card"><h2>设备<span class="sp"></span><button onclick="mDevices()">刷新</button></h2><div id="mDevs" class="list"></div></div>
+        <div class="card"><h2>开测试会话</h2>
+          <div class="row"><label><input type="checkbox" id="mLaunch" checked>不在前台就拉起</label><label><input type="checkbox" id="mRelaunch">先杀进程再拉起</label></div>
+          <div class="row"><label><input type="checkbox" id="mTest">设备上登录的是<b>测试账号</b>（允许写操作）</label></div>
+          <div class="row"><input type="text" id="mNote" class="grow" placeholder="占用说明"></div>
+          <div class="row"><button class="primary" id="mOpen" onclick="mOpenSession()">开会话</button><span class="hint" id="mOpenHint">设备：自动挑</span></div>
+          <div class="hint">控制台开的会话同样实时出现在监控室，执行者是「device-qa 控制台」。</div></div>
+        <div class="card"><h2>本控制台的会话</h2><div id="mSess" class="list"></div></div>
+      </div>
+      <div class="mcol"><div class="card" style="flex:1;display:flex;flex-direction:column;min-height:520px">
+        <h2>画面<span class="sp"></span><span id="mCoord" class="hint mono"></span></h2>
+        <div class="row"><button onclick="mShot()">截图</button><label><input type="checkbox" id="mAuto" onchange="mToggleAuto()">自动刷新</label>
+          <select id="mAutoMs"><option value="1000">1 秒</option><option value="2000" selected>2 秒</option><option value="4000">4 秒</option></select>
+          <select id="mMode"><option value="bridge">游戏内截图</option><option value="system">系统截图</option></select>
+          <label title="隐藏 GM 悬浮按钮并冻结画面后再截"><input type="checkbox" id="mStable">稳定截图</label><label><input type="checkbox" id="mAfter" checked>操作后自动截图</label></div>
+        <div class="row"><button onclick="mKey(4)">返回</button><button onclick="mKey(3)">Home</button><input type="text" id="mTxt" class="grow" placeholder="向输入框输入 ASCII 文本"><button onclick="mText()">输入</button></div>
+        <div id="stage"><div class="empty">开会话后点「截图」<br>在画面上<b>单击</b>＝系统点按，<b>按住拖动</b>＝滑动</div></div>
+        <div class="hint" id="mShotMeta" style="margin-top:4px"></div></div></div>
+      <div class="mcol"><div class="card" style="flex:1;display:flex;flex-direction:column;min-height:520px"><div class="subtabs" id="mTabs"></div><div id="mPanel" style="flex:1;overflow:auto"></div></div></div>
+    </div>`;
+  }
+  const r = await tool("project_list", {}, {quiet: true});
+  if(r.ok){ const keep = localStorage.getItem("dqa.project"); $("#mProject").innerHTML = (r.result.projects || []).filter(p => !p.error).map(p => `<option ${p.name === keep ? "selected" : ""} value="${esc(p.name)}">${esc(p.name)}（${esc(p.package)}）</option>`).join(""); }
+  mDevices(); mSync(); mRenderTab();
+}
+async function mDevices(){
+  const r = await tool("device_list", {check_lock: true}, {quiet: true}); if(!r.ok) return;
+  $("#mDevs").innerHTML = (r.result.devices || []).map(d => `<div class="item ${d.serial === MS.serial ? "sel" : ""}" onclick="MS.serial = MS.serial === ${jsq(d.serial)} ? null : ${jsq(d.serial)};$('#mOpenHint').textContent='设备：'+(MS.serial||'自动挑');mDevices()">
+    <div class="t">${esc(d.model || d.serial)} <span class="pill ${d.status === "free" ? "ok" : "warn"}">${esc(d.status)}</span></div><div class="hint">${esc(d.serial)}${d.owner ? " · 占用：" + esc(d.owner.project) : ""}</div></div>`).join("") || `<div class="hint">没有设备</div>`;
+}
+async function mSync(){
+  const r = await tool("session_list", {}, {quiet: true}); if(!r.ok) return;
+  MS.sessions = {}; (r.result.sessions || []).forEach(s => MS.sessions[s.session_id] = s);
+  if(!MS.sessions[MS.sid]) MS.sid = Object.keys(MS.sessions)[0] || null;
+  mRenderSess();
+}
+function mRenderSess(){
+  $("#mSess").innerHTML = Object.values(MS.sessions).map(s => `<div class="item ${s.session_id === MS.sid ? "sel" : ""}" onclick="MS.sid=${jsq(s.session_id)};mRenderSess();mRenderTab()">
+    <div class="t">${esc(s.project)} · ${esc(s.serial)}</div><div class="hint">${esc(s.session_id)}${s.test_account ? " · 测试账号" : ""} · <a href="#session/${encodeURIComponent(s.session_id)}" onclick="event.stopPropagation()">监看</a></div>
+    <div class="row"><button class="danger" onclick="event.stopPropagation();mClose(${jsq(s.session_id)})">结束会话</button></div></div>`).join("") || `<span class="hint">没有</span>`;
+}
+async function mOpenSession(){
+  const project = $("#mProject").value; if(!project) return toast("先选项目", "bad");
+  if($("#mTest").checked && !confirm("确认设备上登录的是测试账号？\n写操作（改存档 / 改时间 / 执行代码）会真实写入并上传服务器。")) return;
+  const a = {project, launch: $("#mLaunch").checked, relaunch: $("#mRelaunch").checked, test_account: $("#mTest").checked, note: $("#mNote").value || "控制台手动操作"};
+  if(MS.serial) a.serial = MS.serial;
+  const b = $("#mOpen"); b.disabled = true; b.textContent = "连接中…（拉起游戏可能要几分钟）";
+  const r = await tool("session_open", a); b.disabled = false; b.textContent = "开会话";
+  if(!r.ok) return; MS.sid = r.result.session_id; toast(`已开会话 ${esc(MS.sid)}`, "ok"); await mSync(); mDevices(); mRenderTab(); mShot();
+}
+async function mClose(id){
+  if(!confirm("结束会话？会自动撤销冻结 / 隐藏 / 时间偏移 / BI 旁听，并释放设备。")) return;
+  const r = await tool("session_close", {session_id: id}); if(!r.ok) return;
+  mStopAuto(); const x = r.result;
+  toast(`会话已结束。已撤销：${esc((x.restored || []).join("、") || "无")}` + ((x.irreversible || []).length ? `<br><b>撤销不了的写操作：</b>${esc(x.irreversible.join("；"))}` : ""), (x.irreversible || []).length ? "bad" : "ok", 12000);
+  await mSync(); mDevices(); mRenderTab();
+}
+const mNeed = () => { if(!MS.sid){ toast("先开一个测试会话", "bad"); return false; } return true; };
+async function mShot(){
+  if(!MS.sid || MS.shotBusy) return; MS.shotBusy = true;
+  try{
+    const r = await tool("shot_take", {session_id: MS.sid, mode: $("#mMode").value, stable: $("#mStable").checked, scale: 0.5}, {quiet: !!MS.auto});
+    if(!r.ok){ if(MS.auto){ mStopAuto(); toast("截图失败，已停止自动刷新：" + esc(r.error), "bad"); } return; }
+    let img = $("#stage img");
+    if(!img){ $("#stage").innerHTML = ""; img = document.createElement("img"); img.draggable = false; $("#stage").appendChild(img); mBind(img); }
+    img.src = r.image; const m = r.result || {};
+    $("#mShotMeta").innerHTML = `原图 ${esc(m.original || "?")} · ${esc(m.mode)} · ${new Date().toLocaleTimeString()} · <a href="${fileUrl(m.path || "")}" target="_blank">打开原图</a>`;
+  } finally { MS.shotBusy = false; }
+}
+function mPos(img, e){ const b = img.getBoundingClientRect(), s = $("#stage").getBoundingClientRect(); return {x: Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)), y: Math.min(1, Math.max(0, (e.clientY - b.top) / b.height)), px: e.clientX - s.left, py: e.clientY - s.top}; }
+function mBind(img){
+  let down = null;
+  img.addEventListener("mousemove", e => { const p = mPos(img, e); $("#mCoord").textContent = `x ${p.x.toFixed(3)}  y ${p.y.toFixed(3)}`; });
+  img.addEventListener("mouseleave", () => $("#mCoord").textContent = "");
+  img.addEventListener("mousedown", e => { down = {...mPos(img, e), t: Date.now()}; e.preventDefault(); });
+  img.addEventListener("mouseup", async e => {
+    if(!down || !mNeed()) return; const up = mPos(img, e), d0 = down; down = null;
+    const moved = Math.hypot(up.x - d0.x, up.y - d0.y) > 0.02; mMark(d0.px, d0.py); if(moved) mMark(up.px, up.py);
+    const r = moved ? await tool("sys_swipe", {session_id: MS.sid, x0: +d0.x.toFixed(4), y0: +d0.y.toFixed(4), x1: +up.x.toFixed(4), y1: +up.y.toFixed(4), ms: Math.max(150, Math.min(2000, Date.now() - d0.t))})
+                    : await tool("sys_tap", {session_id: MS.sid, x: +d0.x.toFixed(4), y: +d0.y.toFixed(4)});
+    if(r.ok) mAfter();
+  });
+}
+function mMark(x, y){ const m = document.createElement("div"); m.className = "mark"; m.style.left = x + "px"; m.style.top = y + "px"; $("#stage").appendChild(m); setTimeout(() => m.remove(), 1000); }
+function mAfter(){ if($("#mAfter").checked && !MS.auto) setTimeout(mShot, 700); }
+async function mKey(k){ if(!mNeed()) return; const r = await tool("sys_input", {session_id: MS.sid, keycode: k}); if(r.ok) mAfter(); }
+async function mText(){ if(!mNeed()) return; const t = $("#mTxt").value; if(!t) return; const r = await tool("sys_input", {session_id: MS.sid, text: t}); if(r.ok){ $("#mTxt").value = ""; mAfter(); } }
+function mToggleAuto(){ if($("#mAuto").checked){ if(!mNeed()){ $("#mAuto").checked = false; return; } const tick = async () => { await mShot(); if(MS.auto) MS.auto = setTimeout(tick, +$("#mAutoMs").value); }; MS.auto = setTimeout(tick, 0); TIMERS.mauto = MS.auto; } else mStopAuto(); }
+function mStopAuto(){ clearTimeout(MS.auto); MS.auto = null; if($("#mAuto")) $("#mAuto").checked = false; }
+const MTABS = [["state","状态"],["tree","UI 树"],["gm","GM"],["logs","日志"],["probes","数值 / 性能 / 时间"],["events","BI / 事件"],["storage","存档对比"],["config","配置表"],["tools","工具箱"]];
+function mRenderTab(){
+  $("#mTabs").innerHTML = MTABS.map(([k, n]) => `<button class="${k === MS.tab ? "on" : ""}" onclick="MS.tab='${k}';mRenderTab()">${n}</button>`).join("");
+  const P = $("#mPanel"); const need = `<div class="hint">这个面板需要会话：先在左侧开一个测试会话。</div>`;
+  const sid = MS.sid;
+  const H = {
+    state: () => sid ? `<div class="row"><button class="primary" onclick="mOut('ui_state')">刷新状态</button><button onclick="mOut('qa_popups')">列弹窗</button><button onclick="mOut('qa_settle',{},true)">清场</button><button onclick="mOut('qa_doctor')">配置自检</button></div><div id="mo" class="out"></div>` : need,
+    tree: () => sid ? `<div class="row"><input type="text" id="tT" class="grow" placeholder="父节点路径（空 = UI 根）"><input type="number" id="tD" value="3" min="1" max="12" style="width:56px"><label><input type="checkbox" id="tA" checked>只看激活</label><button class="primary" onclick="mTree()">列节点</button></div><div class="row"><input type="text" id="tF" class="grow" placeholder="按路径筛选" oninput="mTreeRender()"></div><div id="mo"></div>` : need,
+    gm: () => sid ? `<div class="row"><input type="text" id="gG" class="grow" placeholder="按分类 / 名字筛选（正则）"><button class="primary" onclick="mGm()">列 GM</button></div><div class="hint">方法没有参数：先给同分类的属性赋值，再调方法。属性改动关会话时自动改回；方法造成的数值变化不可撤销。</div><div id="mo"></div>` : need,
+    logs: () => sid ? `<div class="row"><input type="text" id="lG" class="grow" placeholder="正则过滤"><button class="primary" onclick="mLogs(true)">从头读</button><button onclick="mLogs(false)">读新增</button><label><input type="checkbox" id="lA" onchange="clearInterval(TIMERS.mlog);if(this.checked)TIMERS.mlog=setInterval(()=>mLogs(false),2000)">追新</label></div><div id="mo"></div>` : need,
+    probes: () => sid ? `<div class="row"><button class="primary" onclick="mProbes()">读数值探针</button><input type="text" id="pF" class="grow" placeholder="合并读某功能的专属探针（功能名）"><button onclick="mOut('qa_perf')">性能采样</button></div>
+      <div class="row"><button onclick="mOut('qa_time',{op:'status'})">服务器时间</button><input type="number" id="tS" placeholder="总偏移秒数（1 天 = 86400）" style="width:190px"><button onclick="mTime()">设偏移</button><button onclick="mOut('qa_time',{op:'reset'})">复原</button></div><div id="mo"></div>` : need,
+    events: () => sid ? `<div class="row"><select id="eK"><option value="bi">BI 埋点</option><option value="bus">SDK 事件总线</option></select><input type="text" id="eG" class="grow" placeholder="正则过滤"></div>
+      <div class="row"><button class="primary" onclick="mEv('start')">开始旁听</button><button onclick="mEv('since')">取新增</button><button onclick="mEv('stop')">停止</button><input type="number" id="eS" value="10" style="width:56px">秒<button onclick="mEv('watch')">收集 N 秒</button></div><div id="mo"></div>` : need,
+    storage: () => sid ? `<div class="row"><input type="text" id="sN" class="grow" placeholder="只看某个存档（可空）"><button class="primary" onclick="mSnap()">存快照</button><select id="sS">${(MS.snaps[sid] || []).map(x => `<option>${x}</option>`).join("") || "<option value=''>（无快照）</option>"}</select><button onclick="mDiff()">与快照对比</button></div><div id="mo"></div>` : need,
+    config: () => `<div class="row"><button class="primary" onclick="mTables()">列配置表</button><select id="cT" class="grow"></select></div><div class="row"><input type="text" id="cW" class="grow" placeholder='where，如 {"id":"1001"}'><input type="text" id="cF" placeholder="字段，逗号分隔"><input type="number" id="cL" value="50" style="width:60px"><button onclick="mRows()">查</button></div><div id="mo" style="overflow:auto"></div>`,
+    tools: () => `<div class="row"><select id="tSel" class="grow" onchange="mToolForm()">${META.tools.map(t => `<option value="${t.name}">${esc(t.title)}（${t.name}）${t.read_only ? "" : " ·写"}</option>`).join("")}</select></div><div id="tDesc" class="hint"></div><div id="tArgs"></div><div class="row"><button class="primary" onclick="mRunTool()">执行</button></div><div id="mo" class="out"></div>`,
+  };
+  P.innerHTML = H[MS.tab]();
+  if(MS.tab === "tools") mToolForm();
+}
+const mo = v => { const el = $("#mo"); if(el) el.innerHTML = `<pre>${esc(typeof v === "string" ? v : J(v))}</pre>`; };
+async function mOut(name, a={}, after){ const r = await tool(name, {session_id: MS.sid, ...a}); if(r.ok){ mo(r.result); if(after) mAfter(); } }
+async function mTree(target){
+  if(target !== undefined) $("#tT").value = target;
+  const a = {session_id: MS.sid, depth: +$("#tD").value || 3, active_only: $("#tA").checked}; if($("#tT").value) a.target = $("#tT").value;
+  const r = await tool("ui_tree", a); if(!r.ok) return; MS.tree = r.result.nodes || []; mTreeRender();
+  if(r.result.truncated) toast("节点太多被截断了：填父节点路径缩小范围");
+}
+function mTreeRender(){
+  const f = ($("#tF").value || "").toLowerCase(); const rows = MS.tree.filter(n => !f || String(n.path).toLowerCase().includes(f));
+  $("#mo").innerHTML = `<div class="hint">${rows.length} / ${MS.tree.length} 个节点；「点」＝走游戏 UI 事件点击，「展开」＝以它为父节点再列</div>` + rows.map(n => { const p = String(n.path ?? n);
+    return `<div class="node ${n.active === false ? "inactive" : ""}"><span class="p">${esc(p)}</span><button onclick="mClick(${jsq(p)})">点</button><button onclick="mTree(${jsq(p)})">展开</button></div>`; }).join("");
+}
+async function mClick(p){ const r = await tool("ui_click", {session_id: MS.sid, target: p}); if(r.ok){ toast("已点击 " + esc(p), "ok", 2500); mAfter(); } }
+async function mGm(){
+  const a = {session_id: MS.sid}; if($("#gG").value) a.grep = $("#gG").value;
+  const r = await tool("gm_list", a); if(!r.ok) return; MS.gms = r.result.items || [];
+  const cats = [...new Set(MS.gms.map(i => i.category))];
+  $("#mo").innerHTML = `<div class="hint">来源 ${esc(r.result.source)} · ${MS.gms.length} 项</div>` + cats.map(c => `<details open><summary><b>${esc(c)}</b></summary><table>${MS.gms.map((it, i) => [it, i]).filter(([it]) => it.category === c).map(([it, i]) => it.kind === "property"
+    ? `<tr><td>${esc(it.name)}</td><td class="mono hint">${esc(it.type)}</td><td><input type="text" id="gv${i}" value="${esc(it.value ?? "")}" style="width:110px"> <button onclick="mGmSet(${i})">赋值</button></td></tr>`
+    : `<tr><td>${esc(it.name)}</td><td class="hint">方法</td><td><button class="primary" onclick="mGmCall(${i})">调用</button></td></tr>`).join("")}</table></details>`).join("");
+}
+function mGmVal(it, raw){ const t = it.type || ""; if(/Int|Byte|Single|Double|Decimal/.test(t)) return Number(raw); if(t === "Boolean") return /^(true|1|是)$/i.test(raw); return raw; }
+async function mGmSet(i){ const it = MS.gms[i]; const r = await tool("gm", {session_id: MS.sid, category: it.category, name: it.name, value: mGmVal(it, $("#gv" + i).value)}); if(r.ok) toast(`${esc(it.name)} 已赋值`, "ok", 2500); }
+async function mGmCall(i){ const it = MS.gms[i]; if(!confirm(`调用 GM 方法 ${it.category}/${it.name}？\n方法造成的数值变化不能自动撤销。`)) return; const r = await tool("gm", {session_id: MS.sid, category: it.category, name: it.name}); if(r.ok){ toast("已调用，结果多数在日志里", "ok"); mAfter(); } }
+async function mLogs(fromStart){
+  const a = {session_id: MS.sid, limit: 300}; if(fromStart) a.since = 0; if($("#lG")?.value) a.grep = $("#lG").value;
+  const r = await tool("logs_read", a, {quiet: true}); if(!r.ok) return; const box = $("#mo"); if(!box) return; if(fromStart) box.innerHTML = "";
+  for(const l of r.result.logs || []){ const lv = String(l.type || l.level || "").toLowerCase(); const d = document.createElement("div"); d.className = "log " + (/err|exception|assert/.test(lv) ? "err" : /warn/.test(lv) ? "warn" : ""); d.textContent = `#${l.seq ?? ""} ${l.type || l.level || ""} ${l.msg ?? JSON.stringify(l)}`; box.appendChild(d); }
+  $("#mPanel").scrollTop = $("#mPanel").scrollHeight;
+}
+async function mProbes(){ const a = {session_id: MS.sid}; if($("#pF").value) a.feature = $("#pF").value; const r = await tool("qa_probes", a); if(r.ok) $("#mo").innerHTML = `<table>${Object.entries(r.result.values || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("")}</table>`; }
+async function mTime(){ const v = $("#tS").value; if(v === "") return toast("填总偏移秒数", "bad"); if(!confirm(`把游戏服务器时间设为 真实时间 + ${v} 秒？关会话会自动复原。`)) return; mOut("qa_time", {op: "shift", seconds: +v}); }
+async function mEv(op){
+  const a = {session_id: MS.sid, kind: $("#eK").value, op}; if($("#eG").value) a.grep = $("#eG").value; if(op === "watch") a.seconds = +$("#eS").value || 10;
+  const r = await tool("qa_events", a); if(!r.ok) return; if(!r.result.events) return toast(esc(op) + " 完成", "ok", 2500);
+  $("#mo").innerHTML = `<div class="hint">${r.result.count} 条</div><table>${r.result.events.map(e => `<tr><td>${esc(e.name ?? e.event ?? "")}</td><td class="mono">${esc(JSON.stringify(e))}</td></tr>`).join("")}</table>`;
+}
+async function mSnap(){ const a = {session_id: MS.sid, op: "snapshot"}; if($("#sN").value) a.name = $("#sN").value; const r = await tool("qa_storage", a); if(!r.ok) return; (MS.snaps[MS.sid] = MS.snaps[MS.sid] || []).unshift(r.result.snapshot_id); mRenderTab(); toast("已存快照 " + esc(r.result.snapshot_id), "ok", 2500); }
+async function mDiff(){
+  const id = $("#sS").value; if(!id) return toast("先存快照", "bad"); const a = {session_id: MS.sid, op: "diff", snapshot_id: id}; if($("#sN").value) a.name = $("#sN").value;
+  const r = await tool("qa_storage", a); if(!r.ok) return; const x = r.result;
+  $("#mo").innerHTML = `<div class="hint">${x.count} 处变化</div>${x.numeric.length ? `<b>数值增减</b><table>${x.numeric.map(n => `<tr><td class="mono">${esc(n.path)}</td><td>${n.delta > 0 ? "+" : ""}${esc(n.delta)}</td></tr>`).join("")}</table>` : ""}<b>全部变化</b><table><tr><th>路径</th><th>旧</th><th>新</th></tr>${x.changes.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(JSON.stringify(c.old))}</td><td class="mono">${esc(JSON.stringify(c.new))}</td></tr>`).join("")}</table>`;
+}
+async function mTables(){ const r = await tool("config_table", {project: $("#mProject").value}); if(!r.ok) return; $("#cT").innerHTML = (r.result.tables || []).map(t => `<option value="${esc(t.name ?? t)}">${esc(t.name ?? t)}${t.rows != null ? "（" + t.rows + " 行）" : ""}</option>`).join(""); }
+async function mRows(){
+  const a = {project: $("#mProject").value, table: $("#cT").value, limit: +$("#cL").value || 50}; if(!a.table) return toast("先列配置表并选一张", "bad");
+  if($("#cW").value){ try{ a.where = JSON.parse($("#cW").value); }catch(e){ return toast("where 不是合法 JSON", "bad"); } }
+  if($("#cF").value) a.fields = $("#cF").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  const r = await tool("config_table", a); if(!r.ok) return; const rows = r.result.rows || [];
+  if(!rows.length || typeof rows[0] !== "object") return mo(r.result);
+  const cols = [...new Set(rows.flatMap(Object.keys))];
+  $("#mo").innerHTML = `<table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>${rows.map(rw => `<tr>${cols.map(c => `<td class="mono">${esc(typeof rw[c] === "object" ? JSON.stringify(rw[c]) : rw[c])}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+function mToolForm(){
+  const t = META.tools.find(x => x.name === $("#tSel").value); if(!t) return; $("#tDesc").textContent = t.description;
+  const props = t.schema.properties || {}, req = t.schema.required || [];
+  $("#tArgs").innerHTML = Object.entries(props).filter(([k]) => k !== "session_id").map(([k, p]) => {
+    let inp;
+    if(p.enum) inp = `<select data-k="${k}" data-t="string">${req.includes(k) ? "" : "<option value=''>（默认）</option>"}${p.enum.map(v => `<option>${esc(v)}</option>`).join("")}</select>`;
+    else if(p.type === "boolean") inp = `<select data-k="${k}" data-t="boolean"><option value="">（默认）</option><option>true</option><option>false</option></select>`;
+    else if(p.type === "object" || p.type === "array" || !p.type) inp = `<input type="text" class="grow" data-k="${k}" data-t="json" placeholder="JSON">`;
+    else inp = `<input class="grow" type="${p.type === "string" ? "text" : "number"}" data-k="${k}" data-t="${p.type}">`;
+    return `<div class="row"><span class="mono" style="min-width:110px">${esc(k)}${req.includes(k) ? " *" : ""}</span>${inp}<span class="hint" style="flex-basis:100%">${esc(p.description || "")}</span></div>`;
+  }).join("") || `<div class="hint">没有参数</div>`;
+}
+async function mRunTool(){
+  const t = META.tools.find(x => x.name === $("#tSel").value), a = {};
+  if((t.schema.required || []).includes("session_id")){ if(!mNeed()) return; a.session_id = MS.sid; }
+  for(const el of $$("#tArgs [data-k]")){ const v = el.value; if(v === "") continue; const ty = el.dataset.t;
+    try{ a[el.dataset.k] = ty === "json" ? JSON.parse(v) : ty === "boolean" ? v === "true" : (ty === "number" || ty === "integer") ? Number(v) : v; }catch(e){ return toast(`${esc(el.dataset.k)} 不是合法 JSON`, "bad"); } }
+  if(!t.read_only && !confirm(`执行「${t.title}」？参数：\n${J(a)}`)) return;
+  const r = await tool(t.name, a);
+  if(r.image){ $("#mo").innerHTML = `<img src="${r.image}" style="max-width:100%">`; return; }
+  mo(r.ok ? r.result : r);
+}
+
+/* ======================================================== 设置 */
+const SETTABS = [["global","全局设置"],["profiles","项目配置"],["features","功能说明书"],["repos","配置仓库"],["mcp","MCP 接入"]];
+function showSettings(sub){
+  $("#v-settings").innerHTML = `<div class="setgrid"><div class="card sidenav">${SETTABS.map(([k, n]) => `<a href="#settings/${k}" class="${k === sub ? "on" : ""}">${n}</a>`).join("")}
+      <div class="hint" style="padding:10px">这里的设置对之后新开的 AI 会话同样生效：AI 的 MCP 进程和控制台读的是同一份配置文件。</div></div><div id="setBody"></div></div>`;
+  ({global: setGlobal, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub] ? ({global: setGlobal, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub]() : setGlobal();
+}
+async function setGlobal(){
+  const r = await GET("/api/settings"); if(!r.ok) return;
+  const SRC = {env:["环境变量","warn"], file:["已保存","ok"], default:["默认值","gray"]};
+  $("#setBody").innerHTML = `<div class="card"><h2>全局设置<span class="sp"></span><span class="hint mono">${esc(r.path)}</span></h2>
+    ${r.items.map(it => { const v = it.value, dis = it.source === "env" ? "disabled" : "";
+      let inp;
+      if(it.type === "paths") inp = `<textarea rows="3" data-k="${it.key}" ${dis} placeholder="每行一个目录">${esc((v || []).join("\n"))}</textarea>`;
+      else if(it.type === "bool") inp = `<label><input type="checkbox" data-k="${it.key}" ${v ? "checked" : ""} ${dis}>开启</label>`;
+      else inp = `<input type="${it.type === "int" || it.type === "float" ? "number" : "text"}" step="${it.type === "float" ? "0.5" : "1"}" data-k="${it.key}" value="${esc(v ?? "")}" ${dis} placeholder="${esc(it.default === "" ? "留空 = 默认" : it.default)}">`;
+      return `<div class="field"><div><div class="fl">${esc(it.title)}</div><div class="fd mono">${esc(it.key)} · ${esc(it.env)}</div></div>
+        <div>${inp}<div class="fd" style="margin-top:4px">${esc(it.desc)}</div><div class="row" style="margin:4px 0 0"><span class="pill ${SRC[it.source][1]}">${SRC[it.source][0]}</span><span class="hint">生效：${esc(it.applies)}</span>${it.source === "env" ? `<span class="hint">被环境变量 ${esc(it.env)} 覆盖，这里改不了</span>` : ""}${it.source === "file" ? `<button class="link" onclick="resetSetting('${it.key}')">恢复默认</button>` : ""}</div></div></div>`; }).join("")}
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="saveGlobal()">保存</button><span class="hint">保存在 ${esc(r.home)} 下，AI 的 MCP 进程和命令行也读这份。</span></div></div>`;
+}
+async function saveGlobal(){
+  const vals = {};
+  $$("#setBody [data-k]").forEach(el => { if(el.disabled) return; const k = el.dataset.k; vals[k] = el.type === "checkbox" ? el.checked : el.tagName === "TEXTAREA" ? el.value.split("\n").map(s => s.trim()).filter(Boolean) : el.value; });
+  const r = await POST("/api/settings", {values: vals}); if(r.ok){ toast("已保存", "ok", 2500); setGlobal(); }
+}
+async function resetSetting(k){ const r = await POST("/api/settings", {values: {[k]: null}}); if(r.ok){ toast("已恢复默认", "ok", 2500); setGlobal(); } }
+
+const PE = {path: null, mode: "form", obj: null};
+async function setProfiles(){
+  const r = await GET("/api/profiles"); if(!r.ok) return;
+  const groups = {}; r.files.forEach(f => (groups[f.repo || f.dir] = groups[f.repo || f.dir] || []).push(f));
+  $("#setBody").innerHTML = `<div class="grid" style="grid-template-columns:280px 1fr;align-items:start">
+    <div class="card"><h2>配置文件</h2>${Object.entries(groups).map(([g, fs]) => `<div class="hint mono" style="margin:8px 0 4px;word-break:break-all">${esc(g)}</div><div class="list">${fs.map(f => `<div class="item ${f.path === PE.path ? "sel" : ""}" onclick="openProfile(${jsq(f.path)})"><div class="t">${esc(f.name)}${f.package ? "" : ' <span class="pill gray">框架层</span>'}</div><div class="hint">${esc(f.package || (f.layer ? "第 " + f.layer + " 层" : ""))}${f.extends ? " · 继承 " + esc([].concat(f.extends).join(",")) : ""}</div>${f.error ? `<div style="color:var(--bad)">${esc(f.error)}</div>` : ""}</div>`).join("")}</div>`).join("")}</div>
+    <div class="card" id="peBody"><div class="empty">选左边一个配置文件</div></div></div>`;
+  if(PE.path) openProfile(PE.path);
+}
+async function openProfile(path){
+  PE.path = path; $$("#setBody .item").forEach(el => el.classList.toggle("sel", el.getAttribute("onclick").includes(JSON.stringify(path))));
+  const r = await GET("/api/profile?path=" + encodeURIComponent(path)); if(!r.ok) return;
+  try{ PE.obj = JSON.parse(r.text); }catch(e){ PE.obj = null; PE.mode = "json"; }
+  PE.text = r.text; PE.merged = r.merged; PE.mergeErr = r.merge_error; renderProfile();
+}
+function renderProfile(){
+  const b = $("#peBody"); const o = PE.obj;
+  b.innerHTML = `<h2>${esc(base(PE.path))}<span class="seg"><button class="${PE.mode === "form" ? "on" : ""}" onclick="peSync();PE.mode='form';renderProfile()" ${o ? "" : "disabled"}>表单</button><button class="${PE.mode === "json" ? "on" : ""}" onclick="peSync();PE.mode='json';renderProfile()">JSON</button></span><span class="sp"></span><span class="hint mono" style="word-break:break-all">${esc(PE.path)}</span></h2>
+    ${PE.mergeErr ? `<div class="toast bad" style="box-shadow:none;margin-bottom:8px">合并 extends 失败：${esc(PE.mergeErr)}</div>` : ""}
+    <div id="peEdit"></div>
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="saveProfile()">校验并保存</button><span class="hint">保存前会检查 JSON 与 extends 合并；原文件自动备份到 ~/.device-qa/backups/。配置在配置仓库里时，改完记得在仓库提交。</span></div>
+    <details style="margin-top:10px"><summary class="hint">合并 extends 之后的完整配置（只读）</summary><div class="out" style="max-height:400px"><pre>${esc(J(PE.merged))}</pre></div></details>`;
+  const e = $("#peEdit");
+  if(PE.mode === "json" || !o){ e.innerHTML = `<textarea id="peText" rows="28" spellcheck="false">${esc(PE.text)}</textarea>`; return; }
+  e.innerHTML = Object.keys(o).filter(k => !k.endsWith("_doc")).map(k => { const v = o[k], doc = o[k + "_doc"] || (v && typeof v === "object" && !Array.isArray(v) ? v.doc : "");
+    let inp;
+    if(typeof v === "boolean") inp = `<label><input type="checkbox" data-pk="${esc(k)}" data-pt="bool" ${v ? "checked" : ""}>开启</label>`;
+    else if(typeof v === "number") inp = `<input type="number" data-pk="${esc(k)}" data-pt="num" value="${v}">`;
+    else if(typeof v === "string") inp = v.length > 80 ? `<textarea rows="3" data-pk="${esc(k)}" data-pt="str" style="font-family:inherit">${esc(v)}</textarea>` : `<input type="text" data-pk="${esc(k)}" data-pt="str" value="${esc(v)}">`;
+    else if(Array.isArray(v) && v.every(x => typeof x === "string")) inp = `<textarea rows="${Math.min(8, v.length + 1)}" data-pk="${esc(k)}" data-pt="lines" placeholder="每行一项">${esc(v.join("\n"))}</textarea>`;
+    else inp = `<textarea rows="${Math.min(14, J(v).split("\n").length + 1)}" data-pk="${esc(k)}" data-pt="json" spellcheck="false">${esc(J(v))}</textarea>`;
+    return `<div class="field"><div><div class="fl">${esc(k)}</div></div><div>${inp}${doc ? `<div class="fd" style="margin-top:4px">${esc(doc)}</div>` : ""}</div></div>`; }).join("");
+}
+function peSync(){
+  if(PE.mode === "json"){ const t = $("#peText"); if(t){ PE.text = t.value; try{ PE.obj = JSON.parse(t.value); }catch(e){ toast("JSON 有语法错误，先修好再切到表单", "bad"); throw e; } } return; }
+  if(!PE.obj) return;
+  for(const el of $$("#peEdit [data-pk]")){ const k = el.dataset.pk, t = el.dataset.pt;
+    if(t === "bool") PE.obj[k] = el.checked; else if(t === "num") PE.obj[k] = Number(el.value); else if(t === "str") PE.obj[k] = el.value;
+    else if(t === "lines") PE.obj[k] = el.value.split("\n").map(s => s.trim()).filter(Boolean);
+    else { try{ PE.obj[k] = JSON.parse(el.value); }catch(e){ toast(`${esc(k)} 不是合法 JSON`, "bad"); throw e; } } }
+  PE.text = JSON.stringify(PE.obj, null, 2) + "\n";
+}
+async function saveProfile(){
+  try{ peSync(); }catch(e){ return; }
+  const r = await POST("/api/profile", {path: PE.path, text: PE.text}); if(r.ok){ toast("已保存" + (r.backup ? "，原文件已备份" : ""), "ok"); openProfile(PE.path); }
+}
+
+const FE = {project: "", name: ""};
+async function setFeatures(){
+  const pr = await GET("/api/profiles"); if(!pr.ok) return;
+  const projs = (pr.projects || []).filter(p => !p.error).map(p => p.name);
+  FE.project = FE.project || localStorage.getItem("dqa.project") || projs[0] || "";
+  const r = await GET("/api/features?project=" + encodeURIComponent(FE.project)); if(!r.ok) return;
+  $("#setBody").innerHTML = `<div class="grid" style="grid-template-columns:300px 1fr;align-items:start">
+    <div class="card"><h2>功能说明书<span class="sp"></span><button onclick="newFeature()">新建</button></h2>
+      <select style="width:100%;margin-bottom:8px" onchange="FE.project=this.value;FE.name='';setFeatures()">${projs.map(p => `<option ${p === FE.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <input type="text" placeholder="筛选" style="width:100%;margin-bottom:8px" oninput="$$('#feList .item').forEach(el=>el.style.display=el.textContent.toLowerCase().includes(this.value.toLowerCase())?'':'none')">
+      <div class="list" id="feList">${(r.features || []).map(f => `<div class="item ${f.name === FE.name ? "sel" : ""}" onclick="FE.name=${jsq(f.name)};openFeature()"><div class="t">${esc(f.title || f.name)}</div><div class="hint mono">${esc(f.name)}</div>
+        ${f.error ? `<div style="color:var(--bad)">${esc(f.error)}</div>` : `<div class="hint">已确认 ${f.confirmed} · 配置表 ${f.config} · 待确认 ${f.unconfirmed}</div>`}</div>`).join("") || `<div class="hint">还没有说明书</div>`}</div></div>
+    <div class="card" id="feBody"><div class="empty">选左边一份说明书。<br>说明书是 AI 测新功能的依据：入口、造数方法、测试点和期望值；只有填了 confirmed_by 的期望能判通过 / 失败。</div></div></div>`;
+  if(FE.name) openFeature();
+}
+async function openFeature(){
+  $$("#feList .item").forEach(el => el.classList.toggle("sel", el.getAttribute("onclick").includes(JSON.stringify(FE.name))));
+  const r = await GET(`/api/feature?project=${encodeURIComponent(FE.project)}&name=${encodeURIComponent(FE.name)}`); if(!r.ok) return;
+  let obj = null; try{ obj = JSON.parse(r.text); }catch(e){}
+  const tps = obj?.test_points || [];
+  $("#feBody").innerHTML = `<h2>${esc(FE.name)}<span class="sp"></span><a href="#intel/${encodeURIComponent(FE.project)}/${encodeURIComponent(FE.name)}">在需求情报里查看</a></h2>
+    <div class="hint mono" style="margin-bottom:8px">${esc(r.path)}</div>
+    ${r.error ? `<div class="toast bad" style="box-shadow:none">${esc(r.error)}</div>` : ""}
+    ${tps.length ? `<h3 style="font-size:13px;margin:6px 0">测试点确认（填确认人 = 这条期望可以判通过 / 失败）</h3><table><tr><th>测试点</th><th>期望</th><th style="width:160px">确认人</th></tr>${tps.map((t, i) => `<tr><td><b>${esc(t.title)}</b><div class="hint mono">${esc(t.id)}</div></td><td>${renderVal(t.expect)}</td><td><input type="text" data-tp="${i}" value="${esc(t.confirmed_by || "")}" placeholder="策划 / QA 名字" style="width:100%"></td></tr>`).join("")}</table>
+      <div class="row"><button onclick="confirmTps()">保存确认人</button></div>` : ""}
+    <h3 style="font-size:13px;margin:14px 0 6px">完整 JSON</h3><textarea id="feText" rows="24" spellcheck="false">${esc(r.text)}</textarea>
+    <div class="row"><button class="primary" onclick="saveFeature()">校验并保存</button><span class="hint">原文件自动备份；保存后会检查引用的配置表、字段是否存在。</span></div>`;
+  FE.obj = obj;
+}
+async function confirmTps(){
+  if(!FE.obj) return toast("JSON 有语法错误，先在下面修好", "bad");
+  $$("#feBody [data-tp]").forEach(el => { const t = FE.obj.test_points[+el.dataset.tp]; if(el.value.trim()) t.confirmed_by = el.value.trim(); else delete t.confirmed_by; });
+  $("#feText").value = JSON.stringify(FE.obj, null, 2) + "\n"; saveFeature();
+}
+async function saveFeature(){
+  const r = await POST("/api/feature", {project: FE.project, name: FE.name, text: $("#feText").value});
+  if(r.ok){ toast(`已保存。已确认 ${r.confirmed ?? "-"} · 待确认 ${r.unconfirmed ?? "-"}` + ((r.config_warnings || []).length ? `<br>配置表引用问题：${esc(r.config_warnings.join("；"))}` : "") + (r.warning ? "<br>" + esc(r.warning) : ""), (r.config_warnings || []).length || r.warning ? "bad" : "ok", 8000); setFeatures(); }
+}
+async function newFeature(){
+  const name = prompt("新功能说明书的名字（英文、数字、下划线，如 daily_chest）"); if(!name) return;
+  const tpl = {name, title: "", status: "draft", doc: "", entry: {value: "", source: "", confirmed_by: ""}, open_condition: {value: "", source: "", confirmed_by: ""}, setup: {value: []}, test_points: []};
+  const r = await POST("/api/feature", {project: FE.project, name, text: JSON.stringify(tpl), create: true}); if(r.ok){ FE.name = name; toast("已创建", "ok"); setFeatures(); }
+}
+async function setRepos(){
+  const r = await GET("/api/repos"); if(!r.ok) return;
+  $("#setBody").innerHTML = `<div class="card"><h2>配置仓库<span class="sp"></span><button class="primary" onclick="pullRepos()">全部拉取更新</button></h2>
+    <div class="hint" style="margin-bottom:8px">多项目共用的配置（项目配置 + 功能说明书 + 配置表）。默认目录 ${esc(r.home)} 下的仓库自动发现；其他位置在「全局设置 → 额外的配置仓库」里加。</div>
+    ${r.repos.length ? r.repos.map(x => `<div class="field"><div><div class="fl" style="word-break:break-all">${esc(base(x.repo))}</div><div class="fd mono" style="word-break:break-all">${esc(x.repo)}</div></div>
+      <div><div class="kv"><div>当前提交</div><div>${esc(x.head || "-")} ${esc(x.head_time || "")}</div><div>上次拉取</div><div>${esc(x.last_pull || "无记录")}</div>
+      ${x.behind ? `<div>落后远端</div><div style="color:var(--warn)">${esc(x.behind)} 个提交</div>` : ""}${x.local_changes ? `<div>本地改动</div><div>${esc(x.local_changes)} 处</div>` : ""}
+      ${x.version ? `<div>配置表导出自</div><div>${Object.entries(x.version).filter(([, v]) => v && typeof v === "object").map(([p, v]) => `${esc(p)}：${esc(v.ref || "")} ${esc(String(v.commit || "").slice(0, 10))}`).join("<br>")}</div>` : ""}</div>
+      ${x.stale ? `<div class="pill warn" style="margin-top:6px">⚠ ${esc(x.stale)}</div>` : ""}<div class="row"><button onclick="pullRepos(${jsq(x.repo)})">拉取更新</button></div></div></div>`).join("") : `<div class="empty">没有配置仓库</div>`}</div>`;
+}
+async function pullRepos(repo){ const r = await POST("/api/repos/pull", repo ? {repo} : {}); if(r.ok){ toast(r.results.map(x => (x.ok ? "✓ " : "✗ ") + esc(base(x.repo)) + "：" + esc(x.message)).join("<br>"), r.results.every(x => x.ok) ? "ok" : "bad", 9000); setRepos(); } }
+async function setMcp(){
+  const r = await GET("/api/mcp"); if(!r.ok) return;
+  const AG = {registered:["已注册","ok"], not_registered:["未注册","gray"], missing:["没装这个 Agent","gray"]};
+  $("#setBody").innerHTML = `<div class="card"><h2>MCP 接入（任何支持 MCP 的 Agent 都能用）</h2>
+    <div class="hint">device-qa 是标准的 MCP stdio 服务，不绑定任何 Agent。把下面的配置加进你用的 Agent（Claude Code、Codex、Cursor……）即可；AI 的每一步操作都会出现在监控室。</div>
+    <div class="field"><div class="fl">启动命令</div><div><div class="out mono">${esc(r.command)}</div><div class="row"><button onclick="navigator.clipboard.writeText(${jsq(r.command)});toast('已复制','ok',1500)">复制</button></div></div></div>
+    <div class="field"><div class="fl">通用配置（mcpServers 格式）</div><div><div class="out"><pre>${esc(J(r.config))}</pre></div>
+      <div class="row"><button onclick="navigator.clipboard.writeText(${jsq(J(r.config))});toast('已复制','ok',1500)">复制</button><button onclick="writeMcp()">写入 ${esc(r.config_path)}</button>${r.config_exists ? '<span class="pill ok">已生成</span>' : ""}</div>
+      <div class="fd">Agent 不在项目仓库目录里启动服务时，在配置里加 "env": {"DEVICE_QA_PROFILES": "&lt;配置目录&gt;"}，或用配置仓库。</div></div></div>
+    <div class="field"><div class="fl">命令行注册（可选）</div><div>${Object.entries(r.agents).map(([a, st]) => `<div class="row"><b style="width:70px">${esc(a)}</b><span class="pill ${(AG[st] || ["", "bad"])[1]}">${esc((AG[st] || [st])[0])}</span>${st !== "missing" ? `<button onclick="regMcp('${a}', ${st === "registered"})">${st === "registered" ? "重新注册到本工具" : "注册"}</button>` : ""}</div>`).join("")}
+      <div class="fd">只是便利：用该 Agent 自己的命令行把 device-qa 注册成用户级 MCP 服务。</div></div></div></div>`;
+}
+async function writeMcp(){ const r = await POST("/api/mcp/write"); if(r.ok){ toast("已写入 " + esc(r.path), "ok"); setMcp(); } }
+async function regMcp(a, force){ if(!confirm(`用 ${a} 的命令行把 device-qa 注册为 MCP 服务？`)) return; const r = await POST("/api/mcp/register", {agent: a, force}); if(r.ok){ toast(esc(r.message), r.message.startsWith("✓") ? "ok" : "bad", 8000); setMcp(); } }
+
+/* ======================================================== 手册 */
+async function showGuide(){
+  const el = $("#v-guide");
+  el.innerHTML = `<div class="grid" style="grid-template-columns:220px 1fr;align-items:start"><div class="card sidenav" id="gdNav"></div><div class="card"><div id="gdBody" class="out" style="background:none;padding:0"></div></div></div>`;
+  const d = await tool("guide", {topic: "docs"}, {quiet: true});
+  const TN = {overview:"标准流程", safety:"安全红线", coords:"坐标约定", gm:"GM 用法", feature_test:"测新功能", errors:"错误码与处理", report:"报告要素"};
+  $("#gdNav").innerHTML = META.guide_topics.map(t => `<a href="javascript:void 0" onclick="gd(${jsq(t)}, this)">${esc(TN[t] || t)}</a>`).join("") + `<div class="hint" style="padding:8px 10px 2px">完整手册</div>` + ((d.ok && d.result.docs) || []).map(f => `<a href="javascript:void 0" onclick="gd(${jsq("doc:" + f)}, this)">${esc(f.replace(/\.md$/, ""))}</a>`).join("");
+  gd("overview", $("#gdNav a"));
+}
+async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x === a)); const r = await tool("guide", {topic: t}); if(r.ok) $("#gdBody").innerHTML = `<pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7">${esc(r.result.text || J(r.result))}</pre>`; }
+
+/* ======================================================== 启动 */
+(async function init(){
+  const r = await GET("/api/meta"); if(!r.ok) return; META = r;
+  $("#ver").textContent = `v${META.version} · ${/^win/.test(META.platform) ? "Windows" : META.platform === "darwin" ? "macOS" : META.platform}`;
+  route();
+  setInterval(async () => { if(location.hash.startsWith("#monitor") || !location.hash || document.visibilityState !== "visible") return;
+    const m = await fetch("/api/monitor").then(x => x.json()).catch(() => null); if(!m?.ok) return; MONDATA = m; const n = m.stats.running;
+    $("#liveBadge").className = "pill " + (n ? "ok" : "gray"); $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : "没有进行中的会话"; }, 6000);
+})();

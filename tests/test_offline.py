@@ -419,7 +419,7 @@ class TestDiscoverability(unittest.TestCase):
     def test_every_tool_documented(self):
         import mcp_server as M
         tools = M.tools_list()
-        self.assertLessEqual(len(tools), 32, "工具数量控制在 30 个左右")
+        self.assertLessEqual(len(tools), 34, "工具数量控制在 30 个左右（qa_record 加入后 33 个）")
         for t in tools:
             self.assertRegex(t["name"], r"^(session|device|project|guide|bridge|ui|logs|gm|shot|sys|app|qa|feature|config)(_|$)", t["name"])
             self.assertGreater(len(t["description"]), 20, t["name"])
@@ -810,6 +810,140 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(c.getresponse().status, 415)
         st, _ = self.req("GET", "/api/file?path=" + os.path.abspath(__file__))
         self.assertEqual(st, 404)   # 会话产物目录之外的文件不给读
+
+
+class TestControlRoom(unittest.TestCase):
+    """控制台 = AI 测试的控制室 + 监控室：AI 的每一步实时落盘，监控 / 回放 / 台账 / 需求情报 / 设置都能读到。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import console
+        import mcp_server as M
+        from http.server import ThreadingHTTPServer
+        cls.M = M
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), console.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.orig = S.Session._make_device
+        S.Session._make_device = lambda self: FakeDevice(self.serial)
+
+    @classmethod
+    def tearDownClass(cls):
+        S.Session._make_device = cls.orig
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def req(self, method, path, body=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"} if body is not None else {})
+        r = c.getresponse(); data = r.read(); c.close()
+        return r.status, data
+
+    def get(self, path):
+        st, data = self.req("GET", path)
+        return st, json.loads(data)
+
+    def post(self, path, body):
+        st, data = self.req("POST", path, body)
+        return st, json.loads(data)
+
+    def ai(self, name, **a):
+        """模拟 AI 经 MCP 调工具（不经过控制台）。"""
+        r = self.M.call_tool(name, a)
+        return json.loads(r["content"][-1]["text"])
+
+    def test_ai_session_monitored_and_ledger(self):
+        self.M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "some-agent", "version": "9"}}})
+        o = self.ai("session_open", project="demo", serial="devRoom", launch=False, test_account=True)
+        sid = o["session_id"]
+        self.ai("ui_state", session_id=sid)
+        self.ai("qa_record", session_id=sid, title="x", verdict="maybe")              # 失败的调用也要记下来
+        r = self.ai("qa_record", session_id=sid, id="tp1", title="入口可见", verdict="fail", feature="sample",
+                    expected="第 10 关出现入口", actual="没出现", basis="confirmed:策划甲", steps=["GM 设到第 10 关"])
+        self.assertEqual(r["summary"], {"fail": 1})
+        self.ai("qa_record", session_id=sid, id="tp2", title="奖励", verdict="pass")
+        # 进行中：监控室能看到，且执行者是 MCP 客户端的名字
+        st, m = self.get("/api/monitor")
+        me = next(x for x in m["sessions"] if x["session_id"] == sid)
+        self.assertEqual((me["state"], me["agent"]["name"], me["results"]["fail"]), ("running", "some-agent", 1))
+        self.assertIn("some-agent", [a["name"] for a in m["agents"]])
+        st, d = self.get(f"/api/session?id={sid}")
+        tools = [e["tool"] for e in d["events"]]
+        self.assertEqual(tools[:2], ["session_open", "ui_state"])
+        bad = next(e for e in d["events"] if e["tool"] == "qa_record")
+        self.assertFalse(bad["ok"]); self.assertTrue(bad["error"]["hint"])
+        self.assertTrue(d["flow"])                                                    # 桥命令流水边做边写
+        st, d2 = self.get(f"/api/session?id={sid}&since={d['events_next']}")
+        self.assertEqual(d2["events"], [])                                            # 增量读
+        self.ai("session_close", session_id=sid)
+        st, d = self.get(f"/api/session?id={sid}")
+        self.assertEqual(d["meta"]["state"], "closed")
+        self.assertEqual(d["events"][-1]["tool"], "session_close")
+        self.assertIn("restored", d["meta"]["close"])
+        # 台账
+        st, lg = self.get("/api/ledger?project=demo")
+        row = next(x for x in lg["rows"] if x["uid"] == f"{sid}/tp1")
+        self.assertEqual((row["verdict"], row["issue"]["status"], row["agent"]), ("fail", "open", "some-agent"))
+        self.assertGreaterEqual(lg["stats"]["overall"]["counts"]["fail"], 1)
+        self.assertIn("demo", [x["key"] for x in lg["stats"]["dims"]["project"]["items"]])
+        from urllib.parse import quote
+        st, lg2 = self.get("/api/ledger?verdict=fail,mismatch&text=" + quote("入口"))
+        self.assertTrue(all(x["verdict"] in ("fail", "mismatch") for x in lg2["rows"]))
+        st, r = self.post("/api/ledger/issue", {"uid": f"{sid}/tp1", "status": "filed", "jira": "DEMO-1"})
+        self.assertEqual((st, r["status"], r["jira"]), (200, "filed", "DEMO-1"))
+        st, r = self.post("/api/ledger/issue", {"uid": f"{sid}/tp1", "status": "nope"})
+        self.assertEqual(st, 400)
+        st, csv_bytes = self.req("GET", "/api/ledger.csv?project=demo")
+        text = csv_bytes.decode("utf-8")
+        self.assertTrue(text.startswith("\ufeff")); self.assertIn("入口可见", text); self.assertIn("DEMO-1", text)
+        # 需求情报：说明书测试点和台账覆盖对上
+        st, it = self.get("/api/intel?project=demo")
+        self.assertEqual(st, 200); self.assertIn("totals", it)
+
+    def test_settings_roundtrip(self):
+        st, r = self.post("/api/settings", {"values": {"port_base": 80}})
+        self.assertEqual(st, 400)
+        st, r = self.post("/api/settings", {"values": {"lease_hours": 6, "default_project": "demo"}})
+        self.assertEqual(st, 200)
+        items = {x["key"]: x for x in r["items"]}
+        self.assertEqual((items["lease_hours"]["value"], items["lease_hours"]["source"]), (6.0, "file"))
+        self.assertEqual(items["profiles"]["source"], "env")                          # 环境变量优先
+        import settings as SET
+        self.assertEqual(SET.get("default_project"), "demo")
+        self.post("/api/settings", {"values": {"lease_hours": None, "default_project": None}})
+        self.assertEqual(SET.get("lease_hours"), 4.0)
+
+    def test_profile_and_feature_edit(self):
+        import shutil as sh
+        d = os.path.join(TMP, "edit_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            st, r = self.get("/api/profiles")
+            path = next(f["path"] for f in r["files"] if f["name"] == "demo")
+            st, p = self.get("/api/profile?path=" + path)
+            obj = json.loads(p["text"])
+            st, r = self.post("/api/profile", {"path": path, "text": json.dumps({**obj, "extends": ["nope-missing"]})})
+            self.assertEqual(st, 400)                                                 # extends 解析不了：拒绝保存，原文件不动
+            self.assertEqual(json.loads(open(path, encoding="utf-8").read()), obj)
+            st, r = self.post("/api/profile", {"path": path, "text": json.dumps({**obj, "allow_write": False})})
+            self.assertEqual(st, 200); self.assertTrue(os.path.exists(r["backup"]))
+            st, r = self.post("/api/profile", {"path": "/etc/hosts", "text": "{}"})
+            self.assertEqual(st, 403)                                                 # 只能改配置目录里的文件
+            st, r = self.post("/api/feature", {"project": "demo", "name": "new_one", "text": json.dumps({"title": "新功能"}), "create": True})
+            self.assertEqual(st, 200)
+            st, f = self.get("/api/feature?project=demo&name=new_one")
+            self.assertEqual(json.loads(f["text"])["title"], "新功能")
+            st, r = self.post("/api/feature", {"project": "demo", "name": "../evil", "text": "{}", "create": True})
+            self.assertEqual(st, 400)
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_lease_release_only_dead(self):
+        S.acquire_lease("devLease", "tok-live", "demo")                               # 本进程持有：仍然有效
+        st, r = self.post("/api/lease/release", {"serial": "devLease"})
+        self.assertEqual(st, 409)
+        S.release_lease("devLease", "tok-live")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,146 @@
+"""全局设置：环境变量 > $DEVICE_QA_HOME/settings.json（控制台里可视化编辑）> 默认值。
+
+AI 的 MCP 进程、命令行和控制台读同一份 settings.json，所以在控制台改的设置对之后新开的 AI 会话同样生效。
+DEVICE_QA_HOME 本身只能用环境变量指定（settings.json 就放在它下面）。
+"""
+import json
+import os
+import threading
+
+_lock = threading.Lock()
+_cache = {"mtime": None, "data": {}}
+
+# key: (环境变量, 类型, 默认值, 标题, 说明, 何时生效)
+SPEC = {
+    "profiles": ("DEVICE_QA_PROFILES", "paths", [], "额外的配置目录",
+                 "项目配置所在目录（profiles/），排在自动发现的目录前面。功能说明书在其下 features/<项目>/。", "立即"),
+    "profile_repos": ("DEVICE_QA_PROFILE_REPOS", "paths", [], "额外的配置仓库",
+                      "多项目共用的配置仓库根目录（扫描其中带 .device-qa-root 的 <项目>/profiles）。$DEVICE_QA_HOME/profile-repos/ 下的仓库总会被扫描。", "立即"),
+    "no_autodiscover": ("DEVICE_QA_NO_AUTODISCOVER", "bool", False, "不自动发现项目仓库里的配置",
+                        "默认会读当前 git 仓库的 Tools/device_qa/profiles/；打开后只用上面配置的目录。", "立即"),
+    "default_project": ("DEVICE_QA_PROJECT", "str", "", "默认项目", "命令行工具不带 --profile 时用的项目。", "立即"),
+    "docs": ("DEVICE_QA_DOCS", "paths", [], "额外的手册目录", "项目专属的速查手册，guide(topic='doc:…') 能读到。", "新开的 MCP 进程"),
+    "out_dir": ("DEVICE_QA_OUT", "path", "", "会话产物目录",
+                "截图、操作流水、测试结论存放处，监控室从这里读。留空 = $DEVICE_QA_HOME/out。", "新开的 MCP 进程与控制台"),
+    "port_base": ("DEVICE_QA_PORT_BASE", "int", 27200, "本地端口起点", "按设备分配的本地转发端口从这里开始（同一设备永远同一端口）。", "新开的 MCP 进程"),
+    "lease_hours": ("DEVICE_QA_LEASE_HOURS", "float", 4.0, "设备默认占用时长（小时）", "会话期间每次调用自动续租。", "新开的会话"),
+    "console_port": ("DEVICE_QA_CONSOLE_PORT", "int", 8765, "控制台端口", "可视化控制台监听的本机端口。", "重启控制台"),
+}
+
+
+def home():
+    return os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_HOME") or "~/.device-qa"))
+
+
+def path():
+    return os.path.join(home(), "settings.json")
+
+
+def _file():
+    p = path()
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        return {}
+    with _lock:
+        if _cache["mtime"] != (p, mt):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                data = {}
+            _cache.update(mtime=(p, mt), data=data if isinstance(data, dict) else {})
+        return _cache["data"]
+
+
+def _parse_env(kind, raw):
+    if kind == "paths":
+        return [x for x in raw.split(os.pathsep) if x]
+    if kind == "bool":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if kind == "int":
+        return int(raw)
+    if kind == "float":
+        return float(raw)
+    return raw
+
+
+def _coerce(kind, v):
+    if kind == "paths":
+        if isinstance(v, str):
+            v = [x for x in v.replace(os.pathsep, "\n").splitlines()]
+        return [os.path.expanduser(str(x).strip()) for x in (v or []) if str(x).strip()]
+    if kind == "bool":
+        return v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+    if kind == "int":
+        return int(v)
+    if kind == "float":
+        return float(v)
+    if kind == "path":
+        return os.path.expanduser(str(v or "").strip())
+    return str(v or "").strip()
+
+
+def source(key):
+    env = SPEC[key][0]
+    if os.environ.get(env, "") != "":
+        return "env"
+    return "file" if key in _file() else "default"
+
+
+def get(key):
+    env, kind, default = SPEC[key][:3]
+    raw = os.environ.get(env, "")
+    if raw != "":
+        try:
+            return _parse_env(kind, raw)
+        except ValueError:
+            return default
+    f = _file()
+    if key in f:
+        try:
+            return _coerce(kind, f[key])
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def describe():
+    """给控制台：每项的当前值、来源、文件里的值、默认值、说明。"""
+    f = _file()
+    out = []
+    for k, (env, kind, default, title, desc, when) in SPEC.items():
+        out.append({"key": k, "env": env, "type": kind, "title": title, "desc": desc, "applies": when,
+                    "value": get(k), "source": source(k), "file_value": f.get(k), "default": default,
+                    "env_value": os.environ.get(env) or None})
+    return {"path": path(), "home": home(), "items": out}
+
+
+def save(values):
+    """values：{key: 值}；值为 None 表示删除（回到默认）。只接受 SPEC 里的键，类型不对抛 ValueError。"""
+    cur = dict(_file())
+    for k, v in (values or {}).items():
+        if k not in SPEC:
+            raise ValueError(f"未知设置项 {k}")
+        if v is None or v == "" and SPEC[k][1] not in ("str", "path"):
+            cur.pop(k, None)
+            continue
+        try:
+            cur[k] = _coerce(SPEC[k][1], v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{SPEC[k][3]}（{k}）的值不对：{v!r}")
+        if k == "port_base" and not 1024 <= cur[k] <= 65000:
+            raise ValueError("本地端口起点要在 1024–65000 之间")
+        if k == "console_port" and not 1024 <= cur[k] <= 65535:
+            raise ValueError("控制台端口要在 1024–65535 之间")
+        if k == "lease_hours" and not 0 < cur[k] <= 72:
+            raise ValueError("占用时长要在 0–72 小时之间")
+    os.makedirs(home(), exist_ok=True)
+    p = path()
+    tmp = f"{p}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+    with _lock:
+        _cache["mtime"] = None
+    return describe()
