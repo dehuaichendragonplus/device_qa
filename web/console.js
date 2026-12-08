@@ -1589,7 +1589,7 @@ async function showReport(scope){
 }
 
 
-/* ======================================================== 测试任务：按项目归类的历史任务 + 各数据面板入口 */
+/* ======================================================== 测试任务：按项目 → 版本归类的历史任务 + 各数据面板入口 */
 const JL = {project: "", status: "", kind: "", version: "", text: "", data: null};
 async function showJobs(project){
   if(project !== undefined && project !== null) JL.project = project;
@@ -1638,7 +1638,18 @@ function renderJobs(){
     const act = g.filter(j => ["queued","running"].includes(j.status)).length;
     return `<div class="card" style="margin-bottom:12px"><h2>${esc(p)}<span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
         <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">功能库</a></span></h2>
-      <table><tr><th>任务</th><th>版本</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${g.map(j => jobRow(j)).join("")}</table></div>`; }).join("");
+      ${jlVersionGroups(p, g)}</div>`; }).join("");
+}
+// 项目卡片里再按版本分组：新版本在前，没挂版本的放最后
+const vcmp = (a, b) => { const x = String(a).split(/[.\-]/), y = String(b).split(/[.\-]/);
+  for(let i = 0; i < Math.max(x.length, y.length); i++){ const d = (parseInt(x[i]) || 0) - (parseInt(y[i]) || 0); if(d) return d; } return String(a).localeCompare(String(b)); };
+function jlVersionGroups(p, g){
+  const vs = {}; g.forEach(j => (vs[j.version || ""] = vs[j.version || ""] || []).push(j));
+  return Object.keys(vs).sort((a, b) => !a ? 1 : !b ? -1 : vcmp(b, a)).map(v => { const list = vs[v];
+    const act = list.filter(j => ["queued","running"].includes(j.status)).length, wait = list.filter(j => j.status === "waiting").length;
+    return `<div class="row" style="margin:14px 0 4px;gap:10px"><b style="font-size:14px">${v ? esc(v) : "未关联版本"}</b><span class="hint">${list.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}${wait ? ` · <span style="color:var(--warn)">待回归闭环 ${wait}</span>` : ""}</span>
+        ${v ? `<a class="hint" href="#versions/${encodeURIComponent(p)}/${encodeURIComponent(v)}">版本页 →</a>` : ""}</div>
+      <table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${list.map(j => jobRow(j, false)).join("")}</table>`; }).join("");
 }
 function jobRow(j, ver=true){
   const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = RUNK.includes(j.kind);
