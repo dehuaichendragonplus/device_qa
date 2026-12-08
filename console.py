@@ -582,7 +582,7 @@ def version_save(project, version, data, create=False):
         if create:
             raise ApiError(f"版本 {version} 已存在", 409)
         path = cur["path"]
-        keep = {k: cur[k] for k in ("merged_at", "merged_features", "merge_review") if cur.get(k)}   # 合入基础说明书的记录不随编辑丢
+        keep = {k: cur[k] for k in ("merged_at", "merged_features") if cur.get(k)}   # 合入基础说明书的记录不随编辑丢
     except FileNotFoundError:
         if not create:
             raise ApiError("没有这个版本", 404)
@@ -602,11 +602,6 @@ def version_save(project, version, data, create=False):
     tmp = _write_text(path, json.dumps(obj, ensure_ascii=False, indent=2))
     os.replace(tmp, path)
     out = {"saved": path, "backup": bak}
-    if obj["status"] in BM.AUTO_STATUS:   # 测试完成 / 已上线：有改动就送 AI 审核合入基础情报，不用 QA 手动确认
-        try:
-            out["auto_merge"] = J.auto_merge(project, version, by=f"版本状态改为「{P.VERSION_STATUS[obj['status']]}」")
-        except Exception as e:  # noqa: BLE001
-            out["auto_merge_error"] = str(e)
     return out
 
 
@@ -790,12 +785,15 @@ def merge_preview(project, version):
     return _jw(BM.preview, project, version)
 
 
+def base_progress(project, version):
+    _need(project, "项目名"); _need(version, "版本号")
+    return _jw(BM.progress, project, version)
+
+
 def merge_apply(b):
-    """人工兜底：AI 否决 / 审核失败后，人核实过可以强制合入。"""
+    """兜底：不看测试结论，整版合入（控制台不再提供按钮，日常由测试通过自动更新）。"""
     project, version = _need(b.get("project"), "项目名"), _need(b.get("version"), "版本号")
-    res = _jw(BM.apply, project, version, b.get("names") or None, "控制台（人工确认）")
-    _jw(BM.set_review, project, version, status="overridden", reason=b.get("reason") or "人工核实后合入", by="控制台")
-    return res
+    return _jw(BM.apply, project, version, b.get("names") or None)
 
 
 def job_create(b):
@@ -856,6 +854,7 @@ GET_ROUTES = {
     "/api/versions": lambda q: versions_list(_q1(q, "project")),
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
+    "/api/version/base": lambda q: base_progress(_q1(q, "project"), _q1(q, "version")),
     "/api/jira": lambda q: jira_status(),
     "/api/ledger/item": lambda q: ledger_item(_need(_q1(q, "uid"), "台账编号")),
     "/api/jira/draft": lambda q: _jf(JF.draft, _need(_q1(q, "uid"), "台账编号"), _q1(q, "role") or None),

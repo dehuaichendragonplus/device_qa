@@ -1268,7 +1268,7 @@ function renderVersion(){
       <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
       <span style="flex:1"></span>${(() => { const n = d.requirements.filter(q => ["inherit","base"].includes(q.brief)).map(q => q.name);
         return n.length ? `<button onclick='vtRefreshJob(${JSON.stringify(n).replace(/'/g, "&#39;")})' title="本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针">刷新沿用的情报（${n.length}）</button>` : ""; })()}
-      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="测试完成 / 上线后由 AI 审核并自动合入基础说明书，不用 QA 确认；点开看审核与合入记录">${mergeLabel(v)}</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+      ${d.requirements.some(q => q.brief === "version") ? `<button onclick="vtMerge()" title="AI 测试某个用例通过后，这个用例随即更新进基础说明书；需求的用例全部通过后规则字段也一并更新。点开预览">基础情报更新进度</button>` : ""}<button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
       <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">本版本台账</a></div>
       ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
     <div class="kpis">
@@ -1359,48 +1359,32 @@ async function vtRefreshJob(names){
   if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
-// 基础情报：版本测试完成 / 上线、或本版本 AI 任务收尾时，自动建「审核并合入基础情报」任务，AI 审核通过即合入，QA 不用确认；
-// 这里只读查看，AI 否决 / 审核失败时才给人兜底按钮
-const MG_CH = {added: ["新增", "ok"], changed: ["修改", "warn"], replaced: ["替换", "warn"], deprecated: ["废弃", "gray"], superseded: ["被取代", "gray"]};
-const MR_ST = {reviewing: ["AI 审核中", "warn"], approved: ["AI 审核通过", "ok"], rejected: ["AI 审核不通过", "bad"], overridden: ["人工确认合入", "ok"], failed: ["AI 未给结论", "bad"]};
-function mergeLabel(v){
-  const rv = v.merge_review || {};
-  if(rv.status === "reviewing") return "基础情报：AI 审核中";
-  if(rv.status === "rejected" || rv.status === "failed") return `⚠ 基础情报：${MR_ST[rv.status][0]}`;
-  return v.merged_at ? `基础情报已合入（${esc(v.merged_at)}）` : "基础情报：测试完成后 AI 审核合入";
-}
+// 基础情报随测试更新：AI 记某个用例通过 → 这个用例立即更新进基础说明书；需求的用例全部通过 → 规则字段也更新。这里只读预览
+const BP_ST = {updated: ["已更新", "ok"], pending: ["待测通过", "gray"], stale: ["通过后情报又改了，待重测", "warn"]};
 async function vtMerge(){
-  const r = await GET(`/api/version/merge?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
-  const todo = r.items.filter(i => !i.skip && (i.new_base || i.diffs.length)), skip = r.items.filter(i => i.skip);
-  const auto = (r.auto_status || []).includes(r.status), rv = r.merge_review || {};
-  const dl = ds => `<table><tr><th>类型</th><th>内容</th><th>变化</th><th>确认</th></tr>${ds.map(d => { const [cl, ck] = MG_CH[d.change] || [d.change, "gray"];
-      return `<tr><td>${d.what === "field" ? "字段" : d.what === "probe" ? "探针" : "用例"}</td><td><b class="mono">${esc(d.key)}</b>${d.title ? `<div class="hint">${esc(d.title)}</div>` : ""}${d.old_id ? `<div class="hint">替换原用例 ${esc(d.old_id)}</div>` : ""}${d.by ? `<div class="hint">由 ${esc(d.by)} 取代</div>` : ""}</td>
-        <td><span class="pill ${ck}">${cl}</span>${d.old !== undefined ? `<div class="hint wrapcell">原：${esc(d.old)}</div>` : ""}${d.new !== undefined ? `<div class="hint wrapcell">新：${esc(d.new)}</div>` : ""}</td><td class="hint">${esc(d.confirm || "")}</td></tr>`; }).join("")}</table>`;
-  const sameFp = rv.fp && rv.fp === r.fingerprint;
-  const review = rv.status ? `<div class="card" style="margin-bottom:10px"><h2>AI 审核<span class="pill ${MR_ST[rv.status]?.[1] || "gray"}">${esc(MR_ST[rv.status]?.[0] || rv.status)}</span>
-      ${rv.job ? `<a class="hint" href="#job/${encodeURIComponent(rv.job)}">任务 ${esc(rv.job)}</a>` : ""}<span class="hint">　${esc(rv.t || "")}</span></h2>
-      ${rv.reason ? `<div class="wrapcell">${esc(rv.reason)}</div>` : ""}${rv.status === "rejected" && !sameFp ? `<div class="hint">情报已改过，下次 AI 任务收尾或保存版本时会重新送审</div>` : ""}</div>` : "";
-  const state = !r.pending ? `<span class="pill ok">基础说明书已是最新</span>`
-    : !auto ? `<span class="pill gray">版本到「测试完成 / 已上线」时自动送 AI 审核合入，下面是届时要审的改动</span>`
-    : rv.status === "reviewing" && sameFp ? `<span class="pill warn">AI 正在审核下面这些改动</span>`
-    : `<span class="pill warn">有待合入的改动，下次 AI 任务收尾或保存版本时自动送审</span>`;
-  const chk = (r.checks || []).length ? `<div class="card" style="margin-bottom:10px"><h2>风险提示<span class="hint">　代码标出，交给 AI 判断</span></h2>${r.checks.map(c => `<div class="hint">· <b>${esc(c.feature)}</b>：${esc(c.note)}${c.keys?.length ? `（${esc(c.keys.join("、"))}）` : ""}</div>`).join("")}</div>` : "";
-  const manual = r.pending && auto && (rv.status === "rejected" || rv.status === "failed") && sameFp;
-  openDrawer(`基础情报合入：${VT.project} ${VT.version}`, `
-    <div class="hint" style="margin-bottom:8px">基础情报由测试流程自动维护：版本状态改为「测试完成 / 已上线」时、以及这个版本的 AI 任务收尾时，自动建「审核并合入基础情报」任务，
-      <b>AI Agent 对照需求文档 / 配置 / 代码审核差异，通过即合入，QA 不用确认</b>；AI 否决时写明原因，改好情报后自动重新送审。
-      值没变的保留原确认，值变了的沿用本版本的确认状态；被改写或删除的老用例标「已废弃」；每次合入记进基础说明书 history，git 可回退。${r.merged_at ? `上次合入：${esc(r.merged_at)}` : ""}</div>
-    <div style="margin-bottom:10px">${state}</div>
-    ${review}${chk}
-    ${todo.map(i => `<div class="card" style="margin-bottom:10px"><h2>${esc(i.title || i.name)}<span class="hint mono">　${esc(i.name)}</span>${i.new_base ? '<span class="pill ok">新功能，新建基础说明书</span>' : ""}${i.carried ? '<span class="pill gray">刷新过的沿用情报</span>' : ""}</h2>${i.new_base ? `<div class="hint">本版本新功能：整份情报成为基础说明书（${i.counts.fields} 个字段、${i.counts.test_points} 个用例）</div>` : dl(i.diffs)}</div>`).join("")}
-    ${r.others.map(o => `<div class="card" style="margin-bottom:10px"><h2>${esc(o.name)}<span class="hint">　其他功能里被本版本改写取代的用例</span></h2>${dl(o.diffs)}</div>`).join("")}
-    ${skip.length ? `<div class="hint">不合入：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
-    <div class="row" style="margin-top:12px">${manual ? `<button onclick="vtMergeForce()" title="AI 否决或没给结论时的兜底：人核实过否决理由不成立后强制合入">人工核实后合入</button>` : ""}<button onclick="closeDrawer()">关闭</button></div>`, true);
-}
-async function vtMergeForce(){
-  const reason = prompt("AI 否决了这份改动。写一句为什么仍要合入（记进审核记录）："); if(!reason) return;
-  const r = await POST("/api/version/merge", {project: VT.project, version: VT.version, reason}); if(!r.ok) return;
-  toast(`已合入 ${r.merged.length} 个需求`, "ok", 5000); closeDrawer(); loadVersion(true);
+  const r = await GET(`/api/version/base?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
+  const t = r.totals, todo = r.items.filter(i => !i.skip), skip = r.items.filter(i => i.skip);
+  const pct = t.test_points ? Math.round(t.updated * 100 / t.test_points) : 0;
+  const card = i => {
+    const fields = i.fields_merged ? `<span class="pill ok">规则字段已更新</span>`
+      : i.field_diffs.length ? `<span class="pill gray">${i.field_diffs.length} 个规则字段待用例全部通过后更新</span>` : "";
+    const rows = i.test_points.map(p => { const [sl, sk] = BP_ST[p.state] || [p.state, "gray"];
+      return `<tr><td><b class="mono">${esc(p.id)}</b>${p.title ? `<div class="hint">${esc(p.title)}</div>` : ""}${p.rewrite ? `<div class="hint">${esc(p.rewrite)}</div>` : ""}</td>
+        <td><span class="pill ${sk}">${esc(sl)}</span></td><td class="hint">${p.verified_by?.job ? `<a href="#job/${encodeURIComponent(p.verified_by.job)}">${esc(p.verified_by.job)}</a>` : ""}${p.verified_by?.t ? " · " + fmtT(p.verified_by.t) : ""}</td></tr>`; }).join("");
+    const fd = !i.fields_merged && i.field_diffs.length ? `<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">待更新的规则字段</summary><table><tr><th>字段</th><th>变化</th><th>确认</th></tr>${i.field_diffs.map(d =>
+      `<tr><td class="mono">${esc(d.key)}</td><td>${d.old !== undefined ? `<div class="hint wrapcell">原：${esc(d.old)}</div>` : ""}<div class="hint wrapcell">新：${esc(d.new ?? "")}</div></td><td class="hint">${esc(d.confirm || "")}</td></tr>`).join("")}</table></details>` : "";
+    return `<div class="card" style="margin-bottom:10px"><h2>${esc(i.title || i.name)}<span class="hint mono">　${esc(i.name)}</span>
+        <span class="pill ${i.complete ? "ok" : "warn"}">${i.done} / ${i.test_points.length} 用例已更新</span>${fields}${i.new_base ? '<span class="pill gray">新功能</span>' : ""}${i.carried ? '<span class="pill gray">刷新过的沿用情报</span>' : ""}
+        <span style="flex:1"></span>${i.done ? `<a href="#intel/${encodeURIComponent(VT.project)}/${encodeURIComponent(i.name)}" onclick="closeDrawer()">预览基础说明书 →</a>` : ""}</h2>
+      <details ${i.complete ? "" : "open"}><summary class="hint" style="cursor:pointer">用例</summary><table><tr><th>用例</th><th>状态</th><th>测试通过于</th></tr>${rows}</table></details>${fd}</div>`;
+  };
+  openDrawer(`基础情报更新进度：${VT.project} ${VT.version}`, `
+    <div class="hint" style="margin-bottom:8px">基础情报跟着测试自动更新，不另建任务、QA 不用确认：AI 把某个用例记为<b>通过</b>时，本版本情报里的这个用例随即更新进基础说明书（改写的老用例同时替换 / 标被取代）；
+      一个需求的用例全部通过后，规则 / 配置 / 入口等字段也一并更新。值没变的保留原确认，值变了的沿用本版本的确认状态；每次更新记进基础说明书 history，git 可回退。</div>
+    <div class="row" style="margin-bottom:10px"><span class="pill ${t.complete === t.features && t.features ? "ok" : "warn"}">需求 ${t.complete} / ${t.features} 全部通过</span><span class="pill gray">用例 ${t.updated} / ${t.test_points} 已更新（${pct}%）</span>${r.merged_at ? `<span class="hint">最近一次需求整体更新：${esc(r.merged_at)}</span>` : ""}</div>
+    ${todo.map(card).join("")}
+    ${skip.length ? `<div class="hint">不更新：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
+    <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
 }
 
 /* ---------- 版本清单编辑（策划） */
@@ -1436,12 +1420,7 @@ async function versionSave(){
   const version = $("#veVer").value.trim(); if(!version) return toast("填版本号", "bad");
   const data = {title: $("#veTitle").value, status: $("#veStatus").value, release_date: $("#veDate").value, doc: $("#veDoc").value, requirements: VT.edit.reqs};
   const r = await POST("/api/version", {project: VT.project, version, data, create: VT.edit.create}); if(!r.ok) return;
-  const am = r.auto_merge;
-  const amMsg = r.auto_merge_error ? `已保存，但送 AI 审核基础情报失败：${esc(r.auto_merge_error)}`
-    : !am ? "已保存"
-    : am.rejected ? `已保存。基础情报的这份改动 AI 之前否决过：${esc(am.rejected.reason || "")}`
-    : `已保存，基础情报有改动，已交给 AI 审核后合入（任务 ${esc(am.job.id)}${am.launched ? "，AI 已拉起" : am.reused ? "，复用进行中的" : "，等待 AI 领取"}）`;
-  toast(amMsg, r.auto_merge_error || am?.rejected ? "bad" : "ok", am || r.auto_merge_error ? 7000 : 2500); closeDrawer();
+  toast("已保存", "ok", 2500); closeDrawer();
   if(VT.edit.create) location.hash = `#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(version)}`; else showVersions(VT.project, VT.version);
 }
 
@@ -1614,7 +1593,7 @@ async function showJobs(project){
     <div class="card" style="margin-bottom:14px;padding:12px 16px"><div class="row" style="margin:0">
       <select id="jlProject"><option value="">全部项目</option></select>
       <select id="jlStatus"><option value="">全部状态</option>${Object.entries(JSTAT).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
-      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option><option value="regress">回归测试</option><option value="merge">审核并合入基础情报</option></select>
+      <select id="jlKind"><option value="">全部类型</option><option value="test">执行测试</option><option value="brief">生成需求情报</option><option value="refresh">按最新代码刷新情报</option><option value="regress">回归测试</option></select>
       <select id="jlVersion"><option value="">全部版本</option></select>
       <input type="text" id="jlText" class="grow" placeholder="搜索任务标题、任务号、需求名、执行者…">
     </div></div>

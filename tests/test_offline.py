@@ -1086,7 +1086,7 @@ class TestControlRoom(unittest.TestCase):
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
     def test_version_inherit_refresh_merge(self):
-        """没改动的需求沿用最近版本的情报；「按最新代码刷新」任务拿到沿用的底稿；版本上线后合入基础说明书：变了的字段清确认、没变的保留、改写的用例替换 / 取代。"""
+        """没改动的需求沿用最近版本的情报；「按最新代码刷新」任务拿到沿用的底稿；合入基础说明书（整版兜底合入 + 随测试通过逐用例更新）：变了的字段清确认、没变的保留、改写的用例替换 / 取代。"""
         import shutil as sh
         d = os.path.join(TMP, "merge_profiles")
         sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
@@ -1168,49 +1168,47 @@ class TestControlRoom(unittest.TestCase):
             self.assertTrue(v["version"]["merged_at"])
             # 同一版本可再次合入（幂等：没有新差异）
             st, pv = self.get("/api/version/merge?project=demo&version=1.0.0")
-            self.assertEqual((pv["items"][0]["diffs"], pv["pending"]), ([], False))
-            # 自动合入：1.1.0 测试中只预览不写；改成「测试完成」时建「审核并合入基础情报」任务交给 AI，QA 不用确认
+            self.assertEqual(pv["items"][0]["diffs"], [])
+            # 随测试更新：AI 记某个用例通过 → 这个用例立即更新进基础说明书；需求的用例全部通过 → 规则字段也更新。不建任务、不用确认
             w(os.path.join(fd, "versions", "1.1.0", "shop.json"), {"title": "商店", "rule": {"value": "3 天", "source": "requirement"},
-                                                                   "test_points": [{"id": "shop_open", "title": "能打开"}]})
-            st, pv = self.get("/api/version/merge?project=demo&version=1.1.0")
-            self.assertTrue(pv["pending"])
-            self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "testing", "requirements": [{"name": "shop"}]}})
-            st, sv = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
-            mj = sv["auto_merge"]["job"]["id"]
-            self.assertEqual(sv["auto_merge"]["job"]["kind"], "merge")
-            self.assertEqual(r(os.path.join(fd, "shop.json"))["rule"]["value"], "5 天")      # AI 审核前不写
-            st, sv2 = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
-            self.assertEqual((sv2["auto_merge"]["job"]["id"], sv2["auto_merge"]["reused"]), (mj, True))   # 不重复建
-            md = self.ai("qa_job", op="get", job_id=mj)
-            self.assertTrue(md["merge_plan"]["pending"])
-            self.assertTrue(any("approve" in x for x in md["instructions"]))
-            # AI 否决：不合入；同一份改动收尾再触发也不重复送审
-            self.assertIn("原因", self.ai_err("qa_job", op="merge", job_id=mj, decision="reject"))
-            self.ai("qa_job", op="merge", job_id=mj, decision="reject", reason="rule 3 天和需求文档的 4 天对不上")
-            self.ai("qa_job", op="finish", job_id=mj, summary="否决")
-            self.assertEqual(r(os.path.join(fd, "shop.json"))["rule"]["value"], "5 天")
-            st, v = self.get("/api/version?project=demo&version=1.1.0")
-            self.assertEqual(v["version"]["merge_review"]["status"], "rejected")
-            st, sv3 = self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "tested", "requirements": [{"name": "shop"}]}})
-            self.assertIn("rejected", sv3["auto_merge"])
-            # 情报改好后，测试任务收尾自动重新送审；AI 通过即合入
-            w(os.path.join(fd, "versions", "1.1.0", "shop.json"), {"title": "商店", "rule": {"value": "4 天", "source": "requirement"},
-                                                                   "test_points": [{"id": "shop_open", "title": "能打开"}]})
-            st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "kind": "test", "items": [{"feature": "shop"}]})
+                                                                   "test_points": [{"id": "shop_open", "title": "能打开（改）"},
+                                                                                   {"id": "shop_3d", "title": "3 天规则", "note": "由 shop/shop_new 改写"}]})
+            st, bp = self.get("/api/version/base?project=demo&version=1.1.0")
+            it = bp["items"][0]
+            self.assertEqual(([p["state"] for p in it["test_points"]], it["complete"], bp["totals"]["updated"]), (["pending", "pending"], False, 0))
+            self.assertEqual([x["key"] for x in it["field_diffs"]], ["rule"])
+            st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "shop"}], "test_account": True})
             self.assertEqual(st, 200, jt)
-            self.ai("qa_job", op="finish", job_id=jt["job"]["id"], summary="ok")
-            st, jd = self.get("/api/job?id=" + jt["job"]["id"])
-            self.assertTrue(any("已送 AI 审核" in (e.get("what") or "") for e in jd["job"]["events"]))
-            mj2 = [x for x in self.get("/api/jobs?project=demo&version=1.1.0")[1]["jobs"] if x["kind"] == "merge" and x["status"] == "queued"][0]["id"]
-            self.ai("qa_job", op="get", job_id=mj2)
-            res = self.ai("qa_job", op="merge", job_id=mj2, decision="approve", reason="和需求文档一致；rule 原确认作废，需策划重新确认")
-            self.assertEqual(res["merged"]["merged"], ["shop"])
+            self.ai("qa_job", op="next", job_id=jt["job"]["id"])
+            sid = self.ai("session_open", project="demo", serial="devBase", launch=False, test_account=True)["session_id"]
+            o = self.ai("qa_record", session_id=sid, title="能打开", verdict="pass", id="shop_open", feature="shop")
+            self.assertIn("已更新进基础说明书", o["base_intel"])
             base = r(os.path.join(fd, "shop.json"))
-            self.assertEqual((base["rule"]["value"], base["updated_in"]), ("4 天", "1.1.0"))
-            self.assertIn("AI 审核通过", base["history"][-1]["by"])
-            self.ai("qa_job", op="finish", job_id=mj2, summary="通过")
-            st, v = self.get("/api/version?project=demo&version=1.1.0")
-            self.assertEqual(v["version"]["merge_review"]["status"], "approved")
+            tps = {t["id"]: t for t in base["test_points"]}
+            self.assertEqual((tps["shop_open"]["title"], tps["shop_open"]["verified_in"], tps["shop_open"]["verified_by"]["job"]), ("能打开（改）", "1.1.0", jt["job"]["id"]))
+            self.assertEqual(base["rule"]["value"], "5 天")                                 # 用例没全部通过，规则字段先不动
+            o = self.ai("qa_record", session_id=sid, title="3 天规则", verdict="fail", id="shop_3d", feature="shop", expected="3 天", actual="5 天", owner_role="dev")
+            self.assertNotIn("base_intel", o)                                               # 没通过不更新
+            self.assertNotIn("shop_3d", [t["id"] for t in r(os.path.join(fd, "shop.json"))["test_points"]])
+            o = self.ai("qa_record", session_id=sid, title="3 天规则", verdict="pass", id="shop_3d", feature="shop")
+            self.assertIn("规则字段也已更新", o["base_intel"])
+            base = r(os.path.join(fd, "shop.json"))
+            self.assertEqual((base["rule"]["value"], base["updated_in"]), ("3 天", "1.1.0"))
+            self.assertIn("shop_3d", [t["id"] for t in base["test_points"]])
+            self.assertNotIn("shop_new", [t["id"] for t in base["test_points"]])             # 改写的老用例被替换
+            self.assertEqual((base["history"][-1]["by"], base["history"][-1]["test_points"], base["history"][-1]["fields"]),
+                             ("测试通过自动更新", ["shop_3d", "shop_open"], ["rule"]))
+            st, bp = self.get("/api/version/base?project=demo&version=1.1.0")
+            it = bp["items"][0]
+            self.assertEqual((it["complete"], it["fields_merged"], bp["totals"]["updated"]), (True, True, 2))
+            # 通过后本版本情报又改了：标「待重测」
+            w(os.path.join(fd, "versions", "1.1.0", "shop.json"), {"title": "商店", "rule": {"value": "3 天", "source": "requirement"},
+                                                                   "test_points": [{"id": "shop_open", "title": "能打开（再改）"},
+                                                                                   {"id": "shop_3d", "title": "3 天规则", "note": "由 shop/shop_new 改写"}]})
+            st, bp = self.get("/api/version/base?project=demo&version=1.1.0")
+            self.assertEqual([p["state"] for p in bp["items"][0]["test_points"]], ["stale", "updated"])
+            self.ai("session_close", session_id=sid)
+            self.ai("qa_job", op="finish", job_id=jt["job"]["id"], summary="ok")
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
