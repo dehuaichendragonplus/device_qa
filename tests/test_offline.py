@@ -847,9 +847,9 @@ class TestControlRoom(unittest.TestCase):
         st, data = self.req("POST", path, body)
         return st, json.loads(data)
 
-    def ai(self, name, **a):
+    def ai(self, _tool, **a):
         """模拟 AI 经 MCP 调工具（不经过控制台）。"""
-        r = self.M.call_tool(name, a)
+        r = self.M.call_tool(_tool, a)
         return json.loads(r["content"][-1]["text"])
 
     def test_ai_session_monitored_and_ledger(self):
@@ -939,11 +939,270 @@ class TestControlRoom(unittest.TestCase):
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
+    def test_version_job_flow(self):
+        """策划建版本清单 → QA 选需求 / 用例建任务 → AI 用 qa_job 领取、qa_record 记结论 → 进度、单需求台账、测试报告。"""
+        import shutil as sh
+        d = os.path.join(TMP, "ver_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            brief = {"title": "商店", "doc": "商店需求", "test_points": [{"id": "shop_open", "title": "商店能打开", "confirmed_by": "策划甲"},
+                                                                      {"id": "shop_price", "title": "价格对", "expect": {"from_config": {"table": "shop", "field": "price"}}}]}
+            st, _ = self.post("/api/feature", {"project": "demo", "name": "shop", "text": json.dumps(brief), "create": True})
+            self.assertEqual(st, 200)
+            st, r = self.post("/api/version", {"project": "demo", "version": "1.2.0", "create": True,
+                                               "data": {"title": "12 月版本", "status": "testing", "requirements": [{"name": "shop", "jira": "DEMO-1"}, {"name": "xmas"}]}})
+            self.assertEqual(st, 200, r)
+            st, r = self.post("/api/version", {"project": "demo", "version": "../x", "create": True, "data": {}})
+            self.assertEqual(st, 400)
+            st, v = self.get("/api/version?project=demo&version=1.2.0")
+            reqs = {q["name"]: q for q in v["requirements"]}
+            self.assertEqual((reqs["shop"]["brief"], reqs["xmas"]["brief"]), ("base", "missing"))
+            self.assertEqual(v["totals"]["test_points"], 2)
+            # 这个版本专属的需求情报：覆盖基础说明书
+            vb = dict(brief, test_points=brief["test_points"] + [{"id": "shop_xmas_tab", "title": "圣诞页签"}])
+            with open(os.path.join(d, "features", "demo", "versions", "1.2.0", "shop.json"), "w", encoding="utf-8") as f:
+                json.dump(vb, f, ensure_ascii=False)
+            st, v = self.get("/api/version?project=demo&version=1.2.0")
+            self.assertEqual(({q["name"]: q for q in v["requirements"]}["shop"]["brief"], v["totals"]["test_points"]), ("version", 3))
+            self.assertEqual(len(self.ai("feature_brief", project="demo", name="shop", version="1.2.0")["test_points"]), 3)
+            self.assertEqual(len(self.ai("feature_brief", project="demo", name="shop")["test_points"]), 2)
+            # QA 选内容建任务
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "xmas"}]})
+            self.assertEqual(st, 400)                                                   # 没有情报的需求不能测
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "shop", "ids": ["shop_open", "shop_price"]}],
+                                            "test_account": True, "start": True})
+            self.assertEqual(st, 200, r)
+            jid = r["job"]["id"]
+            self.assertEqual((r["job"]["status"], r["job"]["items"], r["launched"]), ("queued", 2, False))   # 没配 AI 启动命令：只建任务
+            self.assertIn(jid, r["prompt"])
+            # AI 领取 → 执行 → 记结论（job_id 自动带上）
+            self.M.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "job-agent", "version": "1"}}})
+            j = self.ai("qa_job", op="next")
+            self.assertEqual((j["id"], j["status"]), (jid, "running"))
+            self.assertEqual({tp["id"] for tp in j["groups"][0]["test_points"]}, {"shop_open", "shop_price"})
+            self.assertTrue(j["instructions"])
+            sid = self.ai("session_open", project="demo", serial="devJob", launch=False, test_account=True)["session_id"]
+            r1 = self.ai("qa_record", session_id=sid, title="商店能打开", verdict="pass", id="shop_open", feature="shop")
+            self.assertEqual((r1["job_id"], r1["job_progress"]), (jid, "1/2"))
+            self.ai("qa_record", session_id=sid, title="价格对", verdict="fail", id="shop_price", feature="shop", expected="99", actual="199",
+                    basis="config:shop.price", steps=["打开商店"])
+            self.ai("session_close", session_id=sid)
+            fin = self.ai("qa_job", op="finish", summary="1 过 1 失败")
+            self.assertEqual((fin["status"], fin["progress"]["done"]), ("done", 2))
+            st, jd = self.get("/api/job?id=" + jid)
+            self.assertEqual((jd["job"]["status"], jd["job"]["claimed"]["agent"], jd["job"]["summary"]), ("done", "job-agent", "1 过 1 失败"))
+            # 单个需求在这个版本的台账 / 数据
+            st, lg = self.get("/api/ledger?project=demo&feature=shop&test_version=1.2.0")
+            self.assertEqual({x["id"] for x in lg["rows"]}, {"shop_open", "shop_price"})
+            self.assertTrue(all(x["job_id"] == jid for x in lg["rows"]))
+            st, lg = self.get("/api/ledger?project=demo&tp=shop_price&job=" + jid)
+            self.assertEqual(lg["count"], 1)
+            st, v = self.get("/api/version?project=demo&version=1.2.0")
+            self.assertEqual((v["totals"]["tested"], v["totals"]["last"]), (2, {"pass": 1, "fail": 1}))
+            # 测试报告：需求 / 用例 / 任务 / 版本
+            st, rep = self.get("/api/report?project=demo&version=1.2.0&feature=shop")
+            md = rep["markdown"]
+            self.assertIn("价格对", md); self.assertIn("shop_xmas_tab", md)           # 未覆盖的用例列出来
+            self.assertEqual((rep["covered"], rep["expected"], rep["problems"]), (2, 3, 1))
+            st, rep = self.get("/api/report?project=demo&version=1.2.0&feature=shop&tp=shop_open")
+            self.assertEqual((rep["covered"], rep["problems"]), (1, 0))
+            st, rep = self.get(f"/api/report?project=demo&job={jid}")
+            self.assertIn("1 过 1 失败", rep["markdown"])
+            st, rep = self.get("/api/report?project=demo&version=1.2.0")
+            self.assertIn("xmas", rep["markdown"])                                       # 没有情报的需求列在待确认里
+            st, raw = self.req("GET", "/api/report.md?project=demo&version=1.2.0")
+            self.assertEqual(st, 200); self.assertTrue(raw.decode("utf-8").startswith("# 测试报告"))
+            # 取消：AI 下一次 qa_record 收到停止信号
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "shop", "ids": ["shop_xmas_tab"]}]})
+            jid2 = r["job"]["id"]
+            self.ai("qa_job", op="next", job_id=jid2)
+            sid = self.ai("session_open", project="demo", serial="devJob2", launch=False)["session_id"]
+            st, r = self.post("/api/job/cancel", {"id": jid2})
+            self.assertEqual(r["job"]["status"], "cancelled")
+            r2 = self.ai("qa_record", session_id=sid, title="圣诞页签", verdict="observe", id="shop_xmas_tab", feature="shop")
+            self.assertEqual(r2["job_status"], "cancelled"); self.assertIn("stop", r2)
+            self.ai("session_close", session_id=sid)
+            self.M._JOB.clear()
+            # 配了 AI 启动命令：点「开始测试」直接拉起 Agent 进程，{prompt} 作为一个参数传进去
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "shop"}]})
+            jid3 = r["job"]["id"]
+            os.environ["DEVICE_QA_AGENT_COMMAND"] = f'"{sys.executable}" -c "import sys,os;print(\'AGENT\', os.environ[\'DEVICE_QA_JOB\'], sys.argv[1][:40])" {{prompt}}'
+            try:
+                st, r = self.post("/api/job/launch", {"id": jid3})
+                self.assertEqual(st, 200, r)
+                pid = r["job"]["runner"]["pid"]
+                for _ in range(50):
+                    st, jd = self.get("/api/job?id=" + jid3)
+                    if f"AGENT {jid3}" in jd["log"]:
+                        break
+                    time.sleep(0.1)
+                self.assertIn(f"AGENT {jid3} 用 device-qa MCP", jd["log"])
+                self.assertTrue(pid)
+            finally:
+                os.environ.pop("DEVICE_QA_AGENT_COMMAND", None)
+            self.post("/api/job/cancel", {"id": jid3})
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
     def test_lease_release_only_dead(self):
         S.acquire_lease("devLease", "tok-live", "demo")                               # 本进程持有：仍然有效
         st, r = self.post("/api/lease/release", {"serial": "devLease"})
         self.assertEqual(st, 409)
         S.release_lease("devLease", "tok-live")
+
+
+class FakeAdb:
+    """替换 wireless._run：模拟一台 USB 连着、序列号 R5CT123 的手机，WiFi IP 192.168.1.23，开着无线调试。"""
+
+    def __init__(self):
+        self.online = {"R5CT123": "device"}
+        self.calls = []
+
+    def __call__(self, args, timeout=20):
+        self.calls.append(list(args))
+        a = list(args)
+        serial = None
+        if a[:1] == ["-s"]:
+            serial, a = a[1], a[2:]
+        if a == ["mdns", "check"]:
+            return 0, "mdns daemon version [Openscreen discovery 0.0.0]"
+        if a == ["mdns", "services"]:
+            return 0, ("List of discovered mdns services\n"
+                       "adb-R5CT123-AbCdEf\t_adb-tls-connect._tcp\t192.168.1.23:37123\n"
+                       "adb-R5CT123-AbCdEf\t_adb-tls-pairing._tcp\t192.168.1.23:41234\n")
+        if a[:1] == ["pair"]:
+            return (0, f"Successfully paired to {a[1]} [guid=adb-R5CT123-AbCdEf]") if a[2] == "123456" else (1, "error: protocol fault")
+        if a[:1] == ["connect"]:
+            if a[1].startswith("192.168.1.23:"):
+                self.online[a[1]] = "device"
+                return 0, f"connected to {a[1]}"
+            return 1, f"failed to connect to {a[1]}"
+        if a[:1] == ["disconnect"]:
+            self.online.pop(a[1], None)
+            return 0, f"disconnected {a[1]}"
+        if a == ["devices"]:
+            return 0, "List of devices attached\n" + "".join(f"{k}\t{v}\n" for k, v in self.online.items())
+        if a[:2] == ["shell", "getprop"]:
+            return 0, {"ro.serialno": "R5CT123", "ro.product.model": "SM-S9110"}.get(a[2], "")
+        if a[:2] == ["shell", "ip"]:
+            return 0, "3: wlan0: <UP>\n    inet 192.168.1.23/24 brd 192.168.1.255 scope global wlan0"
+        if a[:1] == ["tcpip"]:
+            return 0, f"restarting in TCP mode port: {a[1]}"
+        return 1, "error: unknown"
+
+
+class TestWireless(unittest.TestCase):
+    """同一 WiFi 下的设备：配对 / 连接 / 发现 / USB 转无线；同一台手机 USB + WiFi 共用一份租约和端口。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import wireless as W
+        import console
+        from http.server import ThreadingHTTPServer
+        cls.W = W
+        cls.orig_run, cls.orig_sleep = W._run, W.time.sleep
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), console.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.W._run, cls.W.time.sleep = cls.orig_run, cls.orig_sleep
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def setUp(self):
+        self.adb = FakeAdb()
+        self.W._run = self.adb
+        self.W.time.sleep = lambda s: None
+        self.W._keys.clear()
+        try:
+            os.remove(self.W._registry_path())
+        except OSError:
+            pass
+
+    def post(self, path, body):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        r = c.getresponse(); d = json.loads(r.read()); c.close()
+        return r.status, d
+
+    def test_addr_and_detect(self):
+        W = self.W
+        self.assertEqual(W.norm_addr("192.168.1.23", default_port=5555), "192.168.1.23:5555")
+        for bad in ("-s evil", "192.168.1.23", "a b:1", "1.2.3.4:99999", ""):
+            with self.assertRaises(W.WirelessError):
+                W.norm_addr(bad)
+        self.assertTrue(W.is_wireless("192.168.1.23:5555"))
+        self.assertTrue(W.is_wireless("adb-R5CT123-AbCdEf._adb-tls-connect._tcp"))
+        self.assertFalse(W.is_wireless("R5CT123"))
+        self.assertEqual(W.device_key("adb-R5CT123-AbCdEf._adb-tls-connect._tcp"), "R5CT123")
+
+    def test_discover_pair_connect(self):
+        W = self.W
+        found = W.discover()
+        self.assertEqual({(x["kind"], x["addr"], x["serial_no"]) for x in found},
+                         {("connect", "192.168.1.23:37123", "R5CT123"), ("pairing", "192.168.1.23:41234", "R5CT123")})
+        with self.assertRaises(W.WirelessError):
+            W.pair("192.168.1.23:41234", "12345")                  # 不是 6 位
+        with self.assertRaises(W.WirelessError):
+            W.pair("192.168.1.23:41234", "000000")                 # 配对码错
+        self.assertEqual(W.pair("192.168.1.23:41234", "123456")["serial_no"], "R5CT123")
+        r = W.connect("192.168.1.23:37123")
+        self.assertEqual((r["state"], r["serial_no"], r["model"]), ("device", "R5CT123", "SM-S9110"))
+        self.assertEqual(W.saved()["R5CT123"]["addr"], "192.168.1.23:37123")   # 记住了
+        with self.assertRaises(W.WirelessError):
+            W.connect("10.0.0.9:5555")
+
+    def test_same_phone_shares_lease_and_port(self):
+        W = self.W
+        W.connect("192.168.1.23:37123")
+        wifi = "192.168.1.23:37123"
+        self.assertEqual(W.device_key(wifi), "R5CT123")
+        self.assertEqual(S.allocate_port(wifi), S.allocate_port("R5CT123"))
+        S.acquire_lease("R5CT123", "tok-usb", "demo")
+        try:
+            self.assertTrue(S.lease_info(wifi)["active"])           # USB 占着，WiFi 那一路也显示占用
+            with self.assertRaises(S.QAError) as cm:
+                S.acquire_lease(wifi, "tok-wifi", "demo")
+            self.assertEqual(cm.exception.code, "device_busy")
+            st, r = self.post("/api/wifi/disconnect", {"addr": wifi})
+            self.assertEqual(st, 409)                                 # 有会话在用：不让随手断开
+            st, r = self.post("/api/wifi/disconnect", {"addr": wifi, "force": True})
+            self.assertEqual(st, 200)
+        finally:
+            S.release_lease("R5CT123", "tok-usb")
+
+    def test_tcpip_and_reconnect(self):
+        W = self.W
+        r = W.enable_tcpip("R5CT123")
+        self.assertEqual((r["serial"], r["ip"]), ("192.168.1.23:5555", "192.168.1.23"))
+        self.assertIn(["-s", "R5CT123", "tcpip", "5555"], self.adb.calls)
+        with self.assertRaises(W.WirelessError):
+            W.enable_tcpip("192.168.1.23:5555")                     # 已经是无线的
+        self.adb.online.pop("192.168.1.23:5555")                    # 掉线（手机重启后端口变了，mDNS 能找到新端口）
+        self.adb.online.pop("R5CT123")
+        res = W.reconnect_saved()
+        self.assertTrue(res and res[0]["ok"])
+        self.assertEqual(res[0]["serial"], "192.168.1.23:37123")    # 优先用局域网发现到的新端口
+
+    def test_console_api(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("GET", "/api/wifi"); r = json.loads(c.getresponse().read()); c.close()
+        self.assertTrue(r["ok"] and r["mdns"])
+        self.assertIn("usb", r)
+        st, r = self.post("/api/wifi/connect", {"addr": "-s x"})
+        self.assertEqual(st, 400)
+        st, r = self.post("/api/wifi/pair", {"addr": "192.168.1.23:41234", "code": "123456"})
+        self.assertEqual((st, r["serial_no"]), (200, "R5CT123"))
+        st, r = self.post("/api/wifi/connect", {"addr": "192.168.1.23:37123"})
+        self.assertEqual((st, r["model"]), (200, "SM-S9110"))
+        st, r = self.post("/api/wifi/reconnect", {})
+        self.assertEqual((st, r["results"]), (200, []))             # 记住的设备都在线
+        st, r = self.post("/api/wifi/forget", {"key": "R5CT123"})
+        self.assertTrue(r["forgotten"])
 
 
 if __name__ == "__main__":

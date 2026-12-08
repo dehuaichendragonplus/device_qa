@@ -30,6 +30,7 @@ import profile as P  # noqa: E402
 import session as S  # noqa: E402
 import settings as SET  # noqa: E402
 import record as R  # noqa: E402
+import jobs as J  # noqa: E402
 
 VERSION = "0.2.0"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -41,7 +42,8 @@ INSTRUCTIONS = """device-qa：在真机上测试游戏（游戏内 AutoTestBridg
 红线：不输入任何密码 / PIN / 支付信息；写操作只在测试账号上做（session_open 时 test_account=true）；设备被占（device_busy）就换设备或告诉用户，不要抢。
 期望值只能来自需求文档、配置表或 feature_brief 里已确认的字段，不能凭印象判通过。
 出错时看返回里的 hint 和 next_tools。
-每个测试点得出结论后调 qa_record 记下（期望 / 实际 / 结论 / 依据 / 证据），人在 device-qa 控制台的监控室实时看到过程和结论。"""
+每个测试点得出结论后调 qa_record 记下（期望 / 实际 / 结论 / 依据 / 证据），人在 device-qa 控制台的监控室实时看到过程和结论。
+用户让你「领取 / 执行 device-qa 测试任务」时：qa_job(op="next") 领取 QA 在控制台选好的测试内容，照返回的 instructions 执行。"""
 
 SESSIONS = {}
 SESSIONS_LOCK = threading.Lock()
@@ -61,7 +63,7 @@ FEATURE_COMMANDS = {"storage": ["storage"], "reflect": ["reflect"], "freeze": ["
 # ---------------------------------------------------------------- 错误码 → 提示（§13.4，内容出自 07 排障；07 新增条目时同步）
 HINTS = {
     "device_busy": ("这台设备正被别的会话占用（data.holder 是占用者和到期时间）。换一台 free 的设备，或告诉用户等对方释放；不要抢。", ["device_list"]),
-    "no_device": ("没有空闲设备。可能：没插 USB、手机上没点允许调试（unauthorized）、锁屏（locked）、都被占用。把 device_list 结果告诉用户。", ["device_list"]),
+    "no_device": ("没有空闲设备。可能：没插 USB / WiFi 设备没连上（让用户在控制台「无线连接」里连，或命令行 wireless.py connect IP:端口）、手机上没点允许调试（unauthorized）、锁屏（locked）、都被占用。把 device_list 结果告诉用户。", ["device_list"]),
     "no_session": ("会话不存在或已关闭。先 session_open；本进程开着的会话见 session_list。", ["session_list", "session_open"]),
     "lease_lost": ("设备的占用已过期并被别的会话接管，设备状态可能被改过。重新 session_open，并核对当前状态后再继续。", ["device_list", "session_open"]),
     "wrong_target": ("连到的不是该项目的游戏（适配器名 / 包名 / 前台应用对不上）。检查 serial 是否选对、前台是不是别的应用。", ["device_list", "app_control"]),
@@ -726,16 +728,25 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "id": d(STR, "测试点 id（说明书 test_points 的 id；探索点自己起）"), "feature": d(STR, "所属功能（feature_list 的名字）"),
        "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / unconfirmed / explore"),
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
-       "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注")},
+       "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
+       "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）")},
       ["title", "verdict"], idempotent=True)
-def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None):
+def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None):
     s = _s(session_id)
     if verdict not in VERDICTS:
         raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
+    job_id = job_id or _JOB.get("id")
+    job = None
+    if job_id:
+        try:
+            job = J.get(job_id)
+        except J.JobError as e:
+            raise S.QAError("bad_args", str(e))
     if not evidence and getattr(s, "last_image", None):
         evidence = [s.last_image]
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
-           "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note}
+           "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
+           "job_id": job_id, "test_version": (job or {}).get("version")}
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
     s.__dict__.setdefault("_results", []).append(rec)
     R.result(s, rec)
@@ -743,21 +754,69 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     for r in s._results:
         latest[r["id"]] = r["verdict"]
     counts = {v: list(latest.values()).count(v) for v in VERDICTS if v in latest.values()}
-    return {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
+    out = {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
+    if job:
+        pg = J.progress(job)
+        out.update(job_id=job_id, job_status=job["status"], job_progress=f"{pg['done']}/{pg['total']}")
+        if job["status"] == "cancelled":
+            out["stop"] = "这个测试任务已在控制台被取消：立刻停止测试，session_close，不要再继续。"
+    return out
 
 
-@tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。",
-      {"project": d(STR, "项目名")}, ["project"], session=False, read_only=True, idempotent=True)
-def t_feature_list(project):
-    return {"project": project, "features": P.list_features(project), "dirs": P.feature_dirs(project)}
+_JOB = {}   # 本进程领取的测试任务
+
+
+@tool("qa_job", "测试任务", "控制台里 QA 选好的测试内容（某项目某版本的需求 / 测试用例）。"
+      "op=next 领取任务（给 job_id 领那一个，否则领最早排队的；返回每个测试用例的完整内容和 instructions，照着执行）；"
+      "op=get 看任务与进度；op=finish 收尾（summary 写结论概要；status=failed 表示没法完成）；op=list 列排队中 / 执行中的任务。"
+      "领取后 qa_record 自动带上 job_id，控制台实时显示进度。",
+      {"op": {"type": "string", "enum": ["next", "get", "finish", "list"], "description": "操作"},
+       "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
+       "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"}},
+      ["op"], session=False)
+def t_qa_job(op, job_id=None, summary=None, status="done"):
+    try:
+        if op == "list":
+            return {"jobs": [{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created")} | {"items": len(j["items"])}
+                             for j in J.list_jobs() if j.get("status") in J.ACTIVE]}
+        if op == "next":
+            j = J.claim(job_id or os.environ.get("DEVICE_QA_JOB") or None, R.AGENT)
+            if not j:
+                return {"job": None, "note": "没有排队中的测试任务。让 QA 在控制台「版本测试」里选好内容后点「开始测试」。"}
+            _JOB["id"] = j["id"]
+            return J.detail(j["id"])
+        job_id = job_id or _JOB.get("id")
+        if not job_id:
+            raise S.QAError("bad_args", "缺 job_id（本进程还没领取任务）")
+        if op == "get":
+            return J.detail(job_id)
+        if op == "finish":
+            j = J.finish(job_id, summary or "", status or "done")
+            if _JOB.get("id") == job_id:
+                _JOB.clear()
+            return {"job_id": job_id, "status": j["status"], "progress": J.progress(j)}
+    except (J.JobError, FileNotFoundError, ValueError) as e:
+        raise S.QAError("bad_args", str(e))
+    raise S.QAError("bad_args", f"op 只能是 next / get / finish / list：{op!r}")
+
+
+@tool("feature_list", "列功能说明书", "列出项目已有的功能说明书（feature_brief）：名字、标题、已确认 / 待确认字段数。测新功能前先查。"
+      "带 version：列这个版本的需求（版本清单 + 每个需求的情报来源：version=本版本专属 / base=沿用基础说明书 / missing=待生成）；"
+      "不带 version 时另返回 versions（项目已有的版本清单）。",
+      {"project": d(STR, "项目名"), "version": d(STR, "版本号，如 1.5.0（可选）")}, ["project"], session=False, read_only=True, idempotent=True)
+def t_feature_list(project, version=None):
+    if version:
+        return {"project": project, "version": P.load_version(project, version)}
+    return {"project": project, "features": P.list_features(project), "versions": P.list_versions(project), "dirs": P.feature_dirs(project)}
 
 
 @tool("feature_brief", "读功能说明书", "读一份功能说明书：入口、开启条件、配置表、造数步骤（GM / 改时间）、要核对的 BI、已知限制。"
       "每个字段带 basis：confirmed（有确认人，可当期望值判通过 / 失败）/ unconfirmed（只能当实现参考，测试点标「探索」）/ plain（未标来源，按 unconfirmed 对待）。"
       "测试流程见 guide('feature_test')。",
-      {"project": d(STR, "项目名"), "name": d(STR, "功能名，见 feature_list")}, ["project", "name"], session=False, read_only=True, idempotent=True)
-def t_feature_brief(project, name):
-    return P.load_feature(project, name)
+      {"project": d(STR, "项目名"), "name": d(STR, "功能名，见 feature_list"),
+       "version": d(STR, "版本号（可选）：先读该版本的需求情报，没有再用基础说明书")}, ["project", "name"], session=False, read_only=True, idempotent=True)
+def t_feature_brief(project, name, version=None):
+    return P.load_feature(project, name, version)
 
 
 @tool("config_table", "读配置表", "只读查项目的配置表产物（项目配置 config_tables 目录下的 JSON，也就是 QA 手上的配置表）。"

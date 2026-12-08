@@ -40,9 +40,19 @@ class Device:
     def adb(self, *args, check=True, timeout=120):
         cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + list(args)
         r = subprocess.run(cmd, capture_output=True, **C.TEXT, timeout=timeout)
+        if r.returncode != 0 and self._wifi_dropped(r):
+            # WiFi 连接的设备掉线（手机息屏、换了网络又回来）：重连一次再试
+            subprocess.run(["adb", "connect", self.serial], capture_output=True, **C.TEXT, timeout=15)
+            r = subprocess.run(cmd, capture_output=True, **C.TEXT, timeout=timeout)
         if check and r.returncode != 0:
             raise RuntimeError(f"{' '.join(cmd)} 失败：{r.stderr.strip() or r.stdout.strip()}")
         return r.stdout
+
+    def _wifi_dropped(self, r):
+        import re
+        # 只认 adb 自己的连接错误，不认 shell 命令输出（否则一条失败的命令会被执行两次）
+        return bool(self.serial and re.match(r"^[\d.]+:\d+$", self.serial)
+                    and re.search(r"error: (device .*(not found|offline)|closed|no devices)", (r.stderr or "").lower()))
 
     def forward(self, port=PORT, device_port=PORT):
         """本地 port → 设备 device_port。不带序列号且接了多台设备时 adb 会报错，并发场景一律给 serial。"""

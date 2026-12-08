@@ -449,11 +449,100 @@ def _config_refs_check(project, raw):
     return out
 
 
-def load_feature(project, name):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name or ""):
-        raise ValueError(f"功能名只能是字母数字和 _ . -：{name!r}")
+_NAME_RE = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+
+
+def check_name(kind, v):
+    if not re.fullmatch(_NAME_RE, v or "") or ".." in v:
+        raise ValueError(f"{kind}只能是字母数字和 _ . -（不能以 . 开头）：{v!r}")
+    return v
+
+
+# ---------------------------------------------------------------- 版本：features/<项目>/versions/<版本>/
+# version.json：{"version", "title", "status": planning|developing|testing|released, "release_date", "doc",
+#                "requirements": [{"name", "title", "jira", "owner", "note"}]}
+# 同目录下 <需求>.json 是这个版本的需求情报（格式同功能说明书）；没有时沿用 features/<项目>/<需求>.json，都没有 = 待生成。
+VERSION_STATUS = {"planning": "策划中", "developing": "开发中", "testing": "测试中", "released": "已上线"}
+
+
+def version_dirs(project, version=None):
+    out = [os.path.join(d, "versions") for d in feature_dirs(project)]
+    return [os.path.join(d, check_name("版本号", version)) for d in out] if version else out
+
+
+def version_home(project, version=None):
+    """新版本 / 本版本需求情报写到哪：已有的版本目录；否则项目说明书所在的那个 features/<项目>/versions/。"""
+    if version:
+        for d in version_dirs(project, version):
+            if os.path.isdir(d):
+                return d
+    fdirs = feature_dirs(project)
+    base = next((x for x in fdirs if os.path.isdir(x)), None) or (fdirs[0] if fdirs else None)
+    if not base:
+        return None
+    return os.path.join(base, "versions", check_name("版本号", version)) if version else os.path.join(base, "versions")
+
+
+def _version_key(v):
+    return [int(x) if x.isdigit() else x for x in re.split(r"[._-]", v)]
+
+
+def list_versions(project):
+    seen, out = set(), []
+    for d in version_dirs(project):
+        if not os.path.isdir(d):
+            continue
+        for v in os.listdir(d):
+            if v in seen or not os.path.isfile(os.path.join(d, v, "version.json")):
+                continue
+            seen.add(v)
+            try:
+                m = load_version(project, v)
+                out.append({k: m.get(k) for k in ("version", "title", "status", "release_date", "path")} | {"requirements": len(m["requirements"])})
+            except Exception as e:  # noqa: BLE001
+                out.append({"version": v, "error": str(e)})
+    try:
+        out.sort(key=lambda x: _version_key(x["version"]), reverse=True)
+    except TypeError:
+        out.sort(key=lambda x: x["version"], reverse=True)
+    return out
+
+
+def load_version(project, version):
+    for d in version_dirs(project, version):
+        p = os.path.join(d, "version.json")
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                raise ValueError(f"{p} 应是对象")
+            reqs = []
+            for r in raw.get("requirements") or []:
+                r = {"name": r} if isinstance(r, str) else dict(r)
+                if not r.get("name"):
+                    continue
+                check_name("需求名", r["name"])
+                vp = os.path.join(d, r["name"] + ".json")
+                r["brief"] = "version" if os.path.isfile(vp) else "base" if _base_feature_path(project, r["name"]) else "missing"
+                reqs.append(r)
+            return {**raw, "version": raw.get("version") or version, "project": project, "path": p, "dir": d, "requirements": reqs}
+    raise FileNotFoundError(f"项目 {project} 没有版本 {version}（查过 {', '.join(version_dirs(project, version))}）")
+
+
+def _base_feature_path(project, name):
     for d in feature_dirs(project):
         p = os.path.join(d, name + ".json")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def load_feature(project, name, version=None):
+    """读功能说明书。给了 version 时先找该版本目录里的同名需求情报，没有再用基础说明书。"""
+    check_name("功能名", name)
+    cands = [os.path.join(d, name + ".json") for d in version_dirs(project, version)] if version else []
+    cands += [os.path.join(d, name + ".json") for d in feature_dirs(project)]
+    for p in cands:
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
@@ -478,8 +567,9 @@ def load_feature(project, name):
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
                     "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
-                    "config_warnings": warnings, "rule": FEATURE_RULE}
-    raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(feature_dirs(project))}）")
+                    "config_warnings": warnings, "rule": FEATURE_RULE,
+                    "version": version if version and os.path.dirname(p) in version_dirs(project, version) else None}
+    raise FileNotFoundError(f"项目 {project} 没有功能说明书 {name}（查过 {', '.join(os.path.dirname(c) for c in cands)}）")
 
 
 if __name__ == "__main__":

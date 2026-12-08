@@ -24,6 +24,13 @@ SPEC = {
                 "截图、操作流水、测试结论存放处，监控室从这里读。留空 = $DEVICE_QA_HOME/out。", "新开的 MCP 进程与控制台"),
     "port_base": ("DEVICE_QA_PORT_BASE", "int", 27200, "本地端口起点", "按设备分配的本地转发端口从这里开始（同一设备永远同一端口）。", "新开的 MCP 进程"),
     "lease_hours": ("DEVICE_QA_LEASE_HOURS", "float", 4.0, "设备默认占用时长（小时）", "会话期间每次调用自动续租。", "新开的会话"),
+    "wifi_reconnect": ("DEVICE_QA_WIFI_RECONNECT", "bool", True, "自动重连记住的 WiFi 设备",
+                       "查设备列表时（最多每分钟一次、在后台）重连以前连过、现在掉线的无线调试设备；无线调试端口变了会按局域网发现找新端口。", "立即"),
+    "agent_command": ("DEVICE_QA_AGENT_COMMAND", "str", "", "AI 启动命令",
+                      "控制台点「开始测试」时拉起的 Agent 命令（非交互模式），{prompt} 会换成任务提示词。例：claude -p {prompt} --allowedTools mcp__device-qa"
+                      "  或  codex exec {prompt}。留空 = 只建任务，把提示词发给任意 Agent 去领取。", "立即"),
+    "agent_cwd": ("DEVICE_QA_AGENT_CWD", "path", "", "AI 工作目录",
+                  "拉起的 Agent 在哪个目录里跑（它能读到那里的代码和 CLAUDE.md / AGENTS.md）。留空 = 项目根目录，找不到就用用户目录。", "立即"),
     "console_port": ("DEVICE_QA_CONSOLE_PORT", "int", 8765, "控制台端口", "可视化控制台监听的本机端口。", "重启控制台"),
 }
 

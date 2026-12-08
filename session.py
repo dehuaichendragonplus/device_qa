@@ -32,6 +32,7 @@ import profile as P  # noqa: E402
 import settings as SET  # noqa: E402
 import record as R  # noqa: E402
 import compat as C  # noqa: E402
+import wireless as W  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.abspath(os.path.expanduser(os.environ.get("DEVICE_QA_HOME") or "~/.device-qa"))
@@ -95,7 +96,8 @@ def _safe(serial):
 
 # ---------------------------------------------------------------- 租约（设备占用）
 def _lease_file(serial):
-    return os.path.join(STATE_DIR, "leases", _safe(serial) + ".json")
+    """按物理设备记租约：同一台手机 USB 和 WiFi 两个序列号共用一份（见 wireless.device_key）。"""
+    return os.path.join(STATE_DIR, "leases", _safe(W.device_key(serial)) + ".json")
 
 
 def lease_info(serial):
@@ -178,7 +180,9 @@ def adb_forwards():
 
 
 def allocate_port(serial):
-    """同一序列号永远同一端口；新设备从 PORT_BASE 起找一个没登记、没被别的程序占用的端口。"""
+    """同一台设备永远同一端口；新设备从 PORT_BASE 起找一个没登记、没被别的程序占用的端口。
+    按物理设备记（wireless.device_key）：无线调试每次开关端口会变、序列号跟着变，按序列号记会越占越多。"""
+    serial = W.device_key(serial)
     with _flock("ports"):
         path = os.path.join(STATE_DIR, "ports.json")
         table = _read_json(path, {})
@@ -256,10 +260,13 @@ def ios_devices():
 def list_devices(check_lock=True, projects=None):
     """所有设备 + 占用情况 + 装了哪些已知项目的包。状态：free / leased / offline / unauthorized / locked。"""
     projects = projects if projects is not None else [p for p in P.list_projects() if p.get("package")]
+    W.reconnect_in_background()
     out = []
     for d in adb_devices() + ios_devices():
         lease = lease_info(d["serial"])
         st = d["state"]
+        if d["platform"] == "android":
+            d["conn"] = "wifi" if W.is_wireless(d["serial"]) else "usb"
         if d["platform"] == "android" and st == "device":
             dev = B.Device(d["serial"])
             if check_lock and dev.keyguard_showing():
@@ -277,7 +284,20 @@ def list_devices(check_lock=True, projects=None):
             d["owner"] = {k: lease.get(k) for k in ("token", "project", "pid", "host", "since", "expires")}
         d["status"] = st
         out.append(d)
+    _mark_same_phone(out)
     return out
+
+
+def _mark_same_phone(devs):
+    """同一台手机同时有 USB 和 WiFi 两个连接时互相标注（d["same_as"]），占用状态也同步（租约本来就是一份）。"""
+    by_key = {}
+    for d in devs:
+        if d.get("platform") == "android" and d.get("state") == "device":
+            by_key.setdefault(W.device_key(d["serial"]), []).append(d)
+    for group in by_key.values():
+        if len(group) > 1:
+            for d in group:
+                d["same_as"] = [x["serial"] for x in group if x is not d]
 
 
 def resolve_serial(serial=None, project=None):

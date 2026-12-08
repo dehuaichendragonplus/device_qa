@@ -33,12 +33,17 @@ python3 <device-qa>/console.py            # Windows：py <device-qa>\console.py
 | **监控室** | 进行中的会话、在线 AI 客户端（哪个 Agent、哪个进程）、今日会话数、异常中断（进程死了但会话没关）；设备墙（谁占着哪台设备，占用者已死时可释放） |
 | **会话回放** | 单个会话的操作时间线（每个工具调用的参数、返回、耗时、错误）、测试结论、全部截图、桥命令流水；会话进行中每 2 秒增量刷新，最新画面实时更新 |
 | **测试台账** | 所有会话的 `qa_record` 结论汇总成一本账（同一会话同一测试点取最后一次）：按项目 / 功能 / 结论 / 处理状态 / 包版本 / 机型 / 时间 / 关键字筛选；每日趋势、结论分布、问题处理进度、按项目 / 功能 / 包版本 / 机型 / 执行者分类对比；点一条看期望 / 实际 / 复现步骤 / 证据截图 / 同一测试点历次结论，并登记问题（待处理 / 已提单 / 已修复 / 已验证 / 非问题 / 重复，带 Jira 号、负责人、备注，保留修改历史）；导出 CSV（Excel 直接打开） |
+| **版本测试** | 项目 → 版本 → 需求 → 测试用例。策划建版本清单（版本号、状态、计划上线、要做的需求、Jira、负责策划），每个需求的情报和用例可以是本版本专属的，也可以沿用基础说明书；没有情报的需求一键「让 AI 生成情报」。QA 勾选整个版本、某个需求或其中几条用例，选设备，点「开始测试」交给 AI 执行；任务页实时显示进度、AI 进程输出。每个需求有自己的页面：情报、用例（点开看这个用例的全部测试记录）、这个需求在本版本的测试台账、测试报告 |
 | **需求情报** | 按项目看全部功能说明书：测试点的期望值依据（已确认 / 来自配置表 / 探索）、台账覆盖率、待策划确认的字段清单、需求 / 配置 / 表现不一致清单、导航地图；点进单个功能看入口、开关、规则、奖励、造数步骤和每个测试点的最近结论 |
 | **手动操作** | 人工测真机：画面（单击＝点按，拖动＝滑动）、状态 / UI 树 / GM / 日志 / 数值 / 事件 / 存档 / 配置表 / 工具箱（覆盖全部 MCP 工具） |
 | **设置** | 全局设置（写 `$DEVICE_QA_HOME/settings.json`，显示每项当前值来自环境变量 / 文件 / 默认）、项目配置（表单或 JSON，保存前校验并备份）、功能说明书（逐条确认测试点、新建）、配置仓库（一键 git pull）、MCP 接入（生成通用配置、注册到 claude / codex） |
 
+- **同一 WiFi 的手机（无线调试）**：监控室或手动操作页的设备卡片点「无线连接」——局域网自动发现开着「无线调试」的手机；Android 11+ 用配对码配对一次后一键连接；任何版本都能把 USB 连着的手机一键「转为无线」再拔线。连过的设备会记住，掉线后查设备时在后台自动重连（无线调试端口变了按局域网发现找新端口）。连上后就是设备列表里的普通设备，AI 经 MCP 同样能用；同一台手机 USB 和 WiFi 同时连着时算一台，占用和端口共用。
 - 控制台直接调用 MCP 服务的同一套工具：租约、端口、写操作门禁、还原栈完全一致；同一台设备不会被 AI 和人同时占用。
 - 只监听 127.0.0.1，校验 Host / Origin，拒绝跨站请求；读文件只限产物目录；改配置前自动备份到 `$DEVICE_QA_HOME/backups/`。Ctrl+C 退出时自动结束本控制台开的会话并还原。
+- **版本测试怎么交给 AI**：任务是磁盘上的 JSON，任何接了 device-qa 的 Agent 都能领取——在「设置 → 全局设置」填「AI 启动命令」（如 `claude -p {prompt} --allowedTools mcp__device-qa`、`codex exec {prompt}`），点「开始测试」就直接拉起它；不填时任务页给出一段提示词，发给任意 Agent 即可。AI 用 `qa_job(op="next")` 领取、逐条执行、`qa_record` 记结论（自动带任务 id）、`qa_job(op="finish")` 收尾；控制台取消任务时 AI 下一次记录会收到停止信号。
+- **测试报告**：版本、需求、单个用例、测试任务都能一键生成 Markdown 报告（结论概览、需要关注的问题及复现步骤 / 证据 / 处理状态、用例明细、未覆盖用例、需求情报里待策划确认和三方不一致的事项、确认人栏），可预览、复制、下载。
+- **版本清单放哪**：项目配置仓库的 `features/<项目>/versions/<版本>/version.json`；本版本专属的需求情报放同一目录 `<需求>.json`（格式同功能说明书），`feature_brief(project, name, version)` 优先读它。
 - **让台账有数据**：AI 每测完一个测试点调用 `qa_record`（`id` 用说明书里测试点的 id、`feature` 用功能名，结论 pass / fail / mismatch / observe / blocked / skip）。不调也能在监控室看到全部操作，只是台账和覆盖率里没有这条。
 
 ## 接入任意 Agent
@@ -115,12 +120,15 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 | `DEVICE_QA_LEASE_HOURS` | 设备默认占用时长（小时） | `4` |
 | `DEVICE_QA_PORT_BASE` | 按设备分配本地端口的起点 | `27200` |
 | `DEVICE_QA_CONSOLE_PORT` | 可视化控制台的端口 | `8765` |
+| `DEVICE_QA_AGENT_COMMAND` | 控制台「开始测试」拉起的 Agent 命令，`{prompt}` 换成任务提示词 | 无（只建任务） |
+| `DEVICE_QA_AGENT_CWD` | 拉起的 Agent 的工作目录 | 项目根目录 |
+| `DEVICE_QA_WIFI_RECONNECT` | 查设备时在后台自动重连记住的 WiFi 设备（`0` 关闭） | 开 |
 
 ## MCP 用法
 
 流程：`guide()` → `project_list` / `device_list` → `session_open(project, serial?)` → 其余工具带 `session_id` → `session_close`。
 
-- 33 个工具（含记录测试结论的 `qa_record`）都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
+- 34 个工具（含记录测试结论的 `qa_record`、领取控制台测试任务的 `qa_job`）都带完整说明和只读标注；`guide(topic)` 按主题给流程 / 红线 / 坐标 / GM / 测新功能 / 错误码；4 个流程模板（MCP prompts：冒烟、复现 bug、核对 GM 改数值、按说明书测功能）；错误返回带 `hint` 和 `next_tools`。
 - **一台设备同一时间只归一个会话**：文件租约默认 4 小时，任何调用自动续；被占返回 `device_busy`。占用进程死了或租约过期，别人可以接管。
 - **本地端口按设备分配**（27200 起，同一设备永远同一个端口），转发一律带序列号；连上后核对 `ping.adapter` 和前台包名，对不上返回 `wrong_target`。
 - **写操作门禁**：`storage set/patch`、`reflect` 赋值、`exec` / `qa_snippet`、`qa_time shift` 需要项目配置 `allow_write: true` 且 `session_open(test_account=true)`。
@@ -131,6 +139,11 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 
 ```bash
 python3 <device-qa>/session.py                                # 看设备与占用情况
+python3 <device-qa>/wireless.py                               # 同一 WiFi：发现开着无线调试的手机、记住的设备
+python3 <device-qa>/wireless.py pair 192.168.1.23:41234 123456 # Android 11+ 配对码配对（地址是配对弹窗里的）
+python3 <device-qa>/wireless.py connect 192.168.1.23:37123    # 连接（地址是「无线调试」页面上的）
+python3 <device-qa>/wireless.py tcpip <USB 序列号>            # USB 转无线（任何版本），之后可拔线
+python3 <device-qa>/wireless.py reconnect | disconnect <地址> | forget <序列号>
 python3 <device-qa>/profile.py                                # 看能找到哪些配置目录和项目
 python3 <device-qa>/qa.py --profile <项目> doctor             # 配置里每个表达式在真机上求值一遍
 python3 <device-qa>/qa.py --profile <项目> settle | probes | perf | time-shift 86400 | time-reset | bi-watch 30 | bus-watch 30
@@ -155,10 +168,13 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | 文件 | 作用 |
 |---|---|
 | `console.py` + `web/console.html` + `web/console.js` | 可视化控制台：本机 HTTP 服务 + 单页界面（监控室 / 会话回放 / 测试台账 / 需求情报 / 手动操作 / 设置），直接复用 `mcp_server.py` 的工具 |
+| `jobs.py` | 测试任务：按版本 / 需求 / 用例建任务、AI 领取与收尾、进度（台账里带任务 id 的结论）、按设置拉起 Agent 进程 |
+| `report.py` | 测试报告：按项目 / 版本 / 需求 / 用例 / 任务从台账和需求情报生成 Markdown |
 | `record.py` | 记录层：每个 MCP 进程（AI 客户端）与会话的操作、桥流水、测试结论落盘；读取侧给控制台汇总会话、台账、问题状态 |
+| `wireless.py` | 同一 WiFi 的 Android 设备：adb 无线调试配对 / 连接 / mDNS 发现 / USB 转无线 / 记住并自动重连；`device_key` 把同一台手机的 USB 与 WiFi 序列号归一（租约、端口按它记） |
 | `settings.py` | 全局设置：环境变量 > `settings.json` > 默认值，带校验 |
 | `compat.py` | Windows / macOS 兼容层：文件锁、进程存活检测、子进程 UTF-8 解码、命令路径解析 |
-| `mcp_server.py` | MCP 服务（stdio，只用标准库）：33 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
+| `mcp_server.py` | MCP 服务（stdio，只用标准库）：34 个工具、错误码提示表、4 个 prompts；资源 `device-qa://docs/*`、`device-qa://features/*` |
 | `session.py` | 会话层：设备租约（`~/.device-qa/leases/`）、按设备分配本地端口（`ports.json`）、清理串线转发、身份校验、写操作门禁、还原栈、操作流水；`attach_legacy` 给旧脚本占设备 |
 | `bridge.py` | `Device`（adb 设备层）、`IOSDevice`（pymobiledevice3 / devicectl / WebDriverAgent，**未实测**）、`Bridge`（桥协议 v1 客户端）、`image_diff`、`storage_diff` / `numeric_deltas` |
 | `qa.py` | 用例层入口：`QA.connect(project)` → doctor / settle / popups / probes / time_* / bi_* / bus_* / perf / force_config_group（未实测）/ snippet；也是命令行 |

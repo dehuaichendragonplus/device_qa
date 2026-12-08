@@ -136,6 +136,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .sidenav a{padding:7px 10px;border-radius:6px;color:var(--text)}
 .sidenav a.on{background:var(--accent-weak);color:var(--accent);font-weight:600}
 .sidenav a:hover{text-decoration:none;background:var(--line2)}
+.md table{margin:6px 0}.md code{font-size:12px;background:var(--line2);padding:0 3px;border-radius:3px}.md ul{margin:4px 0;padding-left:20px}
 .field{display:grid;grid-template-columns:220px 1fr;gap:4px 16px;padding:10px 0;border-bottom:1px solid var(--line2)}
 .field .fl{font-weight:500}.field .fd{font-size:12px;color:var(--muted)}
 .field input[type=text],.field input[type=number],.field textarea{width:100%}
@@ -148,6 +149,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
   <nav id="nav">
     <a href="#monitor" data-v="monitor">监控室</a>
     <a href="#ledger" data-v="ledger">测试台账</a>
+    <a href="#versions" data-v="versions">版本测试</a>
     <a href="#intel" data-v="intel">需求情报</a>
     <a href="#manual" data-v="manual">手动操作</a>
     <a href="#settings" data-v="settings">设置</a>
@@ -162,6 +164,8 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 <section class="view" id="v-session"></section>
 <section class="view" id="v-ledger"></section>
 <section class="view" id="v-intel"></section>
+<section class="view" id="v-versions"></section>
+<section class="view" id="v-job"></section>
 <section class="view" id="v-manual"></section>
 <section class="view" id="v-settings"></section>
 <section class="view" id="v-guide"></section>
@@ -210,7 +214,7 @@ async function tool(name, args={}, {quiet=false}={}){
   return r;
 }
 function lightbox(src, cap){ $("#lbImg").src = src; $("#lbCap").textContent = cap || ""; $("#lightbox").classList.add("on"); }
-function openDrawer(title, html){ $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); }
+function openDrawer(title, html, wide){ $("#drawer").style.width = wide ? "min(1080px,96vw)" : ""; $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); }
 function closeDrawer(){ $("#drawer").classList.remove("on"); }
 document.addEventListener("keydown", e => { if(e.key === "Escape"){ closeDrawer(); $("#lightbox").classList.remove("on"); } });
 function tipShow(e, html){ const t = $("#tip"); t.innerHTML = html; t.style.display = "block"; const w = t.offsetWidth, h = t.offsetHeight; let x = e.clientX + 14, y = e.clientY + 14; if(x + w > innerWidth - 8) x = e.clientX - w - 14; if(y + h > innerHeight - 8) y = e.clientY - h - 14; t.style.left = x + "px"; t.style.top = y + "px"; }
@@ -232,10 +236,11 @@ function route(){
   const h = location.hash.slice(1) || "monitor";
   const [v, ...rest] = h.split("/");
   stopTimers(); closeDrawer(); tipHide();
-  const view = v === "session" ? "session" : (["monitor","ledger","intel","manual","settings","guide"].includes(v) ? v : "monitor");
+  const view = v === "session" ? "session" : (["monitor","ledger","versions","job","intel","manual","settings","guide"].includes(v) ? v : "monitor");
   $$(".view").forEach(el => el.classList.toggle("on", el.id === "v-" + view));
-  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === (view === "session" ? "monitor" : view)));
-  ({monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
+  $$("#nav a").forEach(a => a.classList.toggle("on", a.dataset.v === ({session: "monitor", job: "versions"}[view] || view)));
+  const dec = i => decodeURIComponent(rest[i] || "");
+  ({versions: () => showVersions(dec(0), dec(1), dec(2)), job: () => showJob(dec(0)), monitor: showMonitor, session: () => showSession(decodeURIComponent(rest[0] || "")), ledger: showLedger, intel: () => showIntel(decodeURIComponent(rest[0] || ""), decodeURIComponent(rest[1] || "")),
     manual: showManual, settings: () => showSettings(rest[0] || "global"), guide: showGuide})[view]();
 }
 addEventListener("hashchange", route);

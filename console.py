@@ -32,6 +32,9 @@ import profile as P  # noqa: E402
 import record as R  # noqa: E402
 import session as S  # noqa: E402
 import settings as SET  # noqa: E402
+import wireless as W  # noqa: E402
+import jobs as J  # noqa: E402
+import report as RP  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
@@ -86,7 +89,10 @@ def monitor():
                     leases.append(info)
     except OSError:
         pass
+    act = [j for j in J.list_jobs(limit=300) if j.get("status") in J.ACTIVE]
+    rows = _job_rows() if act else {}
     return {"sessions": sessions, "agents": agents, "leases": leases, "now": time.time(), "out_root": R.out_root(),
+            "jobs": [_job_brief(j, rows) for j in act],
             "stats": {"running": sum(1 for s in sessions if s["state"] == "running"),
                       "interrupted": sum(1 for s in sessions if s["state"] == "interrupted"),
                       "today": sum(1 for s in sessions if time.strftime("%Y%m%d", time.localtime(s.get("started") or 0)) == today),
@@ -119,7 +125,14 @@ def agent_detail(key, since=0):
 # ---------------------------------------------------------------- 测试台账
 def ledger_query(q):
     rows = R.ledger()
-    f = {k: (q.get(k) or [""])[0].strip() for k in ("project", "feature", "verdict", "issue", "version", "model", "text", "since", "until", "session")}
+    f = {k: (q.get(k) or [""])[0].strip() for k in ("project", "feature", "verdict", "issue", "version", "model", "text", "since", "until", "session",
+                                                   "test_version", "tp", "job")}
+    if f["test_version"]:   # 版本测试：测试任务带的版本号，或包版本号相同
+        rows = [r for r in rows if f["test_version"] in (r.get("test_version"), r.get("app_version"))]
+    if f["tp"]:
+        rows = [r for r in rows if r.get("id") == f["tp"]]
+    if f["job"]:
+        rows = [r for r in rows if r.get("job_id") == f["job"]]
     if f["project"]:
         rows = [r for r in rows if r.get("project") == f["project"]]
     if f["feature"]:
@@ -206,11 +219,11 @@ def ledger_stats(rows):
 
 
 # ---------------------------------------------------------------- 需求情报（功能说明书可视化 + 台账覆盖）
-def _coverage(project):
-    """台账里该项目每个测试点 id 的历次结论（新的在前）。"""
+def _coverage(project, version=None):
+    """台账里该项目每个测试点 id 的历次结论（新的在前）。给了 version 只算这个版本的（测试任务带的版本，或包版本号相同）。"""
     cov = {}
     for r in R.ledger():
-        if r.get("project") == project:
+        if r.get("project") == project and (not version or version in (r.get("test_version"), r.get("app_version"))):
             cov.setdefault(r.get("id"), []).append({"t": r.get("t"), "verdict": r.get("verdict"), "feature": r.get("feature"),
                                                      "app_version": r.get("app_version"), "uid": r.get("uid"), "session_id": r.get("session_id")})
     return cov
@@ -276,12 +289,12 @@ def intel_project(project):
             "dirs": P.feature_dirs(project)}
 
 
-def intel_feature(project, name):
+def intel_feature(project, name, version=None):
     try:
-        b = P.load_feature(project, name)
+        b = P.load_feature(project, name, version or None)
     except Exception as e:  # noqa: BLE001
         raise ApiError(f"读说明书失败：{e}", 404)
-    cov = _coverage(project)
+    cov = _coverage(project, version) if version else _coverage(project)
     for tp in b.get("test_points") or []:
         tp["coverage"] = _tp_cov(tp.get("id"), b["name"], cov)
     return {"brief": b}
@@ -447,6 +460,196 @@ def lease_release(serial):
     return {"released": True, "was": {k: info.get(k) for k in ("project", "pid", "host", "token")}, "why": info.get("why_inactive")}
 
 
+# ---------------------------------------------------------------- 版本：需求情报 + 测试用例 + 测试任务
+def _need(v, what):
+    if not v:
+        raise ApiError(f"缺{what}")
+    return v
+
+
+def versions_list(project):
+    _need(project, "项目名")
+    return {"project": project, "versions": P.list_versions(project), "status": P.VERSION_STATUS,
+            "features": [{"name": f["name"], "title": f.get("title")} for f in P.list_features(project) if not f.get("error")],
+            "dirs": [P.version_home(project)] + [x for x in P.version_dirs(project) if x != P.version_home(project)]}
+
+
+def version_detail(project, version):
+    _need(project, "项目名"); _need(version, "版本号")
+    try:
+        m = P.load_version(project, version)
+    except FileNotFoundError as e:
+        raise ApiError(str(e), 404)
+    except ValueError as e:
+        raise ApiError(str(e))
+    cov = _coverage(project, version)
+    reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
+                     "inconsistencies": 0, "missing": 0}
+    for r in m["requirements"]:
+        item = dict(r)
+        if r["brief"] == "missing":
+            tot["missing"] += 1
+            item.update(test_points=[], pending=[], inconsistencies=[])
+            reqs.append(item)
+            continue
+        try:
+            b = P.load_feature(project, r["name"], version)
+        except Exception as e:  # noqa: BLE001
+            item.update(error=str(e), test_points=[], pending=[], inconsistencies=[])
+            reqs.append(item)
+            continue
+        tps = []
+        for tp in b.get("test_points") or []:
+            c = _tp_cov(tp.get("id"), b["name"], cov)
+            tps.append({"id": tp.get("id"), "title": tp.get("title"), "basis": tp.get("basis"), "kind": tp.get("kind"),
+                        "steps": tp.get("steps"), "expect": tp.get("expect"), "note": tp.get("note"),
+                        "last": c["last"], "runs": c["runs"]})
+            tot["test_points"] += 1
+            tot["basis"][tp.get("basis")] = tot["basis"].get(tp.get("basis"), 0) + 1
+            if c["last"]:
+                tot["tested"] += 1
+                v = c["last"]["verdict"]
+                tot["last"][v] = tot["last"].get(v, 0) + 1
+        fields = b.get("fields") or {}
+        pend = [k for k, v in fields.items() if not k.endswith("_doc") and isinstance(v, dict) and v.get("basis") in ("unconfirmed", "plain") and k != "inconsistencies"]
+        inc = fields.get("inconsistencies", {}).get("value") or []
+        inc = inc if isinstance(inc, list) else [inc]
+        tot["pending"] += len(pend)
+        tot["inconsistencies"] += len(inc)
+        item.update(title=r.get("title") or b.get("title"), brief_title=b.get("title"), doc=(b.get("doc") or "")[:300], status=b.get("status"),
+                    test_points=tps, pending=pend, inconsistencies=inc, brief_path=b.get("path"),
+                    confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []))
+        reqs.append(item)
+    rows = _job_rows()
+    jobs = [_job_brief(j, rows) for j in J.list_jobs(project, version, 50)]
+    return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
+            "status": P.VERSION_STATUS}
+
+
+def version_save(project, version, data, create=False):
+    _need(project, "项目名")
+    try:
+        P.check_name("版本号", version or "")
+    except ValueError as e:
+        raise ApiError(str(e))
+    if not isinstance(data, dict):
+        raise ApiError("版本内容应是对象")
+    if data.get("status") and data["status"] not in P.VERSION_STATUS:
+        raise ApiError(f"状态只能是 {list(P.VERSION_STATUS)}")
+    reqs = []
+    for r in data.get("requirements") or []:
+        r = {"name": r} if isinstance(r, str) else {k: v for k, v in dict(r).items() if k in ("name", "title", "jira", "owner", "note", "doc")}
+        try:
+            P.check_name("需求名", r.get("name") or "")
+        except ValueError as e:
+            raise ApiError(str(e))
+        if r["name"] in [x["name"] for x in reqs]:
+            raise ApiError(f"需求 {r['name']} 重复了")
+        reqs.append(r)
+    try:
+        cur = P.load_version(project, version)
+        if create:
+            raise ApiError(f"版本 {version} 已存在", 409)
+        path = cur["path"]
+    except FileNotFoundError:
+        if not create:
+            raise ApiError("没有这个版本", 404)
+        try:
+            P.load(project)
+        except Exception as e:  # noqa: BLE001
+            raise ApiError(f"项目 {project} 不存在：{e}", 404)
+        home = P.version_home(project, version)
+        if not home:
+            raise ApiError("找不到这个项目的说明书目录")
+        path = os.path.join(home, "version.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    obj = {"version": version, "title": data.get("title") or "", "status": data.get("status") or "planning",
+           "release_date": data.get("release_date") or "", "doc": data.get("doc") or "", "requirements": reqs,
+           "updated": time.strftime("%Y-%m-%d %H:%M:%S")}
+    bak = _backup(path)
+    tmp = _write_text(path, json.dumps(obj, ensure_ascii=False, indent=2))
+    os.replace(tmp, path)
+    return {"saved": path, "backup": bak}
+
+
+def _job_rows():
+    rows = {}
+    for r in R.ledger():
+        if r.get("job_id"):
+            rows.setdefault(r["job_id"], []).append(r)
+    return rows
+
+
+def _job_brief(j, rows=None):
+    pg = J.progress(j, (rows or {}).get(j["id"], []) if rows is not None else None)
+    return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
+                                     "claimed", "finished", "summary", "runner")},
+            "items": len(j["items"]), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j)}
+
+
+def jobs_list(q):
+    rows = _job_rows()
+    return {"jobs": [_job_brief(j, rows) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, 100)],
+            "status": J.STATUS, "kinds": J.KINDS, "agent_command": SET.get("agent_command")}
+
+
+def job_detail(job_id):
+    try:
+        d = J.detail(_need(job_id, "任务 id"), with_points=False)
+    except J.JobError as e:
+        raise ApiError(str(e), 404)
+    return {"job": d, **J.state(d), "prompt": J.prompt(d), "log": J.log_tail(d), "status": J.STATUS, "kinds": J.KINDS,
+            "agent_command": SET.get("agent_command")}
+
+
+def report_get(q):
+    try:
+        return RP.markdown(_q1(q, "project"), _q1(q, "version") or None, _q1(q, "feature") or None, _q1(q, "tp") or None, _q1(q, "job") or None)
+    except (J.JobError, ValueError) as e:
+        raise ApiError(str(e))
+
+
+def _jw(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except (J.JobError, ValueError, FileNotFoundError) as e:
+        raise ApiError(str(e))
+
+
+def job_create(b):
+    j = _jw(J.create, _need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
+            b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台")
+    launched, err = False, None
+    if b.get("start") and SET.get("agent_command"):
+        try:
+            j = J.launch(j["id"])
+            launched = True
+        except J.JobError as e:
+            err = str(e)
+    return {"job": _job_brief(j), "launched": launched, "launch_error": err, "prompt": J.prompt(j)}
+
+
+# ---------------------------------------------------------------- 同一 WiFi 的设备
+def _w(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except W.WirelessError as e:
+        raise ApiError(str(e))
+
+
+def wifi_disconnect(addr, force=False):
+    """断开前看占用：有会话正在用这台设备时拒绝（除非 force），免得把 AI 正在跑的测试掐断。"""
+    info = S.lease_info(addr)
+    if info and info.get("active") and not force:
+        raise ApiError(f"设备 {addr} 正被会话 {info.get('token')}（项目 {info.get('project')}）使用，断开会让测试中断。确实要断开请再确认。", 409)
+    return _w(W.disconnect, addr)
+
+
+def wifi_usb_devices():
+    """可以一键转无线的 USB 设备。"""
+    return [{"serial": d["serial"], "model": d.get("model")} for d in S.adb_devices() if d.get("state") == "device" and not W.is_wireless(d["serial"])]
+
+
 # ---------------------------------------------------------------- HTTP
 def _safe_file(path):
     """只允许读会话产物目录下的文件（截图、jsonl）。"""
@@ -468,6 +671,12 @@ GET_ROUTES = {
     "/api/meta": lambda q: {"version": VERSION, "platform": sys.platform, "out_root": R.out_root(), "tools": tools_meta(),
                             "guide_topics": list(M.GUIDE), "verdicts": M.VERDICTS, "issue_status": R.ISSUE_STATUS},
     "/api/monitor": lambda q: monitor(),
+    "/api/versions": lambda q: versions_list(_q1(q, "project")),
+    "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
+    "/api/jobs": lambda q: jobs_list({"project": _q1(q, "project"), "version": _q1(q, "version")}),
+    "/api/job": lambda q: job_detail(_q1(q, "id")),
+    "/api/report": report_get,
+    "/api/wifi": lambda q: dict(_w(W.overview), usb=wifi_usb_devices()),
     "/api/session": lambda q: session_detail(_q1(q, "id"), int(_q1(q, "since", "0") or 0), int(_q1(q, "flow_since", "0") or 0)),
     "/api/agent": lambda q: agent_detail(_q1(q, "key"), int(_q1(q, "since", "0") or 0)),
     "/api/ledger": lambda q: ledger_payload(q),
@@ -478,7 +687,7 @@ GET_ROUTES = {
     "/api/feature": lambda q: feature_get(_q1(q, "project"), _q1(q, "name")),
     "/api/mcp": lambda q: mcp_info(),
     "/api/intel": lambda q: intel_project(_q1(q, "project")),
-    "/api/intel/feature": lambda q: intel_feature(_q1(q, "project"), _q1(q, "name")),
+    "/api/intel/feature": lambda q: intel_feature(_q1(q, "project"), _q1(q, "name"), _q1(q, "version")),
     "/api/repos": lambda q: repos_info(),
 }
 
@@ -534,6 +743,16 @@ POST_ROUTES = {
     "/api/mcp/write": _post_write_mcp,
     "/api/repos/pull": _post_pull,
     "/api/lease/release": lambda b: lease_release(b.get("serial") or ""),
+    "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
+    "/api/jobs": job_create,
+    "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
+    "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},
+    "/api/wifi/pair": lambda b: _w(W.pair, b.get("addr"), b.get("code")),
+    "/api/wifi/connect": lambda b: _w(W.connect, b.get("addr")),
+    "/api/wifi/disconnect": lambda b: wifi_disconnect(b.get("addr"), bool(b.get("force"))),
+    "/api/wifi/tcpip": lambda b: _w(W.enable_tcpip, b.get("serial") or "", b.get("port") or 5555),
+    "/api/wifi/reconnect": lambda b: {"results": _w(W.reconnect_saved)},
+    "/api/wifi/forget": lambda b: W.forget(b.get("key") or ""),
     "/api/ledger/issue": _post_issue,
 }
 
@@ -583,6 +802,14 @@ class Handler(BaseHTTPRequestHandler):
             fn = time.strftime("测试台账_%Y%m%d_%H%M.csv")
             return self._send(200, data, "text/csv; charset=utf-8",
                               {"Content-Disposition": f"attachment; filename=ledger.csv; filename*=UTF-8''{quote(fn)}"})
+        if u.path == "/api/report.md":
+            try:
+                rep = report_get(q)
+            except ApiError as e:
+                return self._send(e.status, {"ok": False, "error": str(e)})
+            fn = "测试报告_" + rep["scope"].replace(" / ", "_").replace(" ", "") + time.strftime("_%Y%m%d_%H%M.md")
+            return self._send(200, rep["markdown"].encode("utf-8"), "text/markdown; charset=utf-8",
+                              {"Content-Disposition": f"attachment; filename=report.md; filename*=UTF-8''{quote(fn)}"})
         fn = GET_ROUTES.get(u.path)
         if not fn:
             return self._send(404, {"ok": False, "error": "not found"})
@@ -615,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self._send(200, {"ok": True, **fn(body)})
         except ApiError as e:
-            return self._send(e.status, {"ok": False, "error": str(e)})
+            return self._send(e.status, {"ok": False, "error": str(e), "status": e.status})
         except Exception as e:  # noqa: BLE001
             return self._send(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
 

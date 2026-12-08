@@ -8,9 +8,10 @@ async function showMonitor(){
     el.dataset.built = 1;
     el.innerHTML = `
       <div class="kpis" id="monKpis"></div>
+      <div class="card" id="monJobs" style="margin-bottom:12px;display:none"></div>
       <div class="grid" style="grid-template-columns:320px 1fr;align-items:start">
         <div class="grid">
-          <div class="card"><h2>设备<span class="sp"></span><button onclick="loadDeviceWall(true)">刷新</button></h2><div id="devWall" class="list"><div class="empty">正在查设备…</div></div></div>
+          <div class="card"><h2>设备<span class="sp"></span><button onclick="wifiPanel()" title="连接同一 WiFi 下的手机">无线连接</button><button onclick="loadDeviceWall(true)">刷新</button></h2><div id="devWall" class="list"><div class="empty">正在查设备…</div></div></div>
           <div class="card"><h2>AI 客户端<span class="hint">（接入 MCP 的 Agent 进程）</span></h2><div id="agentList" class="list"></div></div>
         </div>
         <div class="card">
@@ -40,6 +41,8 @@ async function loadMonitor(){
     ["今日会话", st.today, "含已结束"],
     ["异常中断", st.interrupted, st.interrupted ? "进程退出前没关会话，需人工核对设备状态" : "无"],
   ].map(([l, v, s], i) => `<div class="kpi"><div class="l">${l}</div><div class="v" style="${i === 3 && v ? "color:var(--bad)" : ""}">${v}</div><div class="s">${s}</div></div>`).join("");
+  const mj = $("#monJobs");
+  if(mj){ mj.style.display = r.jobs?.length ? "" : "none"; if(r.jobs?.length) mj.innerHTML = `<h2>进行中的测试任务<span class="hint">（QA 在「版本测试」里选的内容）</span></h2>` + jobsTable(r.jobs); }
   const projs = [...new Set(r.sessions.map(s => s.project))].sort();
   const sel = $("#monProject"); const keep = sel.value;
   sel.innerHTML = `<option value="">全部项目</option>` + projs.map(p => `<option ${p === keep ? "selected" : ""}>${esc(p)}</option>`).join("");
@@ -94,11 +97,94 @@ async function loadDeviceWall(){
     const ls = leases.find(l => l.serial === d.serial && !l.active);
     return `<div class="item" ${run ? `onclick="location.hash='#session/${encodeURIComponent(run.session_id)}'"` : ""}>
       <div class="row" style="margin:0"><span class="t">${esc(d.model || d.serial)}</span><span class="sp" style="flex:1"></span><span class="pill ${k}">${esc(lab)}</span></div>
-      <div class="hint">${esc(d.serial)} · ${esc(d.platform)}${d.size ? " · " + esc(d.size) : ""}${d.installed?.length ? " · 装了 " + esc(d.installed.join("/")) : ""}</div>
+      <div class="hint">${connPill(d)}${esc(d.serial)} · ${esc(d.platform)}${d.size ? " · " + esc(d.size) : ""}${d.installed?.length ? " · 装了 " + esc(d.installed.join("/")) : ""}</div>
       ${run ? `<div class="hint">正在测 <b>${esc(run.project)}</b>（${esc(run.agent?.name || "")}）→ 点击查看</div>` : d.owner ? `<div class="hint">占用：${esc(d.owner.project)} · pid ${esc(d.owner.pid)}</div>` : ""}
-      ${ls ? `<div class="row"><span class="hint">残留占用（${esc(ls.why_inactive)}）</span><button onclick="event.stopPropagation();releaseLease(${jsq(d.serial)})">释放</button></div>` : ""}</div>`;
+      ${sameAs(d)}${ls ? `<div class="row"><span class="hint">残留占用（${esc(ls.why_inactive)}）</span><button onclick="event.stopPropagation();releaseLease(${jsq(d.serial)})">释放</button></div>` : ""}</div>`;
   }).join("") : `<div class="empty">没有发现设备：检查 USB、手机上是否点了"允许 USB 调试"、adb 是否在 PATH 里。</div>`;
 }
+function connPill(d){ return d.conn === "wifi" ? '<span class="pill" title="同一 WiFi 下的无线调试连接">WiFi</span> ' : d.conn === "usb" ? '<span class="pill gray">USB</span> ' : ""; }
+function sameAs(d){ return d.same_as?.length ? `<div class="hint">与 ${esc(d.same_as.join("、"))} 是同一台手机（占用共用）</div>` : ""; }
+
+/* ---------- 同一 WiFi 的设备：配对 / 连接 / USB 转无线 / 重连 */
+let WIFI = null;
+async function wifiPanel(keep){
+  if(!keep) openDrawer("无线连接（同一 WiFi 下的手机）", `<div class="empty">正在查找局域网里的设备…</div>`);
+  const r = await GET("/api/wifi"); if(!r.ok) return;
+  WIFI = r;
+  const sv = r.saved || [], svc = r.services || [], usb = r.usb || [];
+  const conn = svc.filter(x => x.kind === "connect"), pairing = svc.filter(x => x.kind === "pairing");
+  const pairAddr = $("#wfPairAddr")?.value || (pairing[0]?.addr || ""), conAddr = $("#wfConAddr")?.value || "";
+  $("#drawerBody").innerHTML = `
+    <div class="hint" style="margin-bottom:10px">手机和电脑连同一个 WiFi。连上后它就是设备列表里的一台普通设备，AI 和控制台都能用；同一台手机插着 USB 又连着 WiFi 时算一台，不会被两个会话同时占用。</div>
+    <h3 style="font-size:13px;margin:6px 0">记住的设备<span class="sp"></span></h3>
+    ${sv.length ? `<div class="list">${sv.map(v => `<div class="item" style="cursor:default"><div class="row" style="margin:0"><span class="t">${esc(v.model || v.key)}</span><span style="flex:1"></span><span class="pill ${v.online ? "ok" : "gray"}">${v.online ? "已连接" : "未连接"}</span></div>
+      <div class="hint mono">${esc(v.addr)}${v.serial_no ? " · " + esc(v.serial_no) : ""} · 上次连接 ${esc(v.last_connected || "")}</div>
+      <div class="row">${v.online ? `<button onclick="wifiDisconnect(${jsq(v.addr)})">断开</button>` : `<button class="primary" onclick="wifiConnect(${jsq(v.addr)})">重连</button>`}<button onclick="wifiForget(${jsq(v.key)})">忘记</button></div></div>`).join("")}</div>
+      <div class="row"><button onclick="wifiReconnect()">重连全部未连接的</button><span class="hint">查设备时也会在后台自动重连（设置 → 全局设置 可关）</span></div>`
+      : `<div class="hint">还没有连过无线设备。</div>`}
+
+    <h3 style="font-size:13px;margin:16px 0 6px">局域网里发现的设备 <span class="hint">${r.mdns ? "（手机开着「无线调试」就会出现）" : "（本机 adb 的局域网发现不可用，请手动输入地址）"}</span><span class="sp"></span></h3>
+    ${conn.length || pairing.length ? `<div class="list">${conn.map(x => `<div class="item" style="cursor:default"><div class="row" style="margin:0"><span class="t mono">${esc(x.serial_no || x.name)}</span><span style="flex:1"></span>${x.online ? '<span class="pill ok">已连接</span>' : `<button class="primary" onclick="wifiConnect(${jsq(x.addr)})">${x.known ? "连接" : "连接（未配对的要先配对）"}</button>`}</div><div class="hint mono">${esc(x.addr)}</div></div>`).join("")}
+      ${pairing.map(x => `<div class="item" style="cursor:default"><div class="row" style="margin:0"><span class="t mono">${esc(x.serial_no || x.name)}</span><span class="pill warn">等待配对</span><span style="flex:1"></span><button onclick="$('#wfPairAddr').value=${jsq(x.addr)};$('#wfCode').focus()">用配对码配对</button></div><div class="hint mono">${esc(x.addr)}</div></div>`).join("")}</div>`
+      : `<div class="hint">没发现。手机上打开 开发者选项 → 无线调试；或用下面的方式手动连。</div>`}
+    <div class="row"><button onclick="wifiPanel(true)">重新查找</button></div>
+
+    <h3 style="font-size:13px;margin:16px 0 6px">配对码配对（Android 11 及以上，第一次连需要）</h3>
+    <div class="hint">手机：设置 → 开发者选项 → 无线调试 → 打开 → <b>使用配对码配对设备</b>，把弹窗里的 IP 地址和端口、6 位配对码填到这里（弹窗不要关）。</div>
+    <div class="row"><input type="text" id="wfPairAddr" class="grow mono" placeholder="配对地址 IP:端口，如 192.168.1.23:41234" value="${esc(pairAddr)}"><input type="text" id="wfCode" class="mono" style="width:110px" placeholder="6 位配对码" maxlength="6" inputmode="numeric"></div>
+    <div class="row"><input type="text" id="wfConAddr2" class="grow mono" placeholder="连接地址（可不填）：「无线调试」页面上的 IP 地址和端口"><button class="primary" onclick="wifiPair()">配对并连接</button></div>
+
+    <h3 style="font-size:13px;margin:16px 0 6px">直接连接（已配对过，或手机已开 adb tcpip）</h3>
+    <div class="row"><input type="text" id="wfConAddr" class="grow mono" placeholder="IP:端口，如 192.168.1.23:37123；只写 IP 默认 5555" value="${esc(conAddr)}"><button class="primary" onclick="wifiConnect($('#wfConAddr').value)">连接</button></div>
+
+    <h3 style="font-size:13px;margin:16px 0 6px">USB 转无线（任何 Android 版本）</h3>
+    <div class="hint">先用 USB 连着，点一下就切成无线并自动连上，之后可以拔线。手机重启后要再用 USB 做一次。</div>
+    ${usb.length ? `<div class="list">${usb.map(d => `<div class="item" style="cursor:default"><div class="row" style="margin:0"><span class="t">${esc(d.model || d.serial)}</span><span class="hint mono">${esc(d.serial)}</span><span style="flex:1"></span><button class="primary" onclick="wifiTcpip(${jsq(d.serial)}, this)">转为无线</button></div></div>`).join("")}</div>` : `<div class="hint">当前没有 USB 连着的设备。</div>`}`;
+}
+async function wifiDone(msg){ toast(msg, "ok", 4000); await wifiPanel(true); if($("#devWall")) loadDeviceWall(); if($("#mDevs")) mDevices(); }
+async function wifiConnect(addr){
+  addr = (addr || "").trim(); if(!addr) return toast("填 IP:端口", "bad");
+  toast("正在连接 " + esc(addr) + "…", "", 3000);
+  const r = await POST("/api/wifi/connect", {addr}); if(!r.ok) return;
+  await wifiDone(r.hint ? `已连上 ${esc(r.serial)}，${esc(r.hint)}` : `已连上 ${esc(r.model || r.serial)}`);
+}
+async function wifiPair(){
+  const addr = $("#wfPairAddr").value.trim(), code = $("#wfCode").value.trim(), con = $("#wfConAddr2").value.trim();
+  if(!addr || !/^\d{6}$/.test(code)) return toast("填配对地址和 6 位配对码", "bad");
+  toast("正在配对…", "", 3000);
+  const p = await POST("/api/wifi/pair", {addr, code}); if(!p.ok) return;
+  let target = con;
+  if(!target){   // 没填连接地址：配对后在局域网发现里找同一台手机的连接端口
+    for(let i = 0; i < 4 && !target; i++){
+      await new Promise(r => setTimeout(r, 1500));
+      const r = await GET("/api/wifi"); if(!r.ok) break;
+      const ip = addr.split(":")[0];
+      const hit = (r.services || []).find(x => x.kind === "connect" && ((p.serial_no && x.serial_no === p.serial_no) || x.addr.split(":")[0] === ip));
+      if(hit) target = hit.addr;
+    }
+  }
+  if(!target){ toast("已配对。没找到连接端口：把手机「无线调试」页面上的 IP 地址和端口填进「直接连接」", "ok", 9000); return wifiPanel(true); }
+  await wifiConnect(target);
+}
+async function wifiDisconnect(addr){
+  let r = await fetch("/api/wifi/disconnect", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({addr})}).then(x => x.json());
+  if(!r.ok && r.status === 409){ if(!confirm(r.error)) return; r = await POST("/api/wifi/disconnect", {addr, force: true}); }
+  else if(!r.ok) return toast(esc(r.error), "bad", 9000);
+  if(r.ok) wifiDone("已断开 " + esc(addr));
+}
+async function wifiForget(key){ if(!confirm("忘记这台设备？之后不再自动重连（不影响当前连接）。")) return; const r = await POST("/api/wifi/forget", {key}); if(r.ok) wifiDone("已忘记"); }
+async function wifiReconnect(){
+  toast("正在重连…", "", 3000);
+  const r = await POST("/api/wifi/reconnect", {}); if(!r.ok) return;
+  const ok = r.results.filter(x => x.ok).length, bad = r.results.filter(x => !x.ok);
+  await wifiDone(r.results.length ? `重连成功 ${ok} 台` + (bad.length ? `，失败 ${bad.length} 台：${esc(bad.map(x => (x.model || x.key) + "：" + x.error).join("；"))}` : "") : "记住的设备都已连接");
+}
+async function wifiTcpip(serial, btn){
+  btn.disabled = true; btn.textContent = "切换中…";
+  const r = await POST("/api/wifi/tcpip", {serial}); btn.disabled = false; btn.textContent = "转为无线";
+  if(r.ok) wifiDone(`已转为无线：${esc(r.serial)}，现在可以拔掉 USB`);
+}
+
 async function releaseLease(serial){
   if(!confirm(`释放设备 ${serial} 的残留占用？\n只有占用进程已退出或已过期才能释放。`)) return;
   const r = await POST("/api/lease/release", {serial}); if(r.ok){ toast("已释放", "ok"); loadMonitor(); loadDeviceWall(); }
@@ -338,15 +424,15 @@ function historyDots(h){
   if(!h || h.length < 2) return "";
   return `<span style="display:inline-flex;gap:2px" title="同一测试点最近 ${h.length} 次（新的在左）">${h.slice(0, 10).map(x => `<span class="dot" style="background:${vcol(x.verdict)}"></span>`).join("")}</span>`;
 }
-function ledgerDetail(i){
-  const r = LG.data.rows[i], it = r.issue || {};
+function ledgerDetail(i, rows){
+  const r = (rows || LG.data.rows)[i], it = r.issue || {};
   const field = (k, v) => v ? `<div>${k}</div><div>${esc(v)}</div>` : "";
   openDrawer(`台账 · ${r.title}`, `
     <div class="row" style="margin:0 0 10px">${vpill(r.verdict)}${r.issue ? ipill(it.status) : ""}<span class="hint mono">${esc(r.uid)}</span></div>
     <div class="kv">${field("项目", r.project)}${field("功能", r.feature)}${field("测试点", r.id)}${field("时间", fmtT(r.t))}
       ${field("期望", r.expected)}${field("实际", r.actual)}${field("依据", r.basis)}${field("备注", r.note)}
       ${field("包版本", [r.app_version, r.app_code].filter(Boolean).join(" / "))}${field("机型", [r.model, r.serial, r.platform].filter(Boolean).join(" · "))}
-      ${field("执行者", r.agent)}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
+      ${field("执行者", r.agent)}${field("测试版本", r.test_version)}${r.job_id ? `<div>测试任务</div><div><a href="#job/${encodeURIComponent(r.job_id)}">${esc(r.job_id)}</a></div>` : ""}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
       <div>会话</div><div><a href="#session/${encodeURIComponent(r.session_id)}">${esc(r.session_id)} → 回放</a></div></div>
     ${(r.steps || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">复现步骤</h3><ol style="margin:0;padding-left:20px">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${(r.evidence || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">证据</h3>${evidenceHtml(r.evidence)}` : ""}
@@ -361,7 +447,7 @@ function ledgerDetail(i){
 }
 async function saveIssue(uid){
   const r = await POST("/api/ledger/issue", {uid, status: $("#isSt").value || undefined, jira: $("#isJira").value, owner: $("#isOwner").value, note: $("#isNote").value});
-  if(r.ok){ toast("已保存", "ok", 2500); closeDrawer(); loadLedger(); }
+  if(r.ok){ toast("已保存", "ok", 2500); closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route(); }
 }
 
 /* ======================================================== 需求情报 */
@@ -504,7 +590,7 @@ async function showManual(){
     el.innerHTML = `<div class="manual">
       <div class="mcol">
         <div class="card"><h2>项目</h2><select id="mProject" style="width:100%" onchange="localStorage.setItem('dqa.project', this.value)"></select></div>
-        <div class="card"><h2>设备<span class="sp"></span><button onclick="mDevices()">刷新</button></h2><div id="mDevs" class="list"></div></div>
+        <div class="card"><h2>设备<span class="sp"></span><button onclick="wifiPanel()" title="连接同一 WiFi 下的手机">无线连接</button><button onclick="mDevices()">刷新</button></h2><div id="mDevs" class="list"></div></div>
         <div class="card"><h2>开测试会话</h2>
           <div class="row"><label><input type="checkbox" id="mLaunch" checked>不在前台就拉起</label><label><input type="checkbox" id="mRelaunch">先杀进程再拉起</label></div>
           <div class="row"><label><input type="checkbox" id="mTest">设备上登录的是<b>测试账号</b>（允许写操作）</label></div>
@@ -532,7 +618,7 @@ async function showManual(){
 async function mDevices(){
   const r = await tool("device_list", {check_lock: true}, {quiet: true}); if(!r.ok) return;
   $("#mDevs").innerHTML = (r.result.devices || []).map(d => `<div class="item ${d.serial === MS.serial ? "sel" : ""}" onclick="MS.serial = MS.serial === ${jsq(d.serial)} ? null : ${jsq(d.serial)};$('#mOpenHint').textContent='设备：'+(MS.serial||'自动挑');mDevices()">
-    <div class="t">${esc(d.model || d.serial)} <span class="pill ${d.status === "free" ? "ok" : "warn"}">${esc(d.status)}</span></div><div class="hint">${esc(d.serial)}${d.owner ? " · 占用：" + esc(d.owner.project) : ""}</div></div>`).join("") || `<div class="hint">没有设备</div>`;
+    <div class="t">${esc(d.model || d.serial)} <span class="pill ${d.status === "free" ? "ok" : "warn"}">${esc(d.status)}</span></div><div class="hint">${connPill(d)}${esc(d.serial)}${d.owner ? " · 占用：" + esc(d.owner.project) : ""}</div>${sameAs(d)}</div>`).join("") || `<div class="hint">没有设备</div>`;
 }
 async function mSync(){
   const r = await tool("session_list", {}, {quiet: true}); if(!r.ok) return;
@@ -854,3 +940,302 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
     const m = await fetch("/api/monitor").then(x => x.json()).catch(() => null); if(!m?.ok) return; MONDATA = m; const n = m.stats.running;
     $("#liveBadge").className = "pill " + (n ? "ok" : "gray"); $("#liveBadge").innerHTML = n ? `<span class="dot live" style="background:var(--ok)"></span>${n} 个会话进行中` : "没有进行中的会话"; }, 6000);
 })();
+
+/* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
+const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], released:["已上线","ok"]};
+const BRIEF_SRC = {version:["本版本情报","ok"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
+const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
+const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: ""};
+const vtKey = (f, id) => f + "\u0001" + id;
+
+async function showVersions(project, version, feature){
+  const el = $("#v-versions");
+  const pr = await tool("project_list", {}, {quiet: true});
+  const projects = pr.ok ? (pr.result.projects || []).filter(p => !p.error).map(p => p.name) : [];
+  VT.project = project || VT.project || localStorage.getItem("dqa.project") || projects[0] || "";
+  if(VT.project !== project && !version){ history.replaceState(null, "", `#versions/${encodeURIComponent(VT.project)}`); }
+  localStorage.setItem("dqa.project", VT.project);
+  if(version !== VT.version){ VT.sel = new Set(); VT.open = new Set(); VT.form = null; }
+  VT.version = version || ""; VT.feature = feature || "";
+  const r = await GET(`/api/versions?project=${encodeURIComponent(VT.project)}`); if(!r.ok) return;
+  VT.list = r;
+  el.innerHTML = `<div class="grid" style="grid-template-columns:260px 1fr;align-items:start">
+    <div class="card"><h2>项目</h2><select style="width:100%" onchange="location.hash='#versions/'+encodeURIComponent(this.value)">${projects.map(p => `<option ${p === VT.project ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+      <h2 style="margin-top:14px">版本<span class="sp"></span><button onclick="versionEdit(true)">新建版本</button></h2>
+      <div class="list">${r.versions.map(v => `<a class="item ${v.version === VT.version ? "sel" : ""}" style="display:block;color:inherit;text-decoration:none" href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(v.version)}">
+        <div class="row" style="margin:0"><span class="t">${esc(v.version)}</span><span style="flex:1"></span>${v.status ? `<span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status])[0])}</span>` : ""}</div>
+        <div class="hint">${esc(v.title || "")}${v.error ? `<span style="color:var(--bad)">${esc(v.error)}</span>` : ` · ${v.requirements} 个需求`}${v.release_date ? " · " + esc(v.release_date) : ""}</div></a>`).join("") || `<div class="hint">还没有版本。点「新建版本」，把这个版本要做的需求列进去。</div>`}</div>
+      <div class="hint" style="margin-top:10px;word-break:break-all">版本清单和本版本的需求情报存在 ${esc((r.dirs || [])[0] || "")}/&lt;版本&gt;/ 下，和项目配置同一个仓库。</div></div>
+    <div id="vtBody">${VT.version ? `<div class="empty">加载 ${esc(VT.version)}…</div>` : `<div class="card"><div class="empty">左边选一个版本，或新建版本。<br>策划：把版本要做的需求列进版本清单，再让 AI 按需求文档生成每个需求的情报和测试用例；<br>QA：勾选整个版本或其中的需求 / 用例，点「开始测试」交给 AI 执行。</div></div>`}</div></div>`;
+  if(VT.version) feature ? showVtFeature() : loadVersion();
+}
+
+async function loadVersion(keepScroll){
+  const r = await GET(`/api/version?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok){ $("#vtBody").innerHTML = ""; return; }
+  VT.data = r; renderVersion();
+  if(r.jobs.some(j => ["queued","running"].includes(j.status))){ clearTimeout(TIMERS.vt); TIMERS.vt = setTimeout(() => { if(location.hash.startsWith("#versions/") && !VT.feature) loadVersion(true); }, 5000); }
+}
+function vtAllKeys(){ const out = []; VT.data.requirements.forEach(q => q.test_points.forEach(t => out.push(vtKey(q.name, t.id)))); return out; }
+function renderVersion(){
+  const d = VT.data, v = d.version, t = d.totals;
+  if($("#vtDev")) VT.form = {dev: $("#vtDev").value, test: $("#vtTest").checked, note: $("#vtNote").value};   // 定时刷新不丢已填的内容
+  const sy = window.scrollY;
+  const cov = t.test_points ? t.tested / t.test_points : null;
+  const judged = ["pass","fail","mismatch"].reduce((a, k) => a + (t.last[k] || 0), 0);
+  const all = vtAllKeys(), nsel = all.filter(k => VT.sel.has(k)).length;
+  $("#vtBody").innerHTML = `
+    <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
+      <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
+      <span style="flex:1"></span><button onclick="versionEdit()">编辑版本清单</button><button onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+      <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)}}">台账</a></div>
+      ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}</div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">需求</div><div class="v">${t.requirements}</div><div class="s">${t.missing ? `<span style="color:var(--warn)">${t.missing} 个待生成情报</span>` : "情报齐全"}</div></div>
+      <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
+      <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
+      <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
+      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${t.pending ? "color:var(--warn)" : ""}">${t.pending}</div><div class="s">三方不一致 ${t.inconsistencies}</div></div>
+    </div>
+    <div class="card" style="margin-bottom:12px;position:sticky;top:0;z-index:3">
+      <div class="row" style="margin:0;flex-wrap:wrap"><label><input type="checkbox" ${nsel && nsel === all.length ? "checked" : ""} onchange="vtSelAll(this.checked)"> <b>整个版本</b></label>
+        <span class="hint">已选 <b>${nsel}</b> / ${all.length} 个用例${nsel ? `（${d.requirements.filter(q => q.test_points.some(x => VT.sel.has(vtKey(q.name, x.id)))).length} 个需求）` : ""}</span>
+        <span style="flex:1"></span>
+        <select id="vtDev" title="执行设备"><option value="">设备：自动挑空闲的</option></select>
+        <label title="设备上登录的是测试账号，允许写操作（改存档、GM 赋值、改时间）"><input type="checkbox" id="vtTest" checked>测试账号</label>
+        <input type="text" id="vtNote" placeholder="给 AI 的补充说明（可选）" style="width:200px">
+        <button onclick="vtStart(false)" ${nsel ? "" : "disabled"}>只建任务</button>
+        <button class="primary" onclick="vtStart(true)" ${nsel ? "" : "disabled"}>开始测试</button></div></div>
+    <div class="grid" style="gap:10px">${d.requirements.map(vtReqCard).join("") || `<div class="card"><div class="empty">版本清单里还没有需求：点「编辑版本清单」添加。</div></div>`}</div>
+    <div class="card" style="margin-top:12px"><h2>本版本的测试任务<span class="sp"></span></h2>${jobsTable(d.jobs)}</div>`;
+  if(VT.form){ $("#vtTest").checked = VT.form.test; $("#vtNote").value = VT.form.note; }
+  window.scrollTo(0, sy);
+  vtDevices();
+}
+function vtReqCard(q){
+  const [sl, sk] = BRIEF_SRC[q.brief] || [q.brief, "gray"];
+  const tps = q.test_points || [], keys = tps.map(t => vtKey(q.name, t.id)), ns = keys.filter(k => VT.sel.has(k)).length;
+  const last = {}; let tested = 0; tps.forEach(t => { if(t.last){ tested++; last[t.last.verdict] = (last[t.last.verdict] || 0) + 1; } });
+  const basis = {}; tps.forEach(t => basis[t.basis] = (basis[t.basis] || 0) + 1);
+  const open = VT.open.has(q.name);
+  return `<div class="card">
+    <div class="row" style="margin:0;align-items:flex-start">
+      <input type="checkbox" style="margin-top:4px" ${tps.length ? "" : "disabled"} ${ns && ns === keys.length ? "checked" : ""} onchange="vtSelReq(${jsq(q.name)}, this.checked)" title="选这个需求的全部用例">
+      <div style="flex:1;min-width:0"><div class="row" style="margin:0"><a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}"><b>${esc(q.title || q.name)}</b></a><span class="hint mono">${esc(q.name)}</span>
+        <span class="pill ${sk}">${esc(sl)}</span>${q.jira ? `<span class="pill gray">${esc(q.jira)}</span>` : ""}${q.owner ? `<span class="hint">策划 ${esc(q.owner)}</span>` : ""}</div>
+        ${q.error ? `<div style="color:var(--bad)">${esc(q.error)}</div>` : ""}${q.note ? `<div class="hint">${esc(q.note)}</div>` : ""}
+        ${q.brief === "missing" ? `<div class="hint" style="margin-top:4px">还没有需求情报和测试用例。</div>` : `
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:16px;margin-top:6px">
+          <div><div class="hint">用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 探索 ${basis.explore || 0}</div>${basisBar(basis, 8)}</div>
+          <div><div class="hint">本版本已测 ${tested} / ${tps.length}${last.fail ? ` · <span style="color:var(--v-fail)">失败 ${last.fail}</span>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</div>${stackBar(last, tps.length, 8)}</div></div>
+        <div class="hint" style="margin-top:4px">${q.pending.length ? `<span style="color:var(--warn)">待确认字段 ${q.pending.length}</span> · ` : ""}${q.inconsistencies.length ? `<span style="color:var(--v-fail)">不一致 ${q.inconsistencies.length}</span> · ` : ""}已选 ${ns} 个用例</div>`}</div>
+      <div class="row" style="margin:0;flex-shrink:0">${q.brief !== "version" ? `<button onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, ${q.brief === "base"})" title="让 AI 按需求文档生成这个版本的需求情报和测试用例">${q.brief === "missing" ? "让 AI 生成情报" : "生成本版本情报"}</button>` : ""}
+        ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例" : "选择用例 ▾"}</button>` : ""}
+        <a href="#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(q.name)}">数据与报告 →</a></div></div>
+    ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th><th>最近结论（本版本）</th></tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+      return `<tr><td><input type="checkbox" ${VT.sel.has(k) ? "checked" : ""} onchange="vtSel(${jsq(q.name)}, ${jsq(t.id)}, this.checked)"></td>
+        <td><b>${esc(t.title || t.id)}</b><div class="hint mono">${esc(t.id)}</div></td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
+        <td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : ""}</div>`;
+}
+function vtSel(f, id, on){ on ? VT.sel.add(vtKey(f, id)) : VT.sel.delete(vtKey(f, id)); renderVersion(); }
+function vtSelReq(f, on){ const q = VT.data.requirements.find(x => x.name === f); (q.test_points || []).forEach(t => on ? VT.sel.add(vtKey(f, t.id)) : VT.sel.delete(vtKey(f, t.id))); renderVersion(); }
+function vtSelAll(on){ vtAllKeys().forEach(k => on ? VT.sel.add(k) : VT.sel.delete(k)); renderVersion(); }
+async function vtDevices(){
+  const r = await tool("device_list", {check_lock: false}, {quiet: true}); if(!r.ok || !$("#vtDev")) return;
+  const keep = VT.form?.dev || $("#vtDev").value;
+  $("#vtDev").innerHTML = `<option value="">设备：自动挑空闲的</option>` + (r.result.devices || []).filter(d => d.platform === "android" || d.status !== "disconnected").map(d => `<option value="${esc(d.serial)}" ${d.serial === keep ? "selected" : ""}>${esc(d.model || d.serial)}${d.conn === "wifi" ? "（WiFi）" : ""} · ${esc(d.status)}</option>`).join("");
+}
+function vtItems(){
+  const by = {};
+  [...VT.sel].forEach(k => { const [f, id] = k.split("\u0001"); (by[f] = by[f] || []).push(id); });
+  return Object.entries(by).map(([feature, ids]) => {
+    const q = VT.data.requirements.find(x => x.name === feature);
+    return ids.length === (q?.test_points || []).length ? {feature} : {feature, ids};
+  });
+}
+async function vtStart(start){
+  const items = vtItems(); if(!items.length) return toast("先勾选要测的内容", "bad");
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "test", serial: $("#vtDev").value || null,
+    test_account: $("#vtTest").checked, note: $("#vtNote").value, start}); if(!r.ok) return;
+  if(start && r.launched) toast("已拉起 AI 开始测试", "ok", 4000);
+  else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
+  VT.sel = new Set();
+  location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+async function vtBriefJob(name, title, hasBase){
+  if(!confirm(`让 AI 生成「${title}」在 ${VT.version} 的需求情报和测试用例？\n${hasBase ? "会以基础说明书为底，只改这个版本变化的部分；" : ""}写到版本目录里，生成后仍需策划确认期望值。`)) return;
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "brief", items: [{feature: name, title}], start: true}); if(!r.ok) return;
+  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+
+/* ---------- 版本清单编辑（策划） */
+function versionEdit(create){
+  const v = create ? {version: "", title: "", status: "planning", release_date: "", doc: ""} : VT.data.version;
+  const reqs = create ? [] : VT.data.requirements.map(q => ({name: q.name, title: q.title || "", jira: q.jira || "", owner: q.owner || "", note: q.note || ""}));
+  VT.edit = {create, reqs};
+  openDrawer(create ? "新建版本" : `编辑版本清单 · ${v.version}`, `
+    <div class="field" style="grid-template-columns:90px 1fr"><div>版本号</div><input type="text" id="veVer" class="mono" value="${esc(v.version)}" ${create ? "" : "disabled"} placeholder="如 1.5.0">
+      <div>标题</div><input type="text" id="veTitle" value="${esc(v.title || "")}" placeholder="如 12 月版本：存钱罐改版 + 新活动">
+      <div>状态</div><select id="veStatus">${Object.entries(VSTAT).map(([k, [n]]) => `<option value="${k}" ${v.status === k ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <div>计划上线</div><input type="date" id="veDate" value="${esc(v.release_date || "")}">
+      <div>版本文档</div><textarea id="veDoc" rows="3" placeholder="需求文档链接 / 版本说明">${esc(v.doc || "")}</textarea></div>
+    <h3 style="font-size:13px;margin:14px 0 6px">需求</h3>
+    <div id="veReqs"></div>
+    <div class="row"><select id="veAdd" class="grow"><option value="">从已有功能里添加…</option>${(VT.list.features || []).map(f => `<option value="${esc(f.name)}">${esc(f.title || f.name)}（${esc(f.name)}）</option>`).join("")}</select><button onclick="veAddReq($('#veAdd').value)">添加</button></div>
+    <div class="row"><input type="text" id="veNew" class="grow mono" placeholder="新需求的英文名，如 xmas_event"><button onclick="veAddReq($('#veNew').value.trim(), true)">添加新需求</button></div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="versionSave()">保存</button><span class="hint">保存前自动备份；新需求保存后可以点「让 AI 生成情报」。</span></div>`);
+  veRender();
+}
+function veRender(){
+  $("#veReqs").innerHTML = VT.edit.reqs.length ? `<table><tr><th>需求</th><th>标题</th><th>Jira</th><th>策划</th><th>备注</th><th></th></tr>${VT.edit.reqs.map((q, i) => `<tr><td class="mono">${esc(q.name)}</td>
+    ${["title","jira","owner","note"].map(k => `<td><input type="text" style="width:100%" value="${esc(q[k] || "")}" oninput="VT.edit.reqs[${i}].${k}=this.value"></td>`).join("")}
+    <td><button onclick="VT.edit.reqs.splice(${i},1);veRender()">移除</button></td></tr>`).join("")}</table>` : `<div class="hint">还没有需求。</div>`;
+}
+function veAddReq(name, isNew){
+  if(!name) return; if(!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name)) return toast("需求名只能用字母、数字、_ . -", "bad");
+  if(VT.edit.reqs.some(q => q.name === name)) return toast("已经在清单里了", "bad");
+  const f = (VT.list.features || []).find(x => x.name === name);
+  VT.edit.reqs.push({name, title: f?.title || "", jira: "", owner: "", note: ""}); veRender();
+}
+async function versionSave(){
+  const version = $("#veVer").value.trim(); if(!version) return toast("填版本号", "bad");
+  const data = {title: $("#veTitle").value, status: $("#veStatus").value, release_date: $("#veDate").value, doc: $("#veDoc").value, requirements: VT.edit.reqs};
+  const r = await POST("/api/version", {project: VT.project, version, data, create: VT.edit.create}); if(!r.ok) return;
+  toast("已保存", "ok", 2500); closeDrawer();
+  if(VT.edit.create) location.hash = `#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(version)}`; else showVersions(VT.project, VT.version);
+}
+
+/* ---------- 单个需求：情报 + 用例 + 这个需求的测试台账 / 数据 + 测试报告 */
+async function showVtFeature(){
+  const {project, version, feature} = VT;
+  const [b, lg] = await Promise.all([
+    GET(`/api/intel/feature?project=${encodeURIComponent(project)}&name=${encodeURIComponent(feature)}&version=${encodeURIComponent(version)}`),
+    GET(`/api/ledger?project=${encodeURIComponent(project)}&feature=${encodeURIComponent(feature)}&test_version=${encodeURIComponent(version)}`)]);
+  const body = $("#vtBody"); if(!body) return;
+  const back = `<div class="row" style="margin:0 0 10px"><a href="#versions/${encodeURIComponent(project)}/${encodeURIComponent(version)}">← ${esc(version)} 全部需求</a><span style="flex:1"></span>
+    <a href="#ledger" onclick="LG.f={project:${jsq(project)},feature:${jsq(feature)}}">在测试台账里看（全部版本）</a></div>`;
+  if(!b.ok){ body.innerHTML = back + `<div class="card"><div class="empty">这个需求还没有需求情报。回到版本页点「让 AI 生成情报」。</div></div>`; return; }
+  const br = b.brief, tps = br.test_points || [], rows = lg.ok ? lg.rows : [];
+  VT.rows = rows; VT.brief = br;
+  const st = lg.ok ? lg.stats.overall : {counts: {}, total: 0};
+  const last = {}; tps.forEach(t => { const l = t.coverage?.last; if(l) last[l.verdict] = (last[l.verdict] || 0) + 1; });
+  const tested = tps.filter(t => t.coverage?.last).length, judged = ["pass","fail","mismatch"].reduce((a, k) => a + (last[k] || 0), 0);
+  body.innerHTML = back + `
+    <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(br.title || br.name)}</b><span class="hint mono">${esc(br.name)}</span>
+      <span class="pill ${br.version ? "ok" : "gray"}">${br.version ? "本版本情报" : "沿用基础说明书"}</span><span style="flex:1"></span>
+      <button onclick="vtFeatureTest()">测这个需求</button><button class="primary" onclick="showReport({project:${jsq(project)},version:${jsq(version)},feature:${jsq(feature)}})">这个需求的测试报告</button></div>
+      <div style="margin-top:6px;white-space:pre-wrap">${linkify(br.doc || "")}</div></div>
+    <div class="kpis">
+      <div class="kpi"><div class="l">测试用例</div><div class="v">${tps.length}</div><div class="s">本版本已测 ${tested}</div>${stackBar(last, tps.length, 6)}</div>
+      <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((last.pass || 0) / judged) : "—"}</div><div class="s">按每个用例最新结论</div></div>
+      <div class="kpi"><div class="l">问题</div><div class="v" style="${(last.fail || last.mismatch) ? "color:var(--v-fail)" : ""}">${(last.fail || 0) + (last.mismatch || 0) + (last.blocked || 0)}</div><div class="s">失败 ${last.fail || 0} · 不一致 ${last.mismatch || 0} · 受阻 ${last.blocked || 0}</div></div>
+      <div class="kpi"><div class="l">测试记录</div><div class="v">${st.total}</div><div class="s">本版本这个需求的全部结论（含重测）</div></div>
+      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${(br.unconfirmed || []).length ? "color:var(--warn)" : ""}">${(br.unconfirmed || []).length}</div><div class="s">字段的期望还没人确认</div></div>
+    </div>
+    <div class="card" style="margin-bottom:12px"><h2>测试用例<span class="hint">（点一行看这个用例的全部测试数据和报告）</span><span class="sp"></span>${legendHtml()}</h2>
+      ${tps.length ? `<table><tr><th>用例</th><th>依据</th><th>期望</th><th>最近结论（本版本）</th><th>历次</th></tr>${tps.map((t, i) => { const c = t.coverage || {}, [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+        return `<tr style="cursor:pointer" onclick="vtCase(${i})"><td style="min-width:200px"><b>${esc(t.title || t.id)}</b><div class="hint mono">${esc(t.id)}</div></td>
+          <td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td><td style="min-width:160px">${renderVal(t.expect)}</td>
+          <td>${c.last ? `${vpill(c.last.verdict)}<div class="hint">${fmtT(c.last.t)}</div>` : '<span class="hint">未测</span>'}</td><td>${c.runs || 0} 次 ${historyDots(c.history)}</td></tr>`; }).join("")}</table>` : `<div class="empty">需求情报里没有测试用例</div>`}</div>
+    <div class="card" style="margin-bottom:12px"><h2>这个需求的测试台账（${esc(version)}）<span class="sp"></span>${rows.length ? `<a href="/api/ledger.csv?project=${encodeURIComponent(project)}&feature=${encodeURIComponent(feature)}&test_version=${encodeURIComponent(version)}">导出 CSV</a>` : ""}</h2>
+      ${vtLedgerTable(rows)}</div>
+    <div class="card"><h2>需求情报</h2>${fieldsHtml(br)}</div>`;
+}
+function vtLedgerTable(rows, idx){
+  if(!rows.length) return `<div class="empty">本版本还没有这个需求的测试记录。</div>`;
+  return `<table><tr><th>时间</th><th>用例</th><th>结论</th><th>实际</th><th>问题处理</th><th>机型 / 包版本</th><th>执行者</th><th>会话</th></tr>${rows.map((r, i) => (idx && !idx.includes(i)) ? "" :
+    `<tr style="cursor:pointer" onclick="ledgerDetail(${i}, VT.rows)"><td>${fmtT(r.t)}</td><td><b>${esc(r.title || r.id)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
+      <td style="max-width:320px">${esc((r.actual || "").slice(0, 160))}</td><td>${r.issue ? ipill(r.issue.status) + (r.issue.jira ? `<div class="hint">${esc(r.issue.jira)}</div>` : "") : ""}</td>
+      <td>${esc(r.model || r.serial || "")}<div class="hint">${esc(r.app_version || "")}</div></td><td>${esc(r.agent || "")}</td>
+      <td><a href="#session/${encodeURIComponent(r.session_id)}" onclick="event.stopPropagation()">${esc(r.session_id)}</a>${r.job_id ? `<div><a class="hint" href="#job/${encodeURIComponent(r.job_id)}" onclick="event.stopPropagation()">任务</a></div>` : ""}</td></tr>`).join("")}</table>`;
+}
+function vtCase(i){
+  const t = VT.brief.test_points[i], idx = VT.rows.map((r, j) => r.id === t.id ? j : -1).filter(j => j >= 0);
+  const c = {}; idx.forEach(j => c[VT.rows[j].verdict] = (c[VT.rows[j].verdict] || 0) + 1);
+  const [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+  openDrawer(`用例 · ${t.title || t.id}`, `
+    <div class="row" style="margin:0 0 8px"><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span><span class="hint mono">${esc(t.id)}</span>${t.confirmed_by ? `<span class="hint">确认人 ${esc(t.confirmed_by)}</span>` : ""}<span style="flex:1"></span>
+      <button onclick="vtCaseTest(${jsq(t.id)})">只测这个用例</button><button class="primary" onclick="showReport({project:VT.project,version:VT.version,feature:VT.feature,tp:${jsq(t.id)}})">用例报告</button></div>
+    <div class="kv">${t.setup ? `<div>造数</div><div>${renderVal(t.setup)}</div>` : ""}${t.steps ? `<div>操作</div><div>${renderVal(t.steps)}</div>` : ""}
+      ${t.observe ? `<div>观察</div><div>${renderVal(t.observe)}</div>` : ""}${t.expect ? `<div>期望</div><div>${renderVal(t.expect)}</div>` : ""}${t.note ? `<div>备注</div><div>${linkify(t.note)}</div>` : ""}</div>
+    <h3 style="font-size:13px;margin:14px 0 6px">本版本的测试记录（${idx.length}）</h3>
+    ${idx.length ? stackBar(c, idx.length, 8) + vtLedgerTable(VT.rows, idx) : `<div class="hint">还没测过。</div>`}`);
+}
+async function vtCaseTest(id){ VT.sel = new Set([vtKey(VT.feature, id)]); closeDrawer(); await vtQuickStart(); }
+async function vtFeatureTest(){ VT.sel = new Set((VT.brief.test_points || []).map(t => vtKey(VT.feature, t.id))); await vtQuickStart(); }
+async function vtQuickStart(){
+  const by = {}; [...VT.sel].forEach(k => { const [f, id] = k.split("\u0001"); (by[f] = by[f] || []).push(id); });
+  const items = Object.entries(by).map(([feature, ids]) => ({feature, ids}));
+  if(!confirm(`开始测试 ${VT.sel.size} 个用例？（设备自动挑空闲的，按测试账号处理）`)) return;
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "test", test_account: true, start: true}); if(!r.ok) return;
+  if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
+  VT.sel = new Set(); location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+
+/* ---------- 测试任务 */
+function jobsTable(jobs){
+  if(!jobs?.length) return `<div class="hint">还没有任务。</div>`;
+  return `<table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建</th></tr>${jobs.map(j => { const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {};
+    return `<tr style="cursor:pointer" onclick="location.hash='#job/${encodeURIComponent(j.id)}'"><td><b>${esc(j.title)}</b><div class="hint mono">${esc(j.id)}${j.kind === "brief" ? " · 生成需求情报" : ""}</div></td>
+      <td><span class="pill ${sk}">${esc(sl)}</span>${j.note && ["queued","running"].includes(j.status) ? `<div class="hint" style="max-width:260px">${esc(j.note)}</div>` : ""}</td>
+      <td style="min-width:140px">${j.kind === "brief" ? "—" : `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}`}</td>
+      <td>${esc(j.claimed?.agent || (j.runner ? "已拉起 pid " + j.runner.pid : "—"))}</td><td>${fmtT(j.created)}</td></tr>`; }).join("")}</table>`;
+}
+async function showJob(id){
+  const el = $("#v-job");
+  const r = await GET(`/api/job?id=${encodeURIComponent(id)}`); if(!r.ok){ el.innerHTML = `<div class="empty">没有这个任务</div>`; return; }
+  const j = r.job, p = j.progress, [sl, sk] = JSTAT[j.status] || [j.status, "gray"], active = ["queued","running"].includes(j.status);
+  const back = j.version ? `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">← ${esc(j.project)} ${esc(j.version)}</a>` : `<a href="#monitor">← 监控室</a>`;
+  const scroll = $("#jobLog")?.scrollTop, atEnd = $("#jobLog") ? $("#jobLog").scrollTop + $("#jobLog").clientHeight >= $("#jobLog").scrollHeight - 20 : true;
+  el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
+    <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="hint mono">${esc(j.id)}</span><span style="flex:1"></span>
+      ${active ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button><button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
+      ${j.kind === "test" ? `<button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
+      <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
+        <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${j.kind === "test" ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
+        <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
+        <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
+        ${p.sessions.length ? `<div>会话</div><div>${p.sessions.map(s => `<a href="#session/${encodeURIComponent(s)}">${esc(s)}</a>`).join(" · ")}</div>` : ""}
+        ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
+      ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
+    ${j.kind === "test" ? `<div class="card" style="margin-bottom:12px"><h2>进度 ${p.done} / ${p.total}<span class="sp"></span>${legendHtml()}</h2>${stackBar(p.counts, p.total, 12)}
+      <table style="margin-top:10px"><tr><th>需求</th><th>用例</th><th>结论</th><th>时间</th></tr>${j.items.map(it => { const d = p.items[`${it.feature}/${it.id}`];
+        return `<tr><td class="mono">${esc(it.feature)}</td><td>${esc(it.title || it.id)}<div class="hint mono">${esc(it.id)}</div></td><td>${d ? vpill(d.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td><td>${d ? fmtT(d.t) : ""}</td></tr>`; }).join("")}</table></div>`
+    : `<div class="card" style="margin-bottom:12px"><h2>要生成情报的需求</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b><span class="hint mono">${esc(g.write_to || "")}</span></div>`).join("")}</div>`}
+    <div class="card" style="margin-bottom:12px"><h2>交给任意 Agent 的提示词<span class="sp"></span><button onclick="navigator.clipboard.writeText($('#jobPrompt').textContent).then(() => toast('已复制', 'ok'))">复制</button></h2>
+      <div class="hint">没有配置「AI 启动命令」时，把这段发给任何接了 device-qa MCP 的 Agent（Claude Code、Codex、Cursor…），它会领取这个任务执行。${r.agent_command ? "" : ` <a href="#settings/global">去配置 AI 启动命令</a>`}</div>
+      <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></div>
+    ${j.runner ? `<div class="card"><h2>AI 进程输出<span class="hint mono">${esc(j.runner.cmd)}</span></h2><pre id="jobLog" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px;font-size:12px">${esc(r.log || "（还没有输出）")}</pre></div>` : ""}`;
+  const lg = $("#jobLog"); if(lg) lg.scrollTop = atEnd ? lg.scrollHeight : scroll;
+  if(active || r.runner_alive){ clearTimeout(TIMERS.job); TIMERS.job = setTimeout(() => { if(location.hash === "#job/" + encodeURIComponent(id)) showJob(id); }, 3000); }
+}
+async function jobLaunch(id){ const r = await POST("/api/job/launch", {id}); if(r.ok){ toast("已拉起 AI", "ok"); showJob(id); } }
+async function jobCancel(id){ if(!confirm("取消这个任务？拉起的 AI 进程会被结束；已记录的结论保留。")) return; const r = await POST("/api/job/cancel", {id}); if(r.ok){ toast("已取消", "ok"); showJob(id); } }
+
+/* ---------- 测试报告（Markdown：预览 / 复制 / 下载） */
+function mdHtml(md){
+  const inl = s => esc(s).replace(/&lt;br&gt;/g, "<br>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = []; let tbl = null, list = false;
+  const flush = () => { if(tbl){ out.push(`<table>${tbl.map((r, i) => `<tr>${r.map(c => i ? `<td>${inl(c)}</td>` : `<th>${inl(c)}</th>`).join("")}</tr>`).join("")}</table>`); tbl = null; } if(list){ out.push("</ul>"); list = false; } };
+  for(const line of md.split("\n")){
+    if(/^\|/.test(line)){ if(list){ out.push("</ul>"); list = false; } if(/^\|[-|\s]+\|$/.test(line)) continue; (tbl = tbl || []).push(line.replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, "|"))); continue; }
+    if(/^- /.test(line)){ if(tbl) flush(); if(!list){ out.push("<ul>"); list = true; } out.push(`<li>${inl(line.slice(2))}</li>`); continue; }
+    flush();
+    const h = line.match(/^(#{1,3}) (.*)/);
+    if(h) out.push(`<h${h[1].length + 1} style="margin:14px 0 6px">${inl(h[2])}</h${h[1].length + 1}>`);
+    else if(/^> /.test(line)) out.push(`<div class="hint" style="border-left:3px solid var(--line);padding-left:8px">${inl(line.slice(2))}</div>`);
+    else if(line === "---") out.push("<hr>");
+    else if(line.trim()) out.push(`<p style="margin:4px 0">${inl(line)}</p>`);
+  }
+  flush(); return out.join("");
+}
+async function showReport(scope){
+  const q = Object.entries(scope).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+  openDrawer("测试报告", `<div class="empty">生成中…</div>`, true);
+  const r = await GET("/api/report?" + q); if(!r.ok) return closeDrawer();
+  VT.report = r.markdown;
+  $("#drawerTitle").textContent = "测试报告 · " + r.scope;
+  $("#drawerBody").innerHTML = `<div class="row" style="margin:0 0 8px"><a class="pill" href="/api/report.md?${q}">下载 Markdown</a><button onclick="navigator.clipboard.writeText(VT.report).then(() => toast('已复制 Markdown', 'ok'))">复制 Markdown</button>
+    <span class="hint">覆盖 ${r.covered} / ${r.expected || r.covered} · 问题 ${r.problems}</span></div><div class="md">${mdHtml(r.markdown)}</div>`;
+}

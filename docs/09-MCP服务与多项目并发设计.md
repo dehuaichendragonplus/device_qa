@@ -1,6 +1,6 @@
 # 09 · 设计：device-qa MCP 服务与多项目并发测试
 
-> **实现状态（以代码为准）**：§4–§7、§13、§14 的服务端已实现，代码在本仓库根目录：`session.py`（租约、端口、身份校验、门禁、还原栈）、`mcp_server.py`（33 个工具、错误码提示表、`guide`、4 个 prompts、`gm_list`、`feature_list` / `feature_brief` / `config_table`）、`tests/test_offline.py`（假桥 + 假设备的离线测试）。生成器 `feature_scan.py` + skill `skills/feature-brief-draft/`。桥侧在 1.7 加了 `ping.app_id` 和 `gm_list` 命令，服务端对旧桥做了兼容。用法见仓库根目录 [`README.md`](../README.md)。
+> **实现状态（以代码为准）**：§4–§7、§13、§14 的服务端已实现，代码在本仓库根目录：`session.py`（租约、端口、身份校验、门禁、还原栈）、`mcp_server.py`（34 个工具、错误码提示表、`guide`、4 个 prompts、`gm_list`、`feature_list` / `feature_brief` / `config_table`）、`tests/test_offline.py`（假桥 + 假设备的离线测试）。生成器 `feature_scan.py` + skill `skills/feature-brief-draft/`。桥侧在 1.7 加了 `ping.app_id` 和 `gm_list` 命令，服务端对旧桥做了兼容。用法见仓库根目录 [`README.md`](../README.md)。
 > **未做**：多设备并发的真机验收（§10 M4）；iOS 整条链路未实测。
 >
 > 实现与设计的出入：
@@ -12,6 +12,7 @@
 > - `gm_list`：桥没有这条命令时退回项目配置里的 `gm_static` 静态清单；两者都没有时返回 `source=none` 和提示。
 > - 能力变化通知只在 `app_control` 重连后 features 变了时发 `notifications/tools/list_changed`；工具列表本身是固定的，这个包能用哪些桥命令看 `session_open` 返回的 `commands`。
 > - 会话流水：资源是 `device-qa://session/{id}/flow`；`flow.jsonl` 边跑边追加。会话产物默认在 `~/.device-qa/out/<项目>/<时间>_<会话>/`（`DEVICE_QA_OUT` 或控制台设置可改）：`session.json`（会话元信息、开 / 关状态、包版本、机型、执行的 Agent）、`events.jsonl`（每个工具调用）、`flow.jsonl`（桥命令）、`results.jsonl`（`qa_record` 测试结论）、截图。每个 MCP 进程另记 `_agents/<时间>_<主机>_<pid>/`。可视化控制台（监控室 / 台账 / 需求情报）只读这些文件，和 AI 进程解耦。
+> - 版本与测试任务：版本清单在 `<配置目录>/features/<项目>/versions/<版本>/version.json`，同目录 `<需求>.json` 是本版本的需求情报（没有就沿用基础说明书）；`feature_list(project, version)` 列版本的需求，`feature_brief(project, name, version)` 读本版本情报。QA 在控制台选好内容生成任务（`$DEVICE_QA_OUT/_jobs/<id>.json`），AI 用 `qa_job(op="next")` 领取（返回用例全文和 instructions）、`qa_record` 自动带 job_id 和 test_version、`qa_job(op="finish")` 收尾；任务被取消时 `qa_record` 返回 `stop`。控制台可按设置 `agent_command` 直接拉起 Agent 进程（环境变量 `DEVICE_QA_JOB` 指明任务）。
 > - 测试结论：`qa_record(session_id, title, verdict, id?, feature?, expected?, actual?, basis?, steps?, evidence?, note?)`，verdict 取 pass / fail / mismatch / observe / blocked / skip；不传 evidence 时自动挂最近一张截图。`id` 用说明书测试点 id、`feature` 用功能名，台账才能算覆盖率、串起同一测试点的历次结论。
 > - `qa.py` 命令行和项目自己的脚本（经 `QA.connect` / `session.attach_legacy`）也走同一套租约与端口，但不做写操作门禁、退出不自动还原（保持原有用法）。
 > - 配置分三层：桥协议 / 框架层（多个项目共用的 SDK，工具仓库不自带，模板见 `examples/framework-template.json`）/ 项目层（模板见 `examples/project-template.json`，新项目用 `init_project.py` 生成）。项目配置放在项目仓库的 `Tools/device_qa/profiles/<项目>.json`（或 `.device-qa/profiles/`）。MCP 在项目目录里启动时会自动发现，也可以用 `DEVICE_QA_PROFILES` 指定。项目根 = 配置里的 `root`；没写就取配置所在 git 仓库的根。
@@ -150,7 +151,7 @@ local_port, Bridge 连接, 能力表（ping.features）, 已做的可还原改�
 
 命名统一用 `<域>_<动作>`。全部返回 JSON；出错时返回 `{ok:false, code, error}`，`code` 沿用桥的错误码，另加服务层的 `device_busy / wrong_target / no_session / no_device / lease_lost / write_denied / bridge_too_old / no_bridge / env_error`。
 
-下表是设计稿，实际合并后的工具（现 33 个，含 qa_record）见文首"实现与设计的出入"，以 `tools/list` 为准。
+下表是设计稿，实际合并后的工具（现 34 个，含 qa_record、qa_job）见文首"实现与设计的出入"，以 `tools/list` 为准。
 
 ### 6.1 设备与会话
 

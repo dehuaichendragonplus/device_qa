@@ -1,0 +1,333 @@
+"""测试任务：QA 在控制台选好「某项目某版本」的需求 / 测试用例 → 生成一个任务 → AI 领取并逐条执行。
+
+任务是磁盘上的一个 JSON（$DEVICE_QA_OUT/_jobs/<id>.json），和 Agent 解耦：
+  - 任何接了 device-qa MCP 的 Agent 都能用 qa_job(op="next") 领取、执行、qa_record 记结论（自动带上 job_id）、qa_job(op="finish") 收尾；
+  - 设置里配了「AI 启动命令」（agent_command）时，控制台点「开始测试」会直接拉起这个 Agent 进程去领这个任务；
+  - 进度 = 台账里带这个 job_id 的结论，控制台实时显示。
+
+两类任务：kind="test"（执行测试用例）、kind="brief"（让 AI 按需求文档生成这个版本的需求情报，写到 versions/<版本>/<需求>.json）。
+"""
+import contextlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compat as C  # noqa: E402
+import profile as P  # noqa: E402
+import record as R  # noqa: E402
+import settings as SET  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
+KINDS = {"test": "执行测试", "brief": "生成需求情报"}
+ACTIVE = ("queued", "running")
+
+
+class JobError(Exception):
+    pass
+
+
+def jobs_dir():
+    d = os.path.join(R.out_root(), "_jobs")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@contextlib.contextmanager
+def _lock():
+    with open(os.path.join(jobs_dir(), ".lock"), "a+") as f:
+        C.lock_file(f)
+        try:
+            yield
+        finally:
+            C.unlock_file(f)
+
+
+def _path(job_id):
+    if not job_id or not all(c.isalnum() or c in "-_" for c in job_id):
+        raise JobError(f"任务 id 不对：{job_id!r}")
+    return os.path.join(jobs_dir(), job_id + ".json")
+
+
+def _save(job):
+    job["updated"] = round(time.time(), 3)
+    R.write_json(_path(job["id"]), job)
+    return job
+
+
+def get(job_id):
+    j = R.read_json(_path(job_id))
+    if not j:
+        raise JobError(f"没有任务 {job_id}")
+    return j
+
+
+def list_jobs(project=None, version=None, limit=200):
+    out = []
+    try:
+        names = [n for n in os.listdir(jobs_dir()) if n.endswith(".json")]
+    except OSError:
+        return []
+    for n in names:
+        j = R.read_json(os.path.join(jobs_dir(), n))
+        if not j or (project and j.get("project") != project) or (version and j.get("version") != version):
+            continue
+        out.append(j)
+    out.sort(key=lambda j: j.get("created") or 0, reverse=True)
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- 创建
+def _resolve_items(project, version, items, kind):
+    """items：[{feature, id?}]；不带 id = 这个需求的全部测试用例。展开成具体测试点并附标题，校验需求 / 测试点存在。"""
+    if not items:
+        raise JobError("没有选测试内容")
+    out = []
+    for it in items:
+        feat = P.check_name("需求名", (it or {}).get("feature") or "")
+        if kind == "brief":
+            out.append({"feature": feat, "title": it.get("title") or feat})
+            continue
+        try:
+            b = P.load_feature(project, feat, version)
+        except FileNotFoundError:
+            raise JobError(f"需求 {feat} 还没有需求情报（说明书），先生成需求情报再测")
+        tps = {tp.get("id"): tp for tp in b.get("test_points") or [] if tp.get("id")}
+        ids = it.get("ids") or ([it["id"]] if it.get("id") else list(tps))
+        if not ids:
+            raise JobError(f"需求 {feat} 的需求情报里没有测试用例（test_points）")
+        for i in ids:
+            if i not in tps:
+                raise JobError(f"需求 {feat} 没有测试用例 {i}")
+            out.append({"feature": feat, "id": i, "title": tps[i].get("title") or i, "basis": tps[i].get("basis"),
+                        "brief": "version" if b.get("version") else "base"})
+    seen, uniq = set(), []
+    for x in out:
+        k = (x["feature"], x.get("id"))
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    return uniq
+
+
+def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台"):
+    if kind not in KINDS:
+        raise JobError(f"任务类型只能是 {list(KINDS)}")
+    P.load(project)   # 项目要存在
+    if version:
+        P.load_version(project, version)
+    its = _resolve_items(project, version, items, kind)
+    feats = list(dict.fromkeys(x["feature"] for x in its))
+    jid = time.strftime("j%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+    auto = (f"{version} " if version else "") + ("、".join(feats[:3]) + (f" 等 {len(feats)} 个需求" if len(feats) > 3 else ""))
+    job = {"id": jid, "kind": kind, "project": project, "version": version, "title": title or f"{KINDS[kind]}：{auto}",
+           "items": its, "serial": serial or None, "test_account": bool(test_account), "note": note or "",
+           "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
+    with _lock():
+        _save(job)
+    return job
+
+
+# ---------------------------------------------------------------- AI 侧
+def claim(job_id=None, agent=None):
+    """领取：给了 job_id 领那一个（queued 或已被本人领过的 running 都行）；否则领最早的 queued。"""
+    with _lock():
+        if job_id:
+            j = get(job_id)
+            if j["status"] not in ACTIVE:
+                raise JobError(f"任务 {job_id} 状态是「{STATUS.get(j['status'], j['status'])}」，不能再领")
+        else:
+            q = [j for j in list_jobs() if j.get("status") == "queued"]
+            if not q:
+                return None
+            j = sorted(q, key=lambda x: x.get("created") or 0)[0]
+        j["status"] = "running"
+        j["claimed"] = {"agent": (agent or {}).get("name"), "pid": os.getpid(), "host": R.HOST, "t": round(time.time(), 3)}
+        j["events"].append({"t": time.time(), "what": "AI 领取", "by": (agent or {}).get("name")})
+        return _save(j)
+
+
+def finish(job_id, summary="", status="done"):
+    if status not in ("done", "failed"):
+        raise JobError("结束状态只能是 done / failed")
+    with _lock():
+        j = get(job_id)
+        if j["status"] == "cancelled":
+            return j
+        j["status"] = status
+        j["summary"] = summary or ""
+        j["finished"] = round(time.time(), 3)
+        j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status]})
+        return _save(j)
+
+
+def cancel(job_id, by="控制台"):
+    with _lock():
+        j = get(job_id)
+        if j["status"] not in ACTIVE:
+            return j
+        j["status"] = "cancelled"
+        j["finished"] = round(time.time(), 3)
+        j["events"].append({"t": time.time(), "what": "取消", "by": by})
+        pid = (j.get("runner") or {}).get("pid")
+        _save(j)
+    if pid and (j.get("runner") or {}).get("host") == R.HOST and C.pid_alive(pid):
+        _kill(pid)
+    return j
+
+
+def _kill(pid):
+    try:
+        if C.IS_WIN:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+        else:
+            import signal
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def detail(job_id, with_points=True):
+    """给 AI：任务 + 每个测试用例的完整内容（步骤、期望、依据），按需求分组。"""
+    j = get(job_id)
+    groups = {}
+    for it in j["items"]:
+        groups.setdefault(it["feature"], []).append(it)
+    feats = []
+    for feat, its in groups.items():
+        g = {"feature": feat, "items": its}
+        if with_points and j["kind"] == "test":
+            try:
+                b = P.load_feature(j["project"], feat, j.get("version"))
+                want = {x.get("id") for x in its}
+                g["title"] = b.get("title")
+                g["brief_from"] = "本版本需求情报" if b.get("version") else "基础说明书"
+                g["test_points"] = [tp for tp in b.get("test_points") or [] if tp.get("id") in want]
+            except Exception as e:  # noqa: BLE001
+                g["error"] = str(e)
+        if j["kind"] == "brief":
+            vd = P.version_home(j["project"], j["version"]) if j.get("version") else None
+            g["write_to"] = os.path.join(vd, feat + ".json") if vd else None
+        feats.append(g)
+    return {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+
+
+def instructions(j):
+    if j["kind"] == "brief":
+        return [f"这是「生成需求情报」任务：项目 {j['project']} 版本 {j.get('version')}，逐个需求写需求情报（格式同功能说明书）。",
+                f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
+                "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
+                "已有基础说明书的需求：以基础说明书为底，只改本版本变化的部分。",
+                "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些、哪些字段待策划确认。"]
+    dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
+    return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",
+            f"先 guide(topic='feature_test') 看测试流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
+            "按 groups 逐个需求、逐个测试用例执行：用例的 steps / expect / basis 都在 test_points 里；需要更多背景用 feature_brief(project, name, version)。",
+            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe。",
+            "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
+            "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]
+
+
+def progress(j, rows=None):
+    """台账里带这个 job_id 的结论 → 每个用例最新结论。"""
+    rows = rows if rows is not None else [r for r in R.ledger() if r.get("job_id") == j["id"]]
+    latest = {}
+    for r in sorted(rows, key=lambda r: r.get("t") or 0):
+        latest[(r.get("feature"), r.get("id"))] = r
+    done = {}
+    for it in j["items"]:
+        r = latest.get((it["feature"], it.get("id")))
+        if r:
+            done[f"{it['feature']}/{it.get('id')}"] = {"verdict": r.get("verdict"), "uid": r.get("uid"), "t": r.get("t"), "session_id": r.get("session_id")}
+    counts = {}
+    for v in done.values():
+        counts[v["verdict"]] = counts.get(v["verdict"], 0) + 1
+    extra = [r.get("uid") for k, r in latest.items() if not any((it["feature"], it.get("id")) == k for it in j["items"])]
+    return {"total": len(j["items"]), "done": len(done), "counts": counts, "items": done, "extra": extra,
+            "sessions": sorted({r.get("session_id") for r in rows if r.get("session_id")})}
+
+
+def state(j):
+    """给控制台：任务状态 + 拉起的 AI 进程是否还活着。"""
+    run = j.get("runner") or {}
+    alive = C.pid_alive(run["pid"]) if run.get("pid") and run.get("host") == R.HOST else None
+    note = None
+    if j["status"] in ACTIVE and run.get("pid") and alive is False:
+        note = "拉起的 AI 进程已经退出，但任务没收尾：看运行日志，可以重新开始"
+    elif j["status"] == "running" and not (run.get("pid") and alive) and (j.get("claimed") or {}).get("host") == R.HOST \
+            and not C.pid_alive((j.get("claimed") or {}).get("pid")):
+        note = "领取这个任务的 AI 进程已经退出，任务没收尾：可以「拉起 AI」继续（已记的结论保留），或取消"
+    elif j["status"] == "queued" and not run:
+        note = "等待 AI 领取：在任意接了 device-qa 的 Agent 里发送下面的提示词，或在 设置 → 全局设置 配置「AI 启动命令」后点「开始测试」"
+    return {"runner_alive": alive, "note": note}
+
+
+# ---------------------------------------------------------------- 拉起 Agent
+def prompt(j):
+    what = "生成需求情报" if j["kind"] == "brief" else "执行测试"
+    return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}"
+            + (f"，版本 {j['version']}" if j.get("version") else "") + f"，{len(j['items'])} 项），严格按返回的 instructions 逐条执行，"
+            "每个测试用例用 qa_record 记录结论，最后 qa_job(op=\"finish\") 收尾。不要问我问题；遇到需要人处理的（锁屏、没有设备、没有依据）"
+            "记 blocked 并写清原因后继续下一条。")
+
+
+def launch(job_id):
+    """按设置里的 agent_command 拉起一个 Agent 进程去领这个任务。命令里的 {prompt} 换成提示词（作为一个参数），{job} 换成任务 id。"""
+    cmd = (SET.get("agent_command") or "").strip()
+    if not cmd:
+        raise JobError("没有配置「AI 启动命令」：到 设置 → 全局设置 填，例如 claude -p {prompt} --allowedTools mcp__device-qa；"
+                       "或者把提示词发给任意接了 device-qa 的 Agent")
+    j = get(job_id)
+    if j["status"] not in ACTIVE:
+        raise JobError(f"任务状态是「{STATUS.get(j['status'])}」，不能开始")
+    run = j.get("runner") or {}
+    if run.get("pid") and run.get("host") == R.HOST and C.pid_alive(run["pid"]):
+        raise JobError(f"已经有 AI 进程（pid {run['pid']}）在执行这个任务")
+    p = prompt(j)
+    try:
+        parts = shlex.split(cmd, posix=not C.IS_WIN)
+    except ValueError as e:
+        raise JobError(f"AI 启动命令解析不了：{e}")
+    if not any("{prompt}" in x for x in parts):
+        parts.append("{prompt}")
+    argv = [x.replace("{prompt}", p).replace("{job}", j["id"]) for x in parts]
+    exe = C.exe(argv[0]) or argv[0]
+    cwd = SET.get("agent_cwd") or ""
+    if not cwd:
+        try:
+            cwd = P.project_root(P.load(j["project"])) or ""
+        except Exception:  # noqa: BLE001
+            cwd = ""
+    cwd = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")
+    log = os.path.join(jobs_dir(), j["id"] + ".log")
+    env = dict(os.environ, DEVICE_QA_JOB=j["id"])
+    kw = {"creationflags": 0x00000200 | 0x08000000} if C.IS_WIN else {"start_new_session": True}   # 新进程组 / 不弹窗
+    with open(log, "ab") as lf:
+        lf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 启动：{cmd}\n工作目录：{cwd}\n\n".encode("utf-8"))
+        lf.flush()
+        try:
+            proc = subprocess.Popen([exe] + argv[1:], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, **kw)
+        except OSError as e:
+            raise JobError(f"启动失败：{e}（命令 {argv[0]} 在 PATH 里吗？）")
+    with _lock():
+        j = get(job_id)
+        j["runner"] = {"pid": proc.pid, "host": R.HOST, "cmd": cmd, "cwd": cwd, "log": log, "started": round(time.time(), 3)}
+        j["events"].append({"t": time.time(), "what": f"拉起 AI 进程 pid {proc.pid}"})
+        _save(j)
+    return j
+
+
+def log_tail(j, n=20000):
+    p = (j.get("runner") or {}).get("log")
+    if not p or not os.path.isfile(p):
+        return ""
+    with open(p, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(0, size - n))
+        return f.read().decode("utf-8", "replace")
