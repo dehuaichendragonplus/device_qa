@@ -229,6 +229,26 @@ def settle(project=None):
     return done
 
 
+def recheck_done(project=None, by="闭环规则复核"):
+    """闭环规则上线前就收尾的测试任务：还有没闭环的项就改回「待回归闭环」。返回改回的任务 id。"""
+    rows, jobs, out = R.ledger(), list_jobs(None, None, 1000), []
+    for x in list_jobs(project, None, 1000):
+        if x.get("kind") != "test" or x.get("status") != "done":
+            continue
+        loose = loose_ends(x, rows, jobs)
+        if not loose:
+            continue
+        with _lock():
+            j = get(x["id"])
+            if j["status"] != "done":
+                continue
+            j["status"] = "waiting"
+            j["events"].append({"t": time.time(), "what": f"{by}：还有 {len(loose)} 项没回归闭环，改回「待回归闭环」", "by": by})
+            _save(j)
+        out.append({"id": x["id"], "title": x.get("title"), "loose": len(loose)})
+    return out
+
+
 def version_open(project, version):
     """版本里还没闭环的测试：执行中 / 排队的测试或回归任务、待回归闭环的测试任务（带未闭环项）。"""
     out = []

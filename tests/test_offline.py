@@ -1046,7 +1046,16 @@ class TestControlRoom(unittest.TestCase):
             self.post("/api/ledger/issue", {"uid": uid, "status": "filed", "jira": "DEMO-9"})
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual((jd["job"]["status"], jd["loose_ends"][0]["status"]), ("waiting", "filed"))   # 提单了也不算闭环
+            import jobs as JM
             self.post("/api/ledger/issue", {"uid": uid, "status": "verified"})                        # 回归通过关闭 → 自动转完成
+            self.post("/api/ledger/issue", {"uid": uid, "status": "reopened"})                        # 规则上线前就「已完成」的任务：复核改回
+            self.get("/api/job?id=" + jid)
+            j0 = JM.get(jid)
+            if j0["status"] == "waiting":                                                             # 结算前先手动置成已完成，模拟老任务
+                j0["status"] = "done"; JM._save(j0)
+            self.assertEqual([x["id"] for x in JM.recheck_done("demo")], [jid])
+            self.assertEqual(JM.get(jid)["status"], "waiting")
+            self.post("/api/ledger/issue", {"uid": uid, "status": "verified"})
             st, jd = self.get("/api/job?id=" + jid)
             self.assertEqual((jd["job"]["status"], jd["job"]["claimed"]["agent"], jd["job"]["summary"], jd["loose_ends"]), ("done", "job-agent", "1 过 1 失败", []))
             self.assertTrue(any("回归闭环" in e["what"] for e in jd["job"]["events"]))
