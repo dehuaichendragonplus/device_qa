@@ -467,7 +467,7 @@ def state(j):
             and not C.pid_alive((j.get("claimed") or {}).get("pid")):
         note = "领取这个任务的 AI 进程已经退出，任务没收尾：可以「拉起 AI」继续（已记的结论保留），或取消"
     elif j["status"] == "waiting":
-        note = "AI 已执行完，但还有问题没回归闭环（没提单 / 没修 / 回归没通过 / 回归任务没结束）：全部关闭、标「不是问题 / 重复」后自动转「已完成」"
+        note = "AI 已执行完，但还有问题没回归闭环（没提单 / 没修 / 回归没通过 / 回归任务没结束），见下方用例表「没闭环」筛选：全部关闭、标「不是问题 / 重复」后自动转「已完成」"
     elif j["status"] == "queued" and not run:
         note = "等待 AI 领取：在任意接了 device-qa 的 Agent 里发送下面的提示词，或在 设置 → 全局设置 配置「AI 启动命令」后点「开始测试」"
     return {"runner_alive": alive, "note": note}

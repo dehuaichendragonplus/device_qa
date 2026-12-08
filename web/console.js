@@ -552,12 +552,14 @@ function jcRows(r){
   return j.items.map(it => { const k = `${it.feature}/${it.id}`, x = by[k], d = p.items[k];
     return {key: k, feature: it.feature, id: it.id, title: it.title || x?.title || it.id, verdict: x?.verdict || d?.verdict || "", t: x?.t || d?.t, x}; });
 }
-const JCF = [["all", "全部", () => true], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict)],
+const JCF = [["all", "全部", () => true], ["unclosed", "没闭环", c => JC.loose?.has(c.key)], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict)],
   ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v]), ["todo", "待测", c => !c.verdict],
   ["filed", "已提单", c => !!c.x?.issue?.jira], ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed"], ["unfiled", "有问题未提单", c => c.x?.problem && !c.x?.issue?.jira]];
 function jobCasesCard(r){
   const j = r.job, p = j.progress, rows = jcRows(r), test = j.kind === "test", kids = r.children || [];
-  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: "all", open: new Set(), det: {}});
+  // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
+  JC.loose = new Set((r.loose_ends || []).filter(x => x.kind === "issue").map(x => `${x.feature}/${x.id}`));
+  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", open: new Set(), det: {}});
   JC.r = r;
   const fixed = rows.filter(c => c.x?.issue?.status === "fixed").length;
   const tabs = JCF.map(([k, t, fn]) => [k, t, rows.filter(fn).length]).filter(([k, , n]) => k === "all" || n);
@@ -568,7 +570,7 @@ function jobCasesCard(r){
       <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button>` : ""}</h2>
     ${stackBar(p.counts, p.total, 10)}
     <div class="row" style="margin:10px 0 6px"><span class="seg">${tabs.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>
-      ${kids.length ? `<span class="hint">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</span>` : ""}</div>
+      ${kids.length ? `<span class="hint">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${["queued","running"].includes(k.status) ? `<b style="color:var(--warn)">${esc(JSTAT[k.status][0])}，没闭环</b>` : esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</span>` : ""}</div>
     ${shown.length ? `<table><tr><th>用例</th><th>结论</th>${test ? "<th>归属</th><th>问题处理</th>" : ""}<th>时间</th><th></th></tr>${shown.map(c => jcRow(c, test, j)).join("")}</table>` : `<div class="hint">没有这一类的用例</div>`}</div>`;
 }
 function jcRow(c, test, j){
@@ -1535,10 +1537,6 @@ async function showJob(id){
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
         ${j.note ? `<div>补充说明</div><div>${esc(j.note)}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
-    ${(r.loose_ends || []).length ? `<div class="card" style="margin-bottom:12px"><h2>没闭环的项<span class="hint">　全部回归通过关闭、或标「不是问题 / 重复」、回归任务都结束后，任务自动转「已完成」</span></h2>
-      <table><tr><th>类型</th><th>内容</th><th>状态</th></tr>${r.loose_ends.map(x => x.kind === "issue"
-        ? `<tr><td>问题</td><td><b>${esc(x.title || x.id)}</b><div class="hint mono">${esc(x.feature || "")} / ${esc(x.id || "")}</div></td><td><span class="pill warn">${esc(x.status_name)}</span>${x.jira ? ` <span class="mono">${esc(x.jira)}</span>` : ""}</td></tr>`
-        : `<tr><td>回归任务</td><td><a href="#job/${encodeURIComponent(x.id)}">${esc(x.title || x.id)}</a></td><td><span class="pill warn">${esc(x.status_name)}</span></td></tr>`).join("")}</table></div>` : ""}
     ${j.kind === "regress" ? regressOfCard(r) : ""}
     ${RUNK.includes(j.kind) ? jobMonCard(r.sessions || [], j) : ""}
     ${RUNK.includes(j.kind) ? jobCasesCard(r)
