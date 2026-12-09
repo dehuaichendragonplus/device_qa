@@ -877,7 +877,13 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                 for s in SESSIONS.values():
                     if not s.closed:
                         R.session_meta(s, job_id=j["id"])
-            return J.detail(j["id"])
+            out = J.detail(j["id"])
+            if j.get("kind") in CS.AUTO_SYNC_KINDS:   # 出情报 / 用例前先把配置表快照同步到项目仓库最新，免得按旧表写期望
+                out["config_sync"] = cs = CS.auto_sync(j["project"])
+                if cs["status"] == "synced":
+                    out.setdefault("instructions", []).insert(0, cs["note"] + "；" + cs.get("commit_note", "")
+                                                              + "。写期望用 config_table 读表；写完情报后连同快照一起推送配置仓库。")
+            return out
         job_id = job_id or _JOB.get("id")
         if not job_id:
             raise S.QAError("bad_args", "缺 job_id（本进程还没领取任务）")
@@ -888,6 +894,16 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
             if _JOB.get("id") == job_id:
                 _JOB.clear()
             out = {"job_id": job_id, "status": j["status"], "progress": J.progress(j)}
+            if j.get("kind") in CS.AUTO_SYNC_KINDS:   # 写情报期间表可能又改了：收尾再同步一次，情报和快照对得上
+                out["config_sync"] = CS.auto_sync(j["project"])
+                if j["status"] == "done" and j.get("version"):   # 情报 / 用例标注按哪版配置表写的（截止提交 + 内容摘要），开测时比对
+                    try:
+                        st = CS.stamp_basis(j["project"], j["version"], [x.get("feature") for x in j["items"] if x.get("feature")],
+                                            job=job_id, kind=j["kind"], by=(R.AGENT or {}).get("name"))
+                        out["config_basis"] = {"basis": CS.short_basis(st["basis"]), "stamped": st["stamped"], "skipped": st["skipped"],
+                                               "note": "已把配置表截止提交标注进这些需求的情报和 version.json；推送配置仓库时一起推"}
+                    except Exception as e:  # noqa: BLE001
+                        out["config_basis"] = {"error": f"标注配置表依据失败：{e}（可运行 qa_setup.py stamp-intel 补标）"}
             if j.get("kind") == "regress":   # 回归结论回写 Jira（控制台也会定时做，这里只是让它更快）
                 import jiraflow as JF
                 try:

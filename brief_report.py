@@ -6,6 +6,9 @@
 
 内容：覆盖总表（测试点按判据分级、探针数、待确认字段数）→ 三方不一致清单（需求 / 配置 / 代码）→ 每个功能待确认的期望字段与
 "探索"级测试点。说明书改了就重跑；人确认后在说明书对应字段 / 测试点填 confirmed_by（只能由策划 / QA 填）。
+
+出情报收尾都会跑这个脚本，所以顺手同步配置仓库里的配置表快照（configsync.auto_sync：项目在配置仓库里、本机有项目仓库、
+快照过期才同步，只提交快照文件、不推送），结果打到 stderr；--no-sync-config 关掉。
 """
 import argparse
 import json
@@ -14,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile as P  # noqa: E402
+import configsync as CS  # noqa: E402
 
 
 def _s(v, n=160):
@@ -30,10 +34,16 @@ def _routed(b):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="功能说明书总览与待确认清单")
     ap.add_argument("--project", help="项目名（见 project_list）；不给则用自动发现的默认项目")
+    ap.add_argument("--no-sync-config", action="store_true", help="不顺手同步配置仓库里的配置表快照")
     a = ap.parse_args(argv)
     PROJECT = a.project or P.default_project()
     if not PROJECT:
         sys.exit("找不到项目：用 --project 指定，或在项目仓库目录里运行")
+    if not a.no_sync_config:
+        cs = CS.auto_sync(PROJECT)
+        if cs["status"] in ("synced", "failed"):
+            sys.stderr.write(f"[配置表快照] {cs['note']}" + (f"；{cs['commit_note']}" if cs.get("commit_note") else "")
+                             + (f"；⚠ {cs['warning']}" if cs.get("warning") else "") + "\n")
     feats = [f for f in P.list_features(PROJECT) if "error" not in f]
     briefs = {f["name"]: P.load_feature(PROJECT, f["name"]) for f in feats}
     raws = {}

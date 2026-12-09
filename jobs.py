@@ -217,6 +217,9 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
         if dr:
             raise JobError("这些需求的情报还是草稿，期望和用例没定稿：" + "、".join(f"{f}（待确认 {n}）" if n else f"{f}（待定稿）" for f, n in dr)
                            + "。先在「待策划确认」清零并定稿；确实要先测，勾选「草稿也测」（结论只当探索）")
+    cfg_basis = None
+    if kind == "test" and version:   # 情报 / 用例按哪版配置表写的，必须和测试会读到的配置表一致，否则测出来的「不一致」站不住
+        cfg_basis = config_gate(project, version, [x["feature"] for x in its if x.get("feature")])
     its, dups = active_dups(project, version, kind, its)   # 已有进行中任务在做的项不重复建
     if dups and not its:
         raise DuplicateJob(dups[0])
@@ -235,6 +238,8 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
            "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
     if parent_job:
         job["parent_job"] = parent_job
+    if cfg_basis:
+        job["config_basis"] = cfg_basis
     if dups:
         job["skipped_dups"] = [{"job": x["id"], "title": x.get("title")} for x in dups]
     if kind == "custom":
@@ -245,6 +250,28 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
             raise DuplicateJob(dups[0])
         _save(job)
     return job
+
+
+def config_gate(project, version, features):
+    """建执行测试任务前核对配置表依据（configsync.basis_check）：本版本情报没标注、或标注的配置表与当前不一致 → 拒绝。
+    返回当前配置表指纹（记进任务）。"""
+    import configsync as CS
+    r = CS.basis_check(project, version, features)
+    fp = r["fingerprint"] or {}
+    if r["blocking"]:
+        now = CS.short_basis(fp)
+        lines = []
+        for x in r["blocking"]:
+            if x["state"] == "missing":
+                lines.append(f"{x['feature']}：情报没有标注按哪版配置表写的")
+            else:
+                lines.append(f"{x['feature']}：情报按 {CS.short_basis(x.get('basis'))} 写，当前配置表是 {now}")
+        raise JobError("测试版本和配置表对不上，不能开测——" + "；".join(lines)
+                       + "。配置表改过的：建「按最新代码刷新情报」或重新生成 / 定稿，收尾时自动按新表标注；"
+                       "情报确认就是按当前配置表写的（如老情报没标注）：在版本页点「按当前配置表标注」或运行 "
+                       f"python3 {os.path.join(HERE, 'qa_setup.py')} stamp-intel {project} {version}。"
+                       "快照过期的先运行 qa_setup.py sync-config 同步。")
+    return {k: fp.get(k) for k in CS.BASIS_KEYS + ("read_from",) if fp.get(k) is not None}
 
 
 # ---------------------------------------------------------------- AI 侧

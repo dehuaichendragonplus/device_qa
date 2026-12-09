@@ -301,7 +301,8 @@ def load(name_or_path, _seen=None):
 #   stage：版本需求情报的阶段，draft（收集中，还有待确认项）/ final（待确认项清零后定稿）；不写按 final（老情报）。
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
 _FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version",
-                 "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for", "stage", "finalized")   # 来历 / 合并记录，不是要确认的字段
+                 "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for", "stage", "finalized",
+                 "basis")   # 来历 / 合并记录，不是要确认的字段
 _FEATURE_SPECIAL = ("test_points", "probes", "touches")
 FEATURE_RULE = ("期望值判据：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"

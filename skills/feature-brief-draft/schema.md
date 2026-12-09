@@ -167,9 +167,10 @@ features/<项目>/
 | `generated_by_job` / `generated_for` | 生成任务 | **只写在顺带补出来的基础说明书里**：任务 id 和版本号 |
 | `stage` | 生成 / 定稿任务 | `"draft"`：收集阶段写的草稿，还有待确认项（生成任务一律写这个）；`"final"`：待确认项清零后由定稿任务写（`version-intel-workflow.md` §5）。草稿阶段的需求默认不能建执行测试任务 |
 | `finalized` | 定稿任务 | 定稿日期 `YYYY-MM-DD` |
+| `basis` | **工具自动写，不要手写 / 手改** | 这份情报和用例是按哪版配置表写的：`config_commit`（配置表截止提交，表目录最后一次改动的提交）、`content_sha1`（表内容摘要）、`tables_commit` / `project_commit`、`stamped_at`、`job`。生成 / 刷新 / 定稿任务收尾时自动标注（`version.json` 也写一份）；建执行测试任务时要求它与当前配置表一致，对不上就要刷新或重新生成 |
 
 写法：以 `feature_brief(project, 需求, version)` 返回的那份情报为底稿，整份复制后只改本版本变化的规则、配置和用例。没改的字段原样保留，`confirmed_by` 不动。
-`touches`、`carried_from`、`refreshed`、`version`、`removes`、`stage`、`finalized` 不会合入基础说明书。
+`touches`、`carried_from`、`refreshed`、`version`、`removes`、`stage`、`finalized`、`basis` 不会合入基础说明书。
 
 ## 6. 版本清单（`versions/<版本>/version.json`）
 

@@ -587,10 +587,18 @@ def version_detail(project, version):
     except ValueError as e:
         raise ApiError(str(e))
     cov = _coverage(project, version)
+    import configsync as CS
+    try:
+        fp = CS.tables_fingerprint(project)
+        cb = {x["feature"]: x for x in CS.basis_check(project, version, [r["name"] for r in m["requirements"]], fp)["items"]}
+    except Exception as e:  # noqa: BLE001
+        fp, cb = {"error": str(e)}, {}
     reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
                      "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0, "observed": 0}
     for r in m["requirements"]:
         item = dict(r)
+        c = cb.get(r["name"]) or {}
+        item["config_basis"] = {"state": c.get("state", "inherited"), "basis": c.get("basis")}
         if r["brief"] == "missing":
             tot["missing"] += 1
             item.update(test_points=[], pending=[], inconsistencies=[], inconsistency_items=[], reference=[])
@@ -643,8 +651,24 @@ def version_detail(project, version):
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
+    tot["config_blocking"] = [q["name"] for q in reqs if (q.get("config_basis") or {}).get("state") in ("mismatch", "missing")]
     return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
-            "status": P.VERSION_STATUS, "inconsistency_kinds": P.INCONSISTENCY_KINDS}
+            "status": P.VERSION_STATUS, "inconsistency_kinds": P.INCONSISTENCY_KINDS,
+            "config": {k: v for k, v in (fp or {}).items() if k != "dir"} if fp else None}
+
+
+def version_stamp(project, version, features):
+    """控制台「按当前配置表标注」：只给还没标注的需求补标（老情报）；标注过但对不上的必须走刷新 / 重新生成 / 定稿。"""
+    import configsync as CS
+    _need(project, "项目名"); _need(version, "版本号")
+    feats = features or [r["name"] for r in P.load_version(project, version)["requirements"]]
+    r = CS.basis_check(project, version, feats)
+    todo = [x["feature"] for x in r["items"] if x["state"] == "missing"]
+    bad = [x["feature"] for x in r["items"] if x["state"] == "mismatch"]
+    if not todo:
+        raise ApiError("没有未标注的需求" + (f"；{'、'.join(bad)} 标注的配置表和当前不一致，要建「按最新代码刷新情报」或重新生成 / 定稿，收尾时自动按新表标注" if bad else ""))
+    st = CS.stamp_basis(project, version, todo, kind="manual", by="控制台")
+    return {"stamped": st["stamped"], "basis": st["basis"], "mismatch_left": bad}
 
 
 def version_save(project, version, data, create=False):
@@ -1064,6 +1088,7 @@ POST_ROUTES = {
     "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
     "/api/jobs": job_create,
     "/api/version/merge": merge_apply,
+    "/api/version/stamp": lambda b: version_stamp(b.get("project"), b.get("version"), b.get("features") or []),
     "/api/jira": jira_save,
     "/api/jira/file": lambda b: _jf(JF.file_issue, _need(b.get("uid"), "台账编号"), b.get("role") or None, b.get("summary") or None, b.get("description") or None),
     "/api/jira/sync": jira_sync,

@@ -12,7 +12,7 @@
   - 测试用例：同 id 的用本版本的（值没变时同样保留原确认）；本版本新增的追加；
     note 写着「由 <需求>/<用例 id> 改写」的：原用例在本需求里的直接被替换，在别的需求里的标 deprecated（superseded_by 指向新用例）；
     本版本情报 removes 里列的用例 id 标 deprecated（删掉的玩法），不物理删除。
-  - probes 逐个覆盖；inconsistencies 用本版本的；touches / carried_from / refreshed / version / stage / finalized 不进基础说明书。
+  - probes 逐个覆盖；inconsistencies 用本版本的；touches / carried_from / refreshed / version / stage / finalized / basis 不进基础说明书。
   - 基础说明书记 updated_in=版本号、updated=日期，history 按版本累计一条记录；git 仓库里可回退。
   - 没有基础说明书的需求（本版本新功能）：第一个用例通过时新建基础说明书。
 plan / apply 是整版一次性合入（不看测试结论），只留给接口兜底用。
@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile as P  # noqa: E402
 import jsonkeep as JK  # noqa: E402
 
-_DROP = ("touches", "carried_from", "refreshed", "version", "removes", "stage", "finalized")
+_DROP = ("touches", "carried_from", "refreshed", "version", "removes", "stage", "finalized", "basis")
 _KEEP_BASE = ("history", "updated_in", "status", "doc")   # 基础说明书自己的来历 / 说明不被版本覆盖（基础没有时才用版本的）
 REWRITE_RE = re.compile(r"由\s*([A-Za-z0-9_]+)\s*/\s*([A-Za-z0-9_\-.]+)\s*改写")
 

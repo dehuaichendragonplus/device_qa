@@ -1170,6 +1170,63 @@ class TestConfigSnapshot(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             CS.sync("snap", empty)
 
+    def test_intel_job_syncs_stamps_and_gates_tests(self):
+        """出情报任务领取 / 收尾时自动同步快照；收尾把配置表截止提交标注进情报；开测要求标注与当前配置表一致。"""
+        import jobs as JB
+        CS = self.CS
+        vd = os.path.join(self.repo, "snap", "profiles", "features", "snap", "versions", "1.0.0")
+        self.write(os.path.join(vd, "version.json"), {"version": "1.0.0", "requirements": [{"name": "f"}]})
+        self.git(self.repo, "add", "-A"); self.git(self.repo, "commit", "-q", "-m", "ver")
+        j = JB.create("snap", "1.0.0", [{"feature": "f"}], kind="brief")
+        g = self.call("qa_job", {"op": "next", "job_id": j["id"]})
+        self.assertEqual((g["config_sync"]["status"], g["config_sync"]["commit"]), ("synced", "committed"), g["config_sync"])
+        self.assertIn("配置表快照已从", g["instructions"][0])
+        self.assertFalse(CS.check("snap")["stale"])
+        self.assertIn("配置表快照同步", self.git(self.repo, "log", "-1", "--format=%s"))
+        res = os.path.join(self.proj, "Res")
+        cfg_commit = self.git(res, "log", "-1", "--format=%H", "--", "Configs/data")
+        self.assertEqual(CS.read_source(os.path.join(self.repo, "snap"))["config_commit"], cfg_commit)   # 快照记配置表截止提交
+        self.write(os.path.join(vd, "f.json"), {"name": "f", "title": "F", "test_points": [{"id": "t1", "title": "点"}]})   # AI 写的情报
+        with self.assertRaises(JB.JobError) as cm:                                   # 没标注 → 不能开测
+            JB.create("snap", "1.0.0", [{"feature": "f"}], kind="test")
+        self.assertIn("没有标注", str(cm.exception))
+        fin = self.call("qa_job", {"op": "finish", "job_id": j["id"], "summary": "ok"})
+        self.assertEqual(fin["config_basis"]["stamped"], ["f"], fin)
+        with open(os.path.join(vd, "f.json"), encoding="utf-8") as f:
+            b = json.load(f)["basis"]
+        self.assertEqual((b["config_commit"], b["job"], b["kind"]), (cfg_commit, j["id"], "brief"))
+        with open(os.path.join(vd, "version.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["basis"]["config_commit"], cfg_commit)
+        import profile as P
+        self.assertNotIn("basis", P.load_feature("snap", "f", "1.0.0")["fields"])     # 标注不是要确认的字段
+        t = JB.create("snap", "1.0.0", [{"feature": "f"}], kind="test")
+        self.assertEqual(t["config_basis"]["config_commit"], cfg_commit)
+        JB.cancel(t["id"]) if hasattr(JB, "cancel") else None
+        # 项目又改了表 → 配置表截止提交变了 → 情报按旧表写的，不能开测
+        self.write(os.path.join(self.proj, self.rel, "tbitem.json"), [{"Id": 1, "Price": 99}])
+        self.git(res, "commit", "-qam", "v3")
+        with self.assertRaises(JB.JobError) as cm:
+            JB.create("snap", "1.0.0", [{"feature": "f"}], kind="test")
+        self.assertIn("对不上", str(cm.exception))
+        # 只改了 Res 里别的文件（不碰配置表）→ 截止提交不变，不卡
+        CS.stamp_basis("snap", "1.0.0", ["f"], kind="manual")
+        with open(os.path.join(res, "art.txt"), "w") as f:
+            f.write("x")
+        self.git(res, "add", "-A"); self.git(res, "commit", "-qm", "art")
+        self.assertEqual(CS.basis_check("snap", "1.0.0", ["f"])["blocking"], [])
+
+    def test_brief_report_auto_syncs(self):
+        import brief_report as BR
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            BR.main(["--project", "snap"])
+        self.assertIn("[配置表快照]", err.getvalue())
+        self.assertFalse(self.CS.check("snap")["stale"])
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            BR.main(["--project", "snap"])
+        self.assertEqual(err.getvalue(), "")                                          # 已一致：不出声
+
     def test_qa_record_warns_on_config_basis(self):
         import mcp_server as M
         self.assertIn("快照已过期", M._config_basis_warning("snap", "config:tbitem.1.Price"))
@@ -1433,9 +1490,23 @@ class TestControlRoom(unittest.TestCase):
             # QA 选内容建任务
             st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "xmas"}]})
             self.assertEqual(st, 400)                                                   # 没有情报的需求不能测
-            st, r = self.post("/api/jobs", {"project": "demo", "version": "1.2.0", "items": [{"feature": "shop", "ids": ["shop_open", "shop_price"]}],
-                                            "test_account": True, "start": True})
+            body = {"project": "demo", "version": "1.2.0", "items": [{"feature": "shop", "ids": ["shop_open", "shop_price"]}], "test_account": True, "start": True}
+            st, r = self.post("/api/jobs", body)
+            self.assertEqual(st, 400); self.assertIn("配置表", r["error"])           # 情报没标注按哪版配置表写 → 不能开测
+            st, v = self.get("/api/version?project=demo&version=1.2.0")
+            self.assertEqual({q["name"]: q["config_basis"]["state"] for q in v["requirements"]}, {"shop": "missing", "xmas": "inherited"})
+            self.assertEqual(v["totals"]["config_blocking"], ["shop"])
+            st, sr = self.post("/api/version/stamp", {"project": "demo", "version": "1.2.0"})
+            self.assertEqual((st, sr["stamped"]), (200, ["shop"]), sr)
+            st, sr = self.post("/api/version/stamp", {"project": "demo", "version": "1.2.0"})
+            self.assertEqual(st, 400)                                                   # 标过的不能在控制台重标
+            st, v = self.get("/api/version?project=demo&version=1.2.0")
+            self.assertEqual((v["requirements"][0]["config_basis"]["state"], v["totals"]["config_blocking"]), ("ok", []))
+            self.assertEqual(v["config"]["content_sha1"], v["requirements"][0]["config_basis"]["basis"]["content_sha1"])
+            st, r = self.post("/api/jobs", body)
             self.assertEqual(st, 200, r)
+            import jobs as JB
+            self.assertEqual(JB.get(r["job"]["id"])["config_basis"]["content_sha1"], v["config"]["content_sha1"])   # 任务记下开测时的配置表
             jid = r["job"]["id"]
             self.assertEqual((r["job"]["status"], r["job"]["items"], r["launched"]), ("queued", 2, False))   # 没配 AI 启动命令：只建任务
             self.assertIn(jid, r["prompt"])
@@ -1666,6 +1737,7 @@ class TestControlRoom(unittest.TestCase):
             it = bp["items"][0]
             self.assertEqual(([p["state"] for p in it["test_points"]], it["complete"], bp["totals"]["updated"]), (["pending", "pending"], False, 0))
             self.assertEqual([x["key"] for x in it["field_diffs"]], ["rule"])
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "1.1.0"})[0], 200)
             st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "shop"}], "test_account": True})
             self.assertEqual(st, 200, jt)
             self.ai("qa_job", op="next", job_id=jt["job"]["id"])
@@ -1702,6 +1774,7 @@ class TestControlRoom(unittest.TestCase):
                                                 "test_points": [{"id": "gd_water", "title": "浇水"}]})
             w(os.path.join(fd, "versions", "1.1.0", "garden.json"), {"title": "花园", "rule": {"value": "每天浇水 3 次", "source": "code"},
                                                                      "test_points": [{"id": "gd_water", "title": "浇水 3 次"}, {"id": "gd_grow", "title": "长大"}]})
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "1.1.0", "features": ["garden"]})[0], 200)
             st, jg = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "garden"}], "test_account": True})
             self.assertEqual(st, 200, jg)
             gid = jg["job"]["id"]
@@ -1799,6 +1872,7 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(st, 400); self.assertIn("草稿", r["error"])                    # 草稿默认不能开测
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
             self.assertEqual(st, 400); self.assertIn("待确认", r["error"])                  # 没清零不能定稿
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "8.8.0"})[0], 200)
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}], "allow_draft": True})
             self.assertEqual(st, 200, r); self.post("/api/job/cancel", {"id": r["job"]["id"]})
             import confirm as CF

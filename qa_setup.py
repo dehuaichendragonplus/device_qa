@@ -19,6 +19,9 @@
         写来源记录 <项目>/config_tables.source.json（项目仓库路径、项目提交、表所在子模块提交、同步时间）。
         --check 只比对、不写；--commit 同步后在配置仓库只提交快照文件（不带别的改动）。项目仓库路径不给时
         依次取设置 project_repos、来源记录、配置仓库 projects.json。见 configsync.py。
+    python3 qa_setup.py stamp-intel <项目> <版本> [需求 …] [--check]
+        把当前配置表（测试会读到的那份）的截止提交和内容摘要标注进本版本需求情报和 version.json（basis 字段）；
+        建执行测试任务时要求情报标注的配置表与当前一致。--check 只看各需求的标注状态。生成 / 刷新 / 定稿任务收尾时自动标注。
 
 配置仓库的约定：每个项目一个一级子目录，里面有 .device-qa-root 标记和 profiles/（见 profile.py）。
 默认目录下的仓库会被自动发现，不需要再设 DEVICE_QA_PROFILES。
@@ -329,7 +332,7 @@ def cmd_sync_config(a):
         raise SystemExit("给出项目名（可多个）或 --all")
     if a.repo and len(projects) != 1:
         raise SystemExit("--repo 只能和一个项目一起用")
-    bad, committed = False, []
+    bad = False
     for proj in projects:
         try:
             r = CS.sync(proj, a.repo, a.profile_repo, dry_run=a.check)
@@ -338,14 +341,14 @@ def cmd_sync_config(a):
             print(f"✗ {proj}：{e}")
             continue
         d = r["diff"]
-        state = "一致" if not r["changed_files"] else f"内容不同 {len(d['changed'])}、新增 {len(d['missing'])}、删除 {len(d['extra'])}"
+        state = CS.diff_state(d)
         verb = "比对" if a.check else ("已同步" if r["changed_files"] else "无需同步")
         dirty = f"，⚠ 表目录有 {r['tables_dirty']} 个未提交改动（快照带上了工作区内容）" if r.get("tables_dirty") else ""
         if r.get("tables_pinned_commit"):
             dirty += (f"，⚠ {r['tables_repo']} 工作区在 {str(r.get('tables_commit'))[:10]}，主仓记录的子模块指针是 "
                       f"{r['tables_pinned_commit'][:10]}（快照取的是工作区）")
         print(f"✓ {proj}：{verb}（{state}）← {r['project_repo']} {str(r.get('project_commit'))[:10]}，"
-              f"表 {r.get('tables_repo', '.')}@{str(r.get('tables_commit'))[:10]}，{r['files']} 个文件{dirty}")
+              f"表 {r.get('tables_repo', '.')}@{str(r.get('tables_commit'))[:10]}，配置表截止提交 {str(r.get('config_commit'))[:10]}，{r['files']} 个文件{dirty}")
         for k, label in (("changed", "改"), ("missing", "增"), ("extra", "删")):
             for f in d[k][:20]:
                 print(f"    {label} {f}")
@@ -354,23 +357,29 @@ def cmd_sync_config(a):
         if a.check and r["changed_files"]:
             bad = True
         if a.commit and not a.check:
-            root, paths = CS.snapshot_paths(proj, a.profile_repo)
-            P._git(root, "add", "-A", "--", *paths)
-            if P._git(root, "diff", "--cached", "--quiet", "--", *paths) is None:   # 有暂存的改动（--quiet 有差异时返回 1）
-                msg = (f"chore({proj}): 配置表快照同步到 {r.get('tables_repo', '.')} {str(r.get('tables_commit'))[:8]}"
-                       f"（{state}）\n\n来源：{r['project_repo']} @ {str(r.get('project_commit'))[:10]}，由 qa_setup.py sync-config 生成")
-                out = subprocess.run(["git", "-C", root, "commit", "-q", "-m", msg, "--", *paths], capture_output=True, **C.TEXT)
-                if out.returncode:
-                    bad = True
-                    print(f"  ✗ 提交失败：{out.stderr.strip()}")
-                else:
-                    committed.append(root)
-                    print(f"  ✓ 已在 {root} 提交（只含快照文件），记得推送")
-            else:
-                print("  · 快照文件没有变化，不用提交")
+            st, note = CS.commit_snapshot(proj, r, a.profile_repo)
+            bad |= st == "failed"
+            print(("  ✓ " if st == "committed" else "  ✗ " if st == "failed" else "  · ") + note + ("，记得推送" if st == "committed" else ""))
     if not a.check and not a.commit:
         print("同步完记得在配置仓库提交推送快照（或加 --commit 只提交快照文件）")
     sys.exit(1 if bad else 0)
+
+
+def cmd_stamp_intel(a):
+    feats = a.feature or [r["name"] for r in P.load_version(a.project, a.version)["requirements"]]
+    fp = CS.tables_fingerprint(a.project)
+    print(f"当前配置表：{CS.short_basis(fp)}，读自{'快照' if (fp or {}).get('read_from') == 'snapshot' else '项目仓库'} {(fp or {}).get('dir')}")
+    if a.check:
+        r = CS.basis_check(a.project, a.version, feats, fp)
+        label = {"ok": "✓ 一致", "mismatch": "✗ 不一致", "missing": "✗ 未标注", "inherited": "· 沿用老情报（不卡）"}
+        for x in r["items"]:
+            print(f"  {label[x['state']]} {x['feature']}" + (f"：{CS.short_basis(x.get('basis'))}" if x.get("basis") else ""))
+        sys.exit(1 if r["blocking"] else 0)
+    st = CS.stamp_basis(a.project, a.version, feats, kind="manual", by="qa_setup")
+    print(f"✓ 已标注 {len(st['stamped'])} 个需求：{'、'.join(st['stamped']) or '无'}")
+    if st["skipped"]:
+        print(f"· 本版本目录里没有情报文件、跳过：{'、'.join(st['skipped'])}")
+    print("记得在配置仓库提交推送")
 
 
 def main(argv=None):
@@ -399,8 +408,13 @@ def main(argv=None):
     sc.add_argument("--all", action="store_true", help="配置仓库里的全部项目")
     sc.add_argument("--check", action="store_true", help="只比对、不写（有差异时退出码 1）")
     sc.add_argument("--commit", action="store_true", help="同步后在配置仓库只提交快照文件")
+    si = sub.add_parser("stamp-intel", help="把当前配置表的截止提交标注进本版本需求情报")
+    si.add_argument("project")
+    si.add_argument("version")
+    si.add_argument("feature", nargs="*", help="只标这几个需求（默认版本清单里的全部）")
+    si.add_argument("--check", action="store_true", help="只看标注状态（有不一致 / 未标注时退出码 1）")
     a = ap.parse_args(argv)
-    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills, "sync-config": cmd_sync_config,
+    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills, "sync-config": cmd_sync_config, "stamp-intel": cmd_stamp_intel,
      "mcp-config": lambda _: print(mcp_howto())}[a.cmd](a)
 
 

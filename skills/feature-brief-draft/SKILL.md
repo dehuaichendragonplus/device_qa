@@ -65,7 +65,7 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    写完 `qa_job(op="finish")`，summary 里写明收进了哪些受影响用例。
    **本版本没改动的需求**不要重写：版本测试会自动沿用最近的情报。控制台「按最新代码刷新」任务（kind=refresh）只刷新「怎么操作」——入口 / UI 节点路径、setup 的 GM 成员、probes、用例 steps / observe 里的路径和 GM——期望字段（value / source / ref / confirmed_by）和用例 expect / id 一律不动，写成本版本情报并带 `carried_from`、`refreshed`；代码和期望对不上只写进 `inconsistencies`。
    **更新基础说明书**跟着测试自动做：执行测试的 AI 把某个用例记为通过，或探索用例的观察结果与情报一致（`qa_record` 带 `matches_intel=true`，观察核对，不算确认）时，这个用例随即更新进基础说明书；需求的用例全部核对完后规则字段也一并更新（规则见 device-qa `basemerge.py`，控制台版本页「基础情报更新进度」可预览）。写情报的 AI 不直接改基础说明书。
-7. **交付**：按版本生成的，回报按 `version-intel-workflow.md` §4 的结构写——**待确认项放最前面、逐条列，写清该谁确认（策划 / 程序）和为什么要人看**；以实现为准的字段只报个数，不逐条列；移植功能回原作核实了哪些单列一节。待确认清零后走 §5 定稿（控制台「定稿」按钮 / `qa_job` kind=finalize）。用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单。
+7. **交付**：按版本生成的，回报按 `version-intel-workflow.md` §4 的结构写——**待确认项放最前面、逐条列，写清该谁确认（策划 / 程序）和为什么要人看**；以实现为准的字段只报个数，不逐条列；移植功能回原作核实了哪些单列一节。待确认清零后走 §5 定稿（控制台「定稿」按钮 / `qa_job` kind=finalize）。用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单；它会顺手把配置仓库里的配置表快照同步到本机项目仓库最新（过期才同步，只提交快照文件，结果打在 stderr），交付时把配置仓库（情报 + 快照）一起推送，QA 那边的 `config_table` 才读得到新表。
 
 ## 字段格式
 

@@ -167,6 +167,9 @@ def _tables_git(proj_dir, repo):
         info["tables_repo"] = "." if rel == "." else rel.replace(os.sep, "/")
     if head:
         info["tables_commit_time"] = _git(proj_dir, "log", "-1", "--format=%ci", head)
+    last = _git(proj_dir, "log", "-1", "--format=%H %ci", "--", ".")   # 配置表截止提交：表目录最后一次改动的提交
+    if last:
+        info["config_commit"], info["config_commit_time"] = last.split(" ", 1)
     if info.get("tables_repo") not in (None, "."):   # 表在子模块里：对照主仓 HEAD 记录的子模块指针
         ls = _git(repo, "ls-tree", "HEAD", "--", info["tables_repo"])
         pinned = ls.split()[2] if ls and len(ls.split()) >= 3 else None
@@ -243,7 +246,7 @@ def _update_version_json(repo_root, project, rec):
                   "commit": rec.get("project_commit"), "config_tables": rec["config_tables"],
                   "tables_source": f"{rec.get('tables_repo', '.')}@{(rec.get('tables_commit') or '')[:10]}"
                                    + (f"（{rec['tables_dirty']} 个未提交改动）" if rec.get("tables_dirty") else ""),
-                  "tables": rec["files"], "synced_at": rec["synced_at"]}
+                  "config_commit": rec.get("config_commit"), "tables": rec["files"], "synced_at": rec["synced_at"]}
     with open(vp, "w", encoding="utf-8") as f:
         json.dump(dict(sorted(v.items())), f, ensure_ascii=False, indent=2)
         f.write("\n")
@@ -287,7 +290,7 @@ def check(project, prof=None):
     proj_dir = os.path.join(repo, rel)
     diff = compare(out["snapshot_dir"], proj_dir)
     tables = sorted({table_of(r) for v in diff.values() for r in v})
-    out.update(comparable=True, project_dir=proj_dir, project_repo_from=why, stale=bool(tables), diff=diff, tables=tables)
+    out.update(comparable=True, project_dir=proj_dir, project_repo=repo, project_repo_from=why, stale=bool(tables), diff=diff, tables=tables)
     if src and src.get("tables_commit"):
         now = _git(proj_dir, "rev-parse", "HEAD")
         if now and now != src["tables_commit"]:
@@ -298,3 +301,188 @@ def check(project, prof=None):
                           + (f"，快照同步于 {src.get('synced_at')}" if src else "，快照没有来源记录")
                           + f"。按快照算的期望可能是旧值，不要据此判「需求 / 配置不一致」；先运行 {sync_hint(project)} 同步快照。")
     return out
+
+
+# ---------------------------------------------------------------- 提交与自动同步
+def diff_state(diff):
+    return "一致" if not _diff_count(diff) else f"内容不同 {len(diff['changed'])}、新增 {len(diff['missing'])}、删除 {len(diff['extra'])}"
+
+
+def commit_snapshot(project, rec, profile_repo=None):
+    """在配置仓库只提交该项目的快照文件（快照目录、来源记录、VERSION.json），别的改动不带。
+    返回 (状态, 说明)：committed / unchanged / failed。不推送。"""
+    root, paths = snapshot_paths(project, profile_repo)
+    if _git(root, "rev-parse", "--git-dir") is None:
+        return "failed", f"{root} 不是 git 仓库"
+    _git(root, "add", "-A", "--", *paths)
+    if _git(root, "diff", "--cached", "--quiet", "--", *paths) is not None:   # --quiet 无差异时返回 0
+        return "unchanged", "快照文件没有变化"
+    msg = (f"chore({project}): 配置表快照同步到 {rec.get('tables_repo', '.')} {str(rec.get('tables_commit'))[:8]}，配置表截止提交 {str(rec.get('config_commit'))[:8]}"
+           f"（{diff_state(rec['diff'])}）\n\n来源：{rec['project_repo']} @ {str(rec.get('project_commit'))[:10]}，由 device-qa configsync 生成")
+    try:
+        r = subprocess.run(["git", "-C", root, "commit", "-q", "-m", msg, "--", *paths], capture_output=True, **C.TEXT, timeout=60)
+    except Exception as e:  # noqa: BLE001
+        return "failed", str(e)
+    if r.returncode:
+        return "failed", (r.stderr or r.stdout).strip()
+    return "committed", f"已在 {root} 提交（只含快照文件，未推送）：{_git(root, 'log', '-1', '--format=%h')}"
+
+
+AUTO_SYNC_KINDS = ("brief", "refresh", "finalize")   # 出情报 / 刷新情报 / 定稿用例的任务
+
+
+def auto_sync(project, commit=True):
+    """出版本情报和测试用例时顺手同步配置表快照：配置仓库里有这个项目、本机找得到项目仓库、快照过期 → 同步并只提交快照文件。
+    从不抛异常；返回 {status: synced|fresh|skipped|failed, note, ...}，给任务返回和提示词用。"""
+    try:
+        snap_root = find_snapshot_root(project)
+        if not snap_root:
+            return {"status": "skipped", "note": "配置仓库里没有这个项目，配置表直接读项目仓库，不用同步"}
+        prof = P.load(os.path.join(snap_root, "profiles", project + ".json"))
+        rel = prof.get("config_tables")
+        if not rel:
+            return {"status": "skipped", "note": "项目配置没写 config_tables"}
+        repo, _ = find_project_repo(project, snap_root, rel)
+        if not repo:
+            return {"status": "skipped", "note": "本机找不到项目仓库，没法同步配置表快照（设置 project_repos 可指定）"}
+        src = read_source(snap_root) or {}
+        if not _diff_count(compare(os.path.join(snap_root, rel), os.path.join(repo, rel))) and src.get("config_commit"):
+            return {"status": "fresh", "note": "配置表快照与本机项目仓库一致", "synced_at": src.get("synced_at"),
+                    "tables_commit": (src.get("tables_commit") or "")[:10] or None}
+        rec = sync(project, repo)
+        if not rec["changed_files"]:   # 内容一致，只是来源记录缺配置表截止提交：补记录
+            out = {"status": "fresh", "note": "配置表快照与本机项目仓库一致（已补来源记录）", "config_commit": (rec.get("config_commit") or "")[:10]}
+            if commit:
+                out["commit"], out["commit_note"] = commit_snapshot(project, rec)
+            return out
+        out = {"status": "synced", "config_commit": (rec.get("config_commit") or "")[:10], "tables": sorted({table_of(r) for v in rec["diff"].values() for r in v}),
+               "tables_commit": (rec.get("tables_commit") or "")[:10], "project_repo": repo,
+               "note": f"配置表快照已从 {repo} 同步（{diff_state(rec['diff'])}）"}
+        if rec.get("tables_dirty"):
+            out["warning"] = f"表目录有 {rec['tables_dirty']} 个未提交改动，快照带上了工作区内容"
+        if rec.get("tables_pinned_commit"):
+            out["warning"] = (out.get("warning", "") + "；" if out.get("warning") else "") + \
+                f"{rec['tables_repo']} 工作区与主仓记录的子模块指针 {rec['tables_pinned_commit'][:10]} 不一致"
+        if commit:
+            out["commit"], out["commit_note"] = commit_snapshot(project, rec)
+        return out
+    except Exception as e:  # noqa: BLE001
+        return {"status": "failed", "note": f"同步配置表快照失败：{e}"}
+
+
+# ---------------------------------------------------------------- 情报 / 用例的配置表依据（basis）
+# 生成 / 刷新 / 定稿情报的任务收尾时，把「写情报时的配置表」标注进每份版本需求情报和 version.json：
+# basis = {project_commit, tables_commit, tables_repo, content_sha1, files, stamped_at, job, kind}。
+# 建执行测试任务时比对：测试会读到的配置表（快照；快照过期且本机有项目仓库时为项目仓库产物，与 config_table 默认一致）
+# 内容摘要必须等于情报标注的 content_sha1，否则不让开测——情报和用例按的是另一版配置表，测出来的「不一致」站不住。
+BASIS_KEYS = ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "content_sha1", "files")
+
+
+def tables_fingerprint(project, prof=None):
+    """测试会读到的那份配置表的指纹（与 config_table 默认 source=auto 读的同一份）：
+    {read_from: snapshot|project_repo, dir, content_sha1, files, project_commit, tables_commit, tables_repo, synced_at?}。"""
+    prof = prof or P.load(project)
+    base, rel = P.config_base(prof), prof.get("config_tables")
+    if not base:
+        return None
+    chk = check(project, prof)
+    if chk is None:                                   # 项目仓库里直接读
+        out, repo = {"read_from": "project_repo"}, P.project_root(prof)
+    elif chk.get("comparable"):                        # 快照，本机有项目仓库可对照
+        repo = chk["project_repo"]
+        out = {"read_from": "project_repo" if chk["stale"] else "snapshot"}
+        if chk["stale"]:
+            base = chk["project_dir"]
+    else:                                             # 快照，本机没有项目仓库（QA 机器）：提交取来源记录
+        repo, out = None, {"read_from": "snapshot"}
+        out.update({k: v for k, v in (chk.get("source") or {}).items()
+                    if k in ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "synced_at")})
+    if repo:
+        out["project_commit"] = _git(repo, "rev-parse", "HEAD")
+        t = _tables_git(os.path.join(repo, rel), repo)
+        out.update({k: t[k] for k in ("config_commit", "config_commit_time", "tables_commit", "tables_repo") if t.get(k)})
+    dig = digest(base)
+    out.update(dir=base, content_sha1=_summary_hash(dig), files=len(dig))
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _write_json_keep(path, obj):
+    import basemerge as BM   # 保留原文件格式写回（jsonkeep），原子替换
+    BM._write(path, obj)
+
+
+def version_feature_path(project, version, feature):
+    vd = P.version_home(project, version)
+    p = os.path.join(vd, feature + ".json") if vd else None
+    return p if p and os.path.isfile(p) else None
+
+
+def stamp_basis(project, version, features, job=None, kind=None, by=None):
+    """把当前配置表指纹标注进这些需求的本版本情报（只标本版本目录里存在的文件）和 version.json。返回 {basis, stamped, skipped}。"""
+    fp = tables_fingerprint(project)
+    if not fp:
+        raise RuntimeError(f"项目 {project} 的配置没写 config_tables，无从标注")
+    basis = {k: fp[k] for k in BASIS_KEYS if fp.get(k) is not None}
+    basis.update(stamped_at=time.strftime("%Y-%m-%d %H:%M:%S %z"), **{k: v for k, v in (("job", job), ("kind", kind), ("by", by)) if v})
+    stamped, skipped = [], []
+    for f in features or []:
+        p = version_feature_path(project, version, f)
+        if not p:
+            skipped.append(f)
+            continue
+        with open(p, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        obj["basis"] = basis
+        _write_json_keep(p, obj)
+        stamped.append(f)
+    vd = P.version_home(project, version)
+    vp = os.path.join(vd, "version.json") if vd else None
+    if vp and os.path.isfile(vp) and stamped:
+        with open(vp, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        obj["basis"] = basis
+        _write_json_keep(vp, obj)
+    return {"basis": basis, "stamped": stamped, "skipped": skipped}
+
+
+def basis_state(basis, fp):
+    """ok 一致 / mismatch 不一致 / missing 没标注。
+    配置表截止提交（config_commit）两边都有就必须相同；内容摘要也必须相同（防工作区有未提交改动、快照被手改）。"""
+    if not isinstance(basis, dict) or not (basis.get("config_commit") or basis.get("content_sha1")):
+        return "missing"
+    if not fp:
+        return "mismatch"
+    if basis.get("config_commit") and fp.get("config_commit") and basis["config_commit"] != fp["config_commit"]:
+        return "mismatch"
+    if basis.get("content_sha1") and basis["content_sha1"] != fp.get("content_sha1"):
+        return "mismatch"
+    return "ok"
+
+
+def basis_check(project, version, features, fp=None):
+    """这些需求的本版本情报标注的配置表与当前配置表是否一致。沿用基础说明书 / 老版本情报的需求不在本版本目录里，记 inherited、不卡。
+    返回 {fingerprint, items: [{feature, state, basis?}], blocking: [不一致 / 没标注的需求]}。"""
+    fp = fp or tables_fingerprint(project)
+    items = []
+    for f in dict.fromkeys(features or []):
+        p = version_feature_path(project, version, f) if version else None
+        if not p:
+            items.append({"feature": f, "state": "inherited"})
+            continue
+        try:
+            with open(p, encoding="utf-8") as fh:
+                b = json.load(fh).get("basis")
+        except (OSError, ValueError):
+            b = None
+        e = {"feature": f, "state": basis_state(b, fp)}
+        if isinstance(b, dict):
+            e["basis"] = b
+        items.append(e)
+    return {"fingerprint": fp, "items": items, "blocking": [x for x in items if x["state"] in ("mismatch", "missing")]}
+
+
+def short_basis(b):
+    if not isinstance(b, dict):
+        return "未标注"
+    return (f"配置表截止提交 {b.get('tables_repo') or '.'}@{str(b.get('config_commit') or '?')[:8]}"
+            f"（内容摘要 {str(b.get('content_sha1') or '?')[:8]}）")

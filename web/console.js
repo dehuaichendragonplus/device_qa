@@ -1463,7 +1463,8 @@ function renderVersion(){
     <button class="primary" onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
     <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">台账</a>
     <span class="menu-wrap"><button onclick="vtMoreMenu(this)" title="版本管理与批量操作">⋯</button></span></div>
-    ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}`;
+    ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}
+    ${vtConfigLine(d)}`;
   $("#vtKpisBox").innerHTML = `
     <div class="kpi"><div class="l">需求</div><div class="v">${t.requirements}</div><div class="s">${t.missing ? `<span style="color:var(--warn)">${t.missing} 个待生成情报</span>` : "情报齐全"}</div></div>
     <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 实现 ${t.basis.impl || 0} · 探索 ${t.basis.explore || 0}</div></div>
@@ -1479,6 +1480,30 @@ function renderVersion(){
   $("#vtReqsBox").innerHTML = d.requirements.map(vtReqCard).join("") || `<div class="card"><div class="empty">版本清单里还没有需求：点右上角「⋯ → 编辑版本清单」添加。</div></div>`;
   $("#vtJobsBox").innerHTML = `<h2>本版本的测试任务<span class="hint">　${(d.jobs || []).length} 个</span><span class="sp"></span>${(d.jobs || []).length > 5 ? `<a class="hint" href="#jobs/${encodeURIComponent(VT.project)}" onclick="JL.version=${jsq(VT.version)}">全部 ${d.jobs.length} 个 →</a>` : ""}</h2>${jobsTable(d.jobs, {version: false, limit: 5})}`;
   vtDevices();
+}
+// 配置表截止提交：测试会读到的配置表 vs 各需求情报标注的配置表；对不上的需求不能开测
+function shortCommit(c){ return c ? String(c).slice(0, 8) : "?"; }
+function vtConfigLine(d){
+  const c = d.config; if(!c) return "";
+  if(c.error) return `<div class="hint" style="margin-top:6px;color:var(--bad)">读配置表失败：${esc(c.error)}</div>`;
+  const bad = d.totals.config_blocking || [];
+  const miss = d.requirements.filter(q => (q.config_basis || {}).state === "missing").length;
+  return `<div class="row" style="margin-top:6px;gap:8px"><span class="hint" title="测试会读到的配置表（${c.read_from === "snapshot" ? "配置仓库快照" : "项目仓库产物"}）：配置表目录最后一次改动的提交${c.config_commit_time ? "，" + esc(c.config_commit_time) : ""}；内容摘要 ${esc(c.content_sha1 || "")}">配置表截止提交 <code>${esc(c.tables_repo || ".")}@${esc(shortCommit(c.config_commit))}</code>${c.synced_at ? ` · 快照同步于 ${esc(c.synced_at)}` : ""}</span>
+    ${bad.length ? `<span class="pill bad" style="font-size:11px" title="这些需求的情报 / 用例标注的配置表与当前不一致或没标注，不能开测：\n${esc(bad.join("\n"))}">配置表对不上 ${bad.length} 个需求，不能开测</span>` : `<span class="pill ok" style="font-size:11px">情报与配置表一致</span>`}
+    ${miss ? `<button onclick="vtStamp()" title="老情报没有标注按哪版配置表写的：确认它们就是按当前配置表写的，补标注后才能开测（标注过但对不上的要刷新 / 重新生成 / 定稿）">按当前配置表标注（${miss}）</button>` : ""}</div>`;
+}
+function vtBasisPill(q){
+  const cb = q.config_basis || {}, b = cb.basis || {};
+  if(cb.state === "ok") return `<span class="pill ok" style="font-size:11px" title="情报和用例按 ${esc(b.tables_repo || ".")}@${esc(b.config_commit || "")} 的配置表写（${esc(b.stamped_at || "")} 标注${b.job ? "，任务 " + esc(b.job) : ""}），与当前配置表一致">表 @${esc(shortCommit(b.config_commit))}</span>`;
+  if(cb.state === "mismatch") return `<span class="pill bad" style="font-size:11px" title="情报和用例按 @${esc(b.config_commit || "?")} 的配置表写，当前配置表是 @${esc((VT.data.config || {}).config_commit || "?")}：不能开测，先「按最新代码刷新情报」或重新生成 / 定稿">表 @${esc(shortCommit(b.config_commit))} ≠ 当前</span>`;
+  if(cb.state === "missing") return `<span class="pill warn" style="font-size:11px" title="情报没有标注按哪版配置表写的，不能开测：在版本信息里点「按当前配置表标注」">配置表未标注</span>`;
+  return "";
+}
+async function vtStamp(){
+  if(!confirm("把当前配置表的截止提交标注进还没标注的需求情报？\n只在确认这些情报就是按当前配置表写的时候标注。")) return;
+  const r = await POST("/api/version/stamp", {project: VT.project, version: VT.version}); if(!r.ok) return;
+  toast(`已标注 ${r.stamped.length} 个需求` + (r.mismatch_left.length ? `；${r.mismatch_left.length} 个对不上的要刷新情报` : ""), "ok", 5000);
+  loadVersion();
 }
 function vtReqMore(anchor, name, title, brief){
   const items = [];
@@ -1510,6 +1535,7 @@ function vtReqCard(q){
           ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => INC_BLOCK.has(x.kind) && !x.resolved).map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
           ${(q.observed_points || []).length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="这些用例没有确认过的期望，测出来只能记「观察」；请策划说观察到的是不是想要的效果：\n${esc(q.observed_points.join("\n"))}">观察待定期望 ${q.observed_points.length}</span>` : ""}
           ${incOtherPill(q.inconsistency_counts, true)}
+          ${vtBasisPill(q)}
         </div>`}
       </div>
       <div class="row" style="margin:0;flex-shrink:0">
