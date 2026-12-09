@@ -24,6 +24,7 @@ os.environ["DEVICE_QA_PORT_BASE"] = str(37200 + os.getpid() % 500)
 FIXTURE_PROFILES = os.path.join(HERE, "fixtures", "profiles")
 os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES   # 项目配置只用夹具 demo.json
 os.environ["DEVICE_QA_NO_AUTODISCOVER"] = "1"        # 不去当前 git 仓库里找项目配置
+os.environ["DEVICE_QA_NO_LAN_DISCOVER"] = "1"        # 离线单测不扫真实局域网（LAN 专项测试会显式开启）
 os.environ.pop("DEVICE_QA_PROJECT", None)
 os.environ.pop("DEVICE_QA_PROFILE_REPOS", None)
 sys.path.insert(0, ROOT)
@@ -96,6 +97,13 @@ class FakeBridge:
             data = {"events": [{"name": "ItemChange", "n": 1}], "next": 1}
         elif cmd == "logs":
             data = {"logs": [{"seq": 1, "msg": "hello" + "x" * 2000}, {"seq": 2, "msg": "[Segment] current=2013"}], "next": 3}
+        elif cmd == "screenshot":
+            data = {"path": "/tmp/AutoTestShots/" + a.get("name", "shot") + "_sc.png", "frame": 10, "screen": "1220x2712", "async": True}
+        elif cmd == "file_b64":
+            import base64
+            data = {"path": a.get("path", ""), "size": 4, "b64": base64.b64encode(b"\x89PNG").decode("ascii")}
+        elif cmd in ("click_xy", "drag"):
+            data = {"clicked": True}
         return {"id": req["id"], "ok": True, "data": data}
 
     def stop(self):
@@ -1626,6 +1634,100 @@ class TestWireless(unittest.TestCase):
         self.assertEqual((st, r["results"]), (200, []))             # 记住的设备都在线
         st, r = self.post("/api/wifi/forget", {"key": "R5CT123"})
         self.assertTrue(r["forgotten"])
+
+    def test_lan_discover_and_session(self):
+        """Unity AutoTestBridge UDP 自动发现 + WiFi 局域网直连（免填 IP/端口、截图回传、坐标点击）。"""
+        W = self.W
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            tcp_port = s.getsockname()[1]
+        fb = FakeBridge(tcp_port, adapter="Demo")
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        udp_port = udp.getsockname()[1]
+        alive = [True]
+
+        def responder():
+            udp.settimeout(0.2)
+            while alive[0]:
+                try:
+                    data, addr = udp.recvfrom(1024)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if b"deviceqa_discover" in data:
+                    pkt = json.dumps({
+                        "type": "deviceqa_bridge",
+                        "bridge": "1.9",
+                        "device_id": "uid-iphone-lan-1",
+                        "name": "QA iPhone",
+                        "model": "iPhone15,2",
+                        "os": "ios",
+                        "app_id": "com.example.demo",
+                        "app_version": "1.2.3",
+                        "adapter": "Demo",
+                        "editor": False,
+                        "port": tcp_port,
+                        "screen": "1179x2556",
+                    }).encode("utf-8")
+                    udp.sendto(pkt, addr)
+
+        threading.Thread(target=responder, daemon=True).start()
+        orig_adb, orig_ios = S.adb_devices, S.ios_devices
+        orig_env_disc = os.environ.get("DEVICE_QA_NO_LAN_DISCOVER")
+        orig_env_port = os.environ.get("DEVICE_QA_DISCOVER_PORT")
+        try:
+            items = W.discover_lan(timeout=0.35, port=udp_port, force=True)
+            self.assertEqual(len(items), 1)
+            d = items[0]
+            self.assertEqual(d["serial"], f"lan:127.0.0.1:{tcp_port}")
+            self.assertEqual((d["platform"], d["model"], d["app_id"]), ("ios", "iPhone15,2", "com.example.demo"))
+
+            os.environ["DEVICE_QA_NO_LAN_DISCOVER"] = "0"
+            os.environ["DEVICE_QA_DISCOVER_PORT"] = str(udp_port)
+            # 模拟 list_devices 在无 adb/ios 时经 UDP 发现直连设备
+            S.adb_devices = lambda: []
+            S.ios_devices = lambda: []
+            W._lan_cache["t"] = 0.0
+            # 使用 127.0.0.1 探测（_lan_targets 已含 127.0.0.1）
+            devs = S.list_devices(check_lock=False)
+            lan_devs = [x for x in devs if x.get("conn") == "lan"]
+            self.assertEqual(len(lan_devs), 1)
+            self.assertEqual(lan_devs[0]["installed"], ["demo"])
+            self.assertEqual(lan_devs[0]["status"], "free")
+            self.assertEqual(W.device_key(lan_devs[0]["serial"]), "lan:uid-iphone-lan-1")
+
+            sess = S.Session("demo", serial=lan_devs[0]["serial"]).open(wait_ready=False)
+            try:
+                self.assertEqual(sess.platform, "ios")
+                self.assertIsInstance(sess.device, B.LanDevice)
+                # 截图通过 file_b64 回传（不需要 adb pull）
+                shot = sess.br.screenshot("lan_test")
+                local = B.pull_shot(sess.device, shot, sess.out_dir, settle_s=0.0)
+                self.assertTrue(os.path.isfile(local))
+                with open(local, "rb") as f:
+                    self.assertEqual(f.read(), b"\x89PNG")
+                # 顶部点击 ny=0.2 → Unity 底部原点 y=0.8
+                sess.device.tap(0.3, 0.2)
+                click_args = [a for c, a in fb.cmds if c == "click_xy"][-1]
+                self.assertAlmostEqual(click_args["x"], 0.3)
+                self.assertAlmostEqual(click_args["y"], 0.8)
+            finally:
+                sess.close()
+        finally:
+            alive[0] = False
+            udp.close()
+            fb.stop()
+            S.adb_devices, S.ios_devices = orig_adb, orig_ios
+            if orig_env_disc is None:
+                os.environ.pop("DEVICE_QA_NO_LAN_DISCOVER", None)
+            else:
+                os.environ["DEVICE_QA_NO_LAN_DISCOVER"] = orig_env_disc
+            if orig_env_port is None:
+                os.environ.pop("DEVICE_QA_DISCOVER_PORT", None)
+            else:
+                os.environ["DEVICE_QA_DISCOVER_PORT"] = orig_env_port
 
 
 if __name__ == "__main__":

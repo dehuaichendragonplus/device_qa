@@ -123,12 +123,65 @@ main.workspace{flex:1;min-width:0;display:flex;flex-direction:column;height:100%
 
 .card{
   background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
-  padding:16px 18px;box-shadow:var(--shadow-xs);
+  padding:15px 18px;box-shadow:var(--shadow-xs);
 }
-.card h2{font-size:14px;margin:0 0 12px;display:flex;align-items:center;gap:8px;font-weight:600;color:var(--text)}
+.subcard{
+  background:var(--bg);border:1px solid var(--line2);border-radius:var(--radius-sm);
+  padding:12px 14px;
+}
+.card h2{font-size:14.5px;margin:0 0 12px;display:flex;align-items:center;gap:8px;font-weight:600;color:var(--text);flex-wrap:wrap}
 .card h2 .sp{flex:1}
 .grid{display:grid;gap:14px}
 .grid>*{min-width:0}
+
+/* 辅助说明气泡 / 菜单 / 浮层 / 确认弹窗 */
+.help-btn{
+  display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;
+  border-radius:50%;border:1px solid var(--line);background:var(--bg);color:var(--muted);
+  font-size:11px;font-weight:700;padding:0;line-height:1;flex:none;
+}
+.help-btn:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-weak)}
+.menu-wrap{position:relative;display:inline-flex}
+.menu-pop{
+  position:fixed;min-width:190px;background:var(--panel);border:1px solid var(--line);
+  border-radius:var(--radius-sm);box-shadow:var(--shadow-lg);padding:5px;z-index:55;
+  display:flex;flex-direction:column;gap:2px;
+}
+.menu-pop button,.menu-pop a{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+  text-align:left;padding:7px 10px;border:none;background:transparent;border-radius:6px;
+  color:var(--text);font-size:13px;font-weight:500;text-decoration:none;cursor:pointer;
+}
+.menu-pop button:hover,.menu-pop a:hover{background:var(--accent-weak);color:var(--accent);text-decoration:none}
+.menu-pop button:disabled{opacity:.45;cursor:not-allowed}
+.menu-pop .sep{height:1px;background:var(--line2);margin:3px 6px}
+.pop-card{
+  position:fixed;width:min(360px,92vw);background:var(--panel);border:1px solid var(--line);
+  border-radius:var(--radius);box-shadow:var(--shadow-lg);padding:14px 16px;z-index:55;
+}
+.pop-card h3{margin:0 0 8px;font-size:13.5px;font-weight:600}
+.chip-x{
+  display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;
+  font-size:12px;line-height:20px;background:var(--bg2);color:var(--text2);white-space:nowrap;
+}
+.chip-x button{
+  border:none;background:none;padding:0 2px;color:var(--muted);font-size:13px;line-height:1;border-radius:50%;
+}
+.chip-x button:hover{color:var(--bad);background:var(--bad-weak)}
+.modal-backdrop{
+  position:fixed;inset:0;background:rgba(0,0,0,.38);backdrop-filter:blur(2px);
+  z-index:65;display:none;align-items:center;justify-content:center;padding:16px;
+}
+.modal-backdrop.on{display:flex}
+.modal-box{
+  width:min(440px,94vw);background:var(--panel);border:1px solid var(--line);
+  border-radius:var(--radius);box-shadow:var(--shadow-lg);padding:18px 20px;
+}
+.modal-box h3{margin:0 0 8px;font-size:15px;font-weight:600}
+.modal-box .mb{font-size:13px;color:var(--text2);white-space:pre-wrap;line-height:1.6}
+.modal-box .mf{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.subid{font-family:var(--mono);font-size:11.5px;color:var(--muted);opacity:.85}
+.sticky-bar{position:sticky;top:0;z-index:5;box-shadow:var(--shadow-sm)}
 
 button{
   font:inherit;font-size:13px;font-weight:500;border:1px solid var(--line);background:var(--panel);
@@ -167,6 +220,7 @@ tr.click:hover td{background:var(--accent-weak)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:5px 14px;font-size:13px}
+.kv>div{min-width:0;overflow-wrap:anywhere}
 .kv>div:nth-child(odd){color:var(--muted)}
 
 /* KPI 指标卡 */
@@ -257,8 +311,14 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .busy{opacity:.6;pointer-events:none}
 
 /* 手动操作 */
-.manual{display:grid;grid-template-columns:280px minmax(300px,1fr) minmax(420px,1.15fr);gap:14px;height:100%}
+.manual{display:grid;grid-template-columns:280px minmax(300px,1fr) minmax(420px,1.15fr);gap:14px;height:100%;transition:grid-template-columns .15s}
+.manual.collapsed{grid-template-columns:1fr 1.15fr}
+.manual.collapsed .mcol-left{display:none}
+.manual-bar{display:none;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-sm);margin-bottom:10px;flex-wrap:wrap}
+.manual.collapsed+.manual-bar,.manual-bar.on{display:flex}
 .mcol{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.mtab-pane{display:none;flex-direction:column;gap:8px}
+.mtab-pane.on{display:flex}
 .list{display:flex;flex-direction:column;gap:8px}
 .item{
   border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px;cursor:pointer;
@@ -281,8 +341,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .log{font-family:var(--mono);font-size:12px;border-bottom:1px dashed var(--line);padding:3px 0;white-space:pre-wrap;word-break:break-all}
 .log.err{color:var(--bad)}.log.warn{color:var(--warn)}
 
-/* 设置 */
-.setgrid{display:grid;grid-template-columns:200px 1fr;gap:14px;align-items:start}
+/* 设置 & 左右分栏独立滚动 */
+.setgrid{display:grid;grid-template-columns:168px minmax(0,1fr);gap:14px;align-items:start}
+.setgrid>.sidenav{position:sticky;top:0;max-height:calc(100vh - 38px);overflow-y:auto}
+.pane-list{position:sticky;top:0;max-height:calc(100vh - 38px);display:flex;flex-direction:column;min-height:0}
+.pane-scroll{flex:1;min-height:0;overflow-y:auto;padding-right:2px}
 .sidenav{display:flex;flex-direction:column;gap:3px;padding:10px}
 .sidenav a{padding:8px 12px;border-radius:var(--radius-sm);color:var(--text2);font-weight:500}
 .sidenav a.on{background:var(--accent-weak);color:var(--accent);font-weight:600}
@@ -295,6 +358,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 @media (max-width:1100px){
   .manual{grid-template-columns:1fr;height:auto}
   .setgrid{grid-template-columns:1fr}
+  .setgrid>.sidenav,.pane-list{position:static;max-height:360px}
   .field{grid-template-columns:1fr}
 }
 @media (max-width:860px){
@@ -377,8 +441,9 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 </main>
 
 <div id="drawerBackdrop" onclick="closeDrawer()"></div>
-<div id="drawer"><div class="dh"><b id="drawerTitle" style="flex:1"></b><button onclick="closeDrawer()">关闭</button></div><div class="db" id="drawerBody"></div></div>
+<div id="drawer"><div class="dh"><button id="drawerBack" style="display:none;padding:3px 9px" onclick="backDrawer()">← 返回</button><b id="drawerTitle" style="flex:1"></b><button onclick="closeDrawer()">关闭</button></div><div class="db" id="drawerBody"></div></div>
 <div id="lightbox" onclick="this.classList.remove('on')"><img id="lbImg" alt=""><div class="cap" id="lbCap"></div></div>
+<div id="modalBackdrop" class="modal-backdrop" onclick="if(event.target===this)_modalCancel()"><div class="modal-box"><h3 id="modalTitle"></h3><div id="modalBody" class="mb"></div><div id="modalInputWrap" style="margin-top:10px;display:none"><input type="text" id="modalInput" style="width:100%"></div><div class="mf"><button id="modalCancelBtn" onclick="_modalCancel()">取消</button><button id="modalOkBtn" class="primary" onclick="_modalOk()">确认</button></div></div></div>
 <div class="tip" id="tip"></div>
 <div id="toast"></div>
 
@@ -444,11 +509,111 @@ function lightbox(src, cap){ $("#lbImg").src = src; $("#lbCap").textContent = ca
 const JIRA = {url: ""};
 fetch("/api/jira").then(r => r.json()).then(r => { if(r.url){ JIRA.url = String(r.url).replace(/\/+$/, ""); if(NAV.view){ saveNav(); route(); } } }).catch(() => {});
 function jiraA(k){ if(!k) return ""; return JIRA.url ? `<a href="${esc(JIRA.url)}/browse/${encodeURIComponent(k)}" target="_blank" rel="noopener" title="在 Jira 打开 ${esc(k)}" onclick="event.stopPropagation()">${esc(k)}</a>` : esc(k); }
-// 侧栏可在返回时重开：打开它的函数先设 DR.next = {fn, args}（只认 DR_FNS 里的），openDrawer 记成 DR.last
-const DR = {next: null, last: null};
-function openDrawer(title, html, wide){ DR.last = DR.next; DR.next = null; $("#drawer").style.width = wide ? "min(1080px,96vw)" : ""; $("#drawerTitle").textContent = title; $("#drawerBody").innerHTML = html; $("#drawer").classList.add("on"); $("#drawerBackdrop").classList.add("on"); }
-function closeDrawer(){ $("#drawer").classList.remove("on"); $("#drawerBackdrop").classList.remove("on"); }
-document.addEventListener("keydown", e => { if(e.key === "Escape"){ closeDrawer(); $("#lightbox").classList.remove("on"); } });
+// 侧栏可在返回时重开：打开它的函数先设 DR.next = {fn, args}（只认 DR_FNS 里的），openDrawer 记成 DR.last；支持栈式返回上一级抽屉
+const DR = {next: null, last: null, stack: []};
+function openDrawer(title, html, wide, opts={}){
+  if(opts.push && $("#drawer").classList.contains("on")){
+    DR.stack.push({title: $("#drawerTitle").textContent, html: $("#drawerBody").innerHTML, wide: !!$("#drawer").style.width, last: DR.last, onBack: opts.onBack});
+  } else if(!opts.fromStack){
+    DR.stack = [];
+  }
+  DR.last = DR.next; DR.next = null;
+  $("#drawer").style.width = wide ? "min(1080px,96vw)" : "";
+  $("#drawerTitle").textContent = title;
+  $("#drawerBody").innerHTML = html;
+  $("#drawerBack").style.display = DR.stack.length ? "" : "none";
+  $("#drawer").classList.add("on"); $("#drawerBackdrop").classList.add("on");
+}
+function backDrawer(){
+  const prev = DR.stack.pop(); if(!prev) return closeDrawer();
+  DR.next = prev.last;
+  openDrawer(prev.title, prev.html, prev.wide, {fromStack: true});
+  if(typeof prev.onBack === "function") prev.onBack();
+}
+function closeDrawer(){ DR.stack = []; $("#drawerBack").style.display = "none"; $("#drawer").classList.remove("on"); $("#drawerBackdrop").classList.remove("on"); }
+
+// 通用轻量浮层 / 更多菜单 / 说明气泡 / 非阻塞确认弹窗
+let _popEl = null;
+function popClose(){ if(_popEl){ _popEl.remove(); _popEl = null; } }
+function popPlace(el, anchor){
+  const r = anchor.getBoundingClientRect();
+  el.style.visibility = "hidden"; document.body.appendChild(el);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let left = Math.min(r.left, innerWidth - w - 10); left = Math.max(10, left);
+  let top = r.bottom + 6; if(top + h > innerHeight - 10) top = Math.max(10, r.top - h - 6);
+  el.style.left = left + "px"; el.style.top = top + "px"; el.style.visibility = "";
+}
+function popOpen(anchor, html, title=""){
+  popClose();
+  const el = document.createElement("div"); el.className = "pop-card";
+  el.innerHTML = (title ? `<h3>${esc(title)}</h3>` : "") + html;
+  popPlace(el, anchor); _popEl = el;
+  return el;
+}
+function menuOpen(anchor, items){
+  popClose();
+  const el = document.createElement("div"); el.className = "menu-pop";
+  items.forEach(it => {
+    if(it === "-"){ const s = document.createElement("div"); s.className = "sep"; el.appendChild(s); return; }
+    const b = document.createElement(it.href ? "a" : "button");
+    b.textContent = it.label;
+    if(it.title) b.title = it.title;
+    if(it.href){ b.href = it.href; if(it.onclick) b.addEventListener("click", () => { popClose(); it.onclick(); }); else b.addEventListener("click", popClose); }
+    else { if(it.disabled) b.disabled = true; b.addEventListener("click", () => { popClose(); it.onclick?.(); }); }
+    el.appendChild(b);
+  });
+  popPlace(el, anchor); _popEl = el;
+}
+function helpBtn(text){
+  return `<button type="button" class="help-btn" data-help="${esc(text)}" onclick="event.stopPropagation();popOpen(this, '<div style=\\'font-size:12.5px;line-height:1.6;color:var(--text2)\\'>'+esc(this.dataset.help)+'</div>', '说明')" title="${esc(text)}">?</button>`;
+}
+document.addEventListener("click", e => { if(_popEl && !_popEl.contains(e.target) && !e.target.closest(".menu-wrap,.help-btn,[data-keep-pop]")) popClose(); });
+
+let _modalRes = null;
+function uiConfirm(msg, {title="请确认", okText="确认", danger=false}={}){
+  return new Promise(res => {
+    _modalRes = res;
+    $("#modalTitle").textContent = title;
+    $("#modalBody").textContent = msg;
+    $("#modalInputWrap").style.display = "none";
+    const ok = $("#modalOkBtn"); ok.textContent = okText; ok.className = danger ? "danger" : "primary";
+    $("#modalBackdrop").classList.add("on");
+    setTimeout(() => ok.focus(), 20);
+  });
+}
+function uiPrompt(msg, {title="输入", placeholder="", value="", okText="创建"}={}){
+  return new Promise(res => {
+    _modalRes = res;
+    $("#modalTitle").textContent = title;
+    $("#modalBody").textContent = msg;
+    $("#modalInputWrap").style.display = "";
+    const inp = $("#modalInput"); inp.value = value; inp.placeholder = placeholder;
+    const ok = $("#modalOkBtn"); ok.textContent = okText; ok.className = "primary";
+    $("#modalBackdrop").classList.add("on");
+    setTimeout(() => { inp.focus(); inp.select(); }, 20);
+  });
+}
+function _modalOk(){
+  const res = _modalRes; _modalRes = null;
+  const isPrompt = $("#modalInputWrap").style.display !== "none";
+  const val = $("#modalInput").value;
+  $("#modalBackdrop").classList.remove("on");
+  res?.(isPrompt ? val : true);
+}
+function _modalCancel(){
+  const res = _modalRes; _modalRes = null;
+  const isPrompt = $("#modalInputWrap").style.display !== "none";
+  $("#modalBackdrop").classList.remove("on");
+  res?.(isPrompt ? null : false);
+}
+$("#modalInput").addEventListener("keydown", e => { if(e.key === "Enter") _modalOk(); });
+
+document.addEventListener("keydown", e => {
+  if(e.key === "Escape"){
+    if($("#modalBackdrop").classList.contains("on")) return _modalCancel();
+    popClose(); closeDrawer(); $("#lightbox").classList.remove("on");
+  }
+});
 function tipShow(e, html){ const t = $("#tip"); t.innerHTML = html; t.style.display = "block"; const w = t.offsetWidth, h = t.offsetHeight; let x = e.clientX + 14, y = e.clientY + 14; if(x + w > innerWidth - 8) x = e.clientX - w - 14; if(y + h > innerHeight - 8) y = e.clientY - h - 14; t.style.left = x + "px"; t.style.top = y + "px"; }
 function tipHide(){ $("#tip").style.display = "none"; }
 function verdictTip(title, counts, extra=""){
@@ -496,7 +661,7 @@ async function restoreNav(st, el){
 async function route(){
   const h = location.hash.slice(1) || "monitor";
   const [v, ...rest] = h.split("/");
-  stopTimers(); closeDrawer(); tipHide();
+  stopTimers(); popClose(); closeDrawer(); tipHide();
   $("#sidebar")?.classList.remove("open");
   const view = v === "session" ? "session" : (["monitor","ledger","versions","jobs","job","intel","manual","settings","guide"].includes(v) ? v : "monitor");
   const st = history.state?.nav?.h === location.hash ? history.state.nav : null;   // 回到之前到过的记录

@@ -319,6 +319,106 @@ class IOSDevice:
         return {"note": "iOS 系统侧性能未实现（可用 pymobiledevice3 developer dvt sysmon），以桥 perf 为准"}
 
 
+class LanDevice:
+    """同一 WiFi 下局域网直连设备（不经过 adb / usbmux，直接连 Unity AutoTestBridge）：
+    支持游戏内操作、UI 点击/滑动、GM、探针、日志、存档与截图回传；不支持未开游戏时拉起/装包和系统级按键。"""
+
+    def __init__(self, serial, package=PACKAGE, info=None):
+        self.serial = serial
+        info = info or {}
+        if info.get("host") and info.get("port"):
+            self.host, self.port = info["host"], int(info["port"])
+        else:
+            rest = str(serial)[4:] if str(serial).startswith("lan:") else str(serial)
+            h, _, p = rest.rpartition(":")
+            self.host, self.port = h.strip("[]"), int(p or PORT)
+        self.package = package or info.get("app_id")
+        self.platform = info.get("platform") or "android"
+        self.model_name = info.get("model") or info.get("name") or self.host
+        self.app_ver = info.get("app_version") or ""
+        self.screen = info.get("screen") or ""
+        self.br = None
+
+    def forward(self, port=PORT, device_port=PORT):
+        pass   # 直连手机 IP:端口，不需要本地端口转发
+
+    def forward_remove(self, port=None):
+        pass
+
+    def keyguard_showing(self):
+        return False
+
+    def is_foreground(self, package=None):
+        return True
+
+    def foreground(self):
+        return self.package or ""
+
+    def model(self):
+        return self.model_name
+
+    def app_version(self, package=None):
+        return {"name": self.app_ver} if self.app_ver else {}
+
+    def screen_size(self):
+        s = self.screen
+        if self.br and self.br.sock and not s:
+            try:
+                s = (self.br.call("ping") or {}).get("screen") or ""
+                self.screen = s
+            except Exception:  # noqa: BLE001
+                pass
+        if "x" in str(s):
+            try:
+                w, h = str(s).split("x", 1)
+                return int(w), int(h)
+            except ValueError:
+                pass
+        return 1080, 1920
+
+    def view_size(self):
+        return self.screen_size()
+
+    def screencap(self, local):
+        raise RuntimeError("局域网直连模式没有 adb，不支持系统截图（mode=system）；请用游戏内截图（mode=bridge）")
+
+    def launch(self, package=None):
+        pass
+
+    def force_stop(self, package=None):
+        raise RuntimeError("局域网直连模式没有 adb，不能杀进程重启；请在手机上手动重启游戏，或先连接无线 adb")
+
+    def install(self, pkg):
+        raise RuntimeError("局域网直连模式没有 adb，不能安装安装包；请用 USB 或无线 adb")
+
+    def pull(self, remote, local):
+        import base64
+        if not self.br or not self.br.sock:
+            raise RuntimeError("桥未连接，无法拉取截图")
+        try:
+            d = self.br.call("file_b64", path=remote)
+        except BridgeError as e:
+            raise RuntimeError(str(e)) from e
+        with open(local, "wb") as f:
+            f.write(base64.b64decode(d["b64"]))
+        return local
+
+    def tap(self, nx, ny):
+        if not self.br or not self.br.sock:
+            raise RuntimeError("桥未连接")
+        self.br.call("click_xy", x=float(nx), y=1.0 - float(ny), normalized=True)
+        w, h = self.view_size()
+        return int(round(nx * w)), int(round(ny * h))
+
+    def swipe(self, nx0, ny0, nx1, ny1, ms=300):
+        if not self.br or not self.br.sock:
+            raise RuntimeError("桥未连接")
+        steps = max(4, min(20, int(ms // 40)))
+        self.br.call("drag", from_xy=[float(nx0), 1.0 - float(ny0)], to_xy=[float(nx1), 1.0 - float(ny1)], normalized=True, steps=steps)
+        w, h = self.view_size()
+        return (int(round(nx0 * w)), int(round(ny0 * h))), (int(round(nx1 * w)), int(round(ny1 * h)))
+
+
 class Bridge:
     def __init__(self, host="127.0.0.1", port=PORT, timeout=30):
         self.addr = (host, port)
@@ -557,7 +657,7 @@ def pull_shot(device, bridge_shot, out_dir, settle_s=0.5, timeout_s=8.0, local_n
     while True:
         try:
             return device.pull(bridge_shot["path"], local)
-        except RuntimeError:
+        except (RuntimeError, BridgeError):
             if time.time() >= deadline:
                 raise
             time.sleep(0.5)

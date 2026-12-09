@@ -284,6 +284,30 @@ def list_devices(check_lock=True, projects=None):
             d["owner"] = {k: lease.get(k) for k in ("token", "project", "pid", "host", "since", "expires")}
         d["status"] = st
         out.append(d)
+    for ld in W.discover_lan():
+        lease = lease_info(ld["serial"])
+        st = "free"
+        owner = None
+        if lease and lease["active"]:
+            st = "leased"
+            owner = {k: lease.get(k) for k in ("token", "project", "pid", "host", "since", "expires")}
+        out.append({
+            "serial": ld["serial"],
+            "platform": ld["platform"],
+            "model": ld["model"],
+            "name": ld["name"],
+            "conn": "lan",
+            "state": "device",
+            "status": st,
+            "size": ld["screen"],
+            "app_id": ld["app_id"],
+            "app_version": ld["app_version"],
+            "editor": ld["editor"],
+            "host": ld["host"],
+            "port": ld["port"],
+            "installed": [p["name"] for p in projects if ld.get("app_id") and p.get("package") == ld["app_id"]],
+            **({"owner": owner} if owner else {}),
+        })
     _mark_same_phone(out)
     return out
 
@@ -387,11 +411,15 @@ class Session:
 
     @property
     def platform(self):
+        if isinstance(self.device, B.LanDevice):
+            return self.device.platform
         return "ios" if isinstance(self.device, B.IOSDevice) else "android"
 
     def _make_device(self):
         if self.device is not None:
             return self.device
+        if W.is_lan(self.serial):
+            return B.LanDevice(self.serial, package=self.prof["package"], info=W.lan_info(self.serial))
         ios = {d["serial"] for d in ios_devices()} if not any(d["serial"] == self.serial for d in adb_devices()) else set()
         if self.serial in ios:
             ic = self.prof.get("ios") or {}
@@ -409,8 +437,13 @@ class Session:
                 self.device.serial = self.serial
             if self.device.keyguard_showing():
                 raise QAError("env_error", f"设备 {self.serial} 锁屏中，请人解锁（AI 不代输 PIN）")
-            self.port = allocate_port(self.serial)
-            setup_forward(self.device, self.port, self.device_port)
+            if isinstance(self.device, B.LanDevice):
+                self.port = self.device.port
+                host = self.device.host
+            else:
+                self.port = allocate_port(self.serial)
+                setup_forward(self.device, self.port, self.device_port)
+                host = "127.0.0.1"
             if relaunch:
                 self.device.force_stop()
                 time.sleep(3)
@@ -418,7 +451,9 @@ class Session:
                 self.device.launch()
                 if relaunch:
                     time.sleep(5)   # 等旧进程退干净，免得连到正在退出的桥
-            self.br = B.Bridge(port=self.port)
+            self.br = B.Bridge(host=host, port=self.port)
+            if isinstance(self.device, B.LanDevice):
+                self.device.br = self.br
             self.br.storage_config = self.prof.get("storage") if isinstance(self.prof.get("storage"), dict) else None
             self.br.before_call = self._before_call
             self.br.after_call = self._after_call
@@ -509,7 +544,8 @@ class Session:
                 time.sleep(5)
                 self.undo.clear()
             self.br.close()
-            setup_forward(self.device, self.port, self.device_port)
+            if not isinstance(self.device, B.LanDevice):
+                setup_forward(self.device, self.port, self.device_port)
             try:
                 self.br.wait_ready(timeout_s=timeout_s)
             except TimeoutError as e:

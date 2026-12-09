@@ -23,6 +23,7 @@
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -34,12 +35,14 @@ import settings as SET  # noqa: E402
 
 TLS_CONNECT = "_adb-tls-connect._tcp"
 TLS_PAIRING = "_adb-tls-pairing._tcp"
+DISCOVER_PORT = 27184
 _IPV4 = r"(?:\d{1,3}\.){3}\d{1,3}"
 _ADDR = re.compile(rf"^(?P<host>{_IPV4}|\[[0-9a-fA-F:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)(?::(?P<port>\d{{1,5}}))?$")
 _MDNS_SERIAL = re.compile(r"^adb-(?P<sn>.+)-[A-Za-z0-9]+\._adb-tls-connect\._tcp\.?$")
 _lock = threading.Lock()
 _keys = {}           # 进程内缓存：序列号 → 物理设备键
 _reconnect = {"t": 0.0, "running": False}
+_lan_cache = {"t": 0.0, "items": [], "by_serial": {}}
 
 
 class WirelessError(Exception):
@@ -77,6 +80,135 @@ def is_wireless(serial):
     return bool(re.match(rf"^({_IPV4}|\[[0-9a-fA-F:.]+\]):\d+$", s)) or "._adb-tls-connect._tcp" in s or "._adb._tcp" in s
 
 
+def is_lan(serial):
+    return str(serial or "").startswith("lan:")
+
+
+def parse_lan(serial):
+    """解析 lan:<host>:<port> → (host, port)。"""
+    s = str(serial or "")
+    if not s.startswith("lan:"):
+        raise WirelessError(f"不是局域网直连序列号：{serial!r}")
+    rest = s[4:]
+    host, _, port_s = rest.rpartition(":")
+    host = host.strip("[]")
+    if not host or not port_s.isdigit():
+        raise WirelessError(f"局域网直连地址不对：{serial!r}")
+    return host, int(port_s)
+
+
+def lan_info(serial):
+    with _lock:
+        return dict(_lan_cache["by_serial"].get(serial) or {})
+
+
+def _lan_targets():
+    targets = ["255.255.255.255", "127.0.0.1"]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        parts = ip.split(".")
+        if len(parts) == 4 and not ip.startswith("127."):
+            bcast = ".".join(parts[:3] + ["255"])
+            if bcast not in targets:
+                targets.insert(0, bcast)
+    except OSError:
+        pass
+    return targets
+
+
+def discover_lan(timeout=0.45, port=None, force=False):
+    """同一 WiFi 下自动搜索运行中的 Unity AutoTestBridge（UDP 探测，免填 IP 和端口）。"""
+    if port is None and not force and os.environ.get("DEVICE_QA_NO_LAN_DISCOVER") == "1":
+        return []
+    now = time.time()
+    if port is None and not force:
+        with _lock:
+            if now - _lan_cache["t"] < 2.5:
+                return [dict(x) for x in _lan_cache["items"]]
+    dport = int(port or os.environ.get("DEVICE_QA_DISCOVER_PORT") or DISCOVER_PORT)
+    targets = ["127.0.0.1"] if port is not None else _lan_targets()
+    probe = b'{"type":"deviceqa_discover"}'
+    found = {}
+    by_id = {}
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.bind(("", 0))
+            for tgt in targets:
+                try:
+                    sock.sendto(probe, (tgt, dport))
+                except OSError:
+                    pass
+            deadline = time.time() + max(0.1, float(timeout))
+            sent2 = False
+            while True:
+                rem = deadline - time.time()
+                if rem <= 0:
+                    break
+                if not sent2 and rem < float(timeout) * 0.6:
+                    sent2 = True
+                    for tgt in targets:
+                        try:
+                            sock.sendto(probe, (tgt, dport))
+                        except OSError:
+                            pass
+                sock.settimeout(min(0.15, rem))
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    d = json.loads(data.decode("utf-8", errors="ignore"))
+                except ValueError:
+                    continue
+                if not isinstance(d, dict) or d.get("type") != "deviceqa_bridge":
+                    continue
+                host = addr[0]
+                bport = int(d.get("port") or 27183)
+                serial = f"lan:{host}:{bport}"
+                dev_id = str(d.get("device_id") or "")
+                app_id = str(d.get("app_id") or "")
+                dedup = (dev_id, app_id, bport) if dev_id else None
+                item = {
+                    "serial": serial,
+                    "host": host,
+                    "port": bport,
+                    "device_id": dev_id,
+                    "name": str(d.get("name") or ""),
+                    "model": str(d.get("model") or d.get("name") or host),
+                    "platform": str(d.get("os") or "android"),
+                    "app_id": app_id,
+                    "app_version": str(d.get("app_version") or ""),
+                    "adapter": str(d.get("adapter") or ""),
+                    "editor": bool(d.get("editor")),
+                    "screen": str(d.get("screen") or ""),
+                    "bridge": str(d.get("bridge") or ""),
+                    "conn": "lan",
+                }
+                if dedup and dedup in by_id:
+                    old_serial = by_id[dedup]
+                    if old_serial.startswith("lan:127.0.0.1:") and host != "127.0.0.1":
+                        found.pop(old_serial, None)
+                    else:
+                        continue
+                if dedup:
+                    by_id[dedup] = serial
+                found[serial] = item
+    except OSError:
+        return []
+    items = list(found.values())
+    if port is None:
+        with _lock:
+            _lan_cache["t"] = time.time()
+            _lan_cache["items"] = items
+            _lan_cache["by_serial"] = {x["serial"]: x for x in items}
+    return [dict(x) for x in items]
+
+
 def _registry_path():
     return os.path.join(SET.home(), "wireless.json")
 
@@ -110,7 +242,10 @@ def _getprop(serial, *props):
 
 
 def device_key(serial):
-    """物理设备键：USB 序列号原样；无线序列号换成手机的硬件序列号（同一台手机 USB + WiFi 归为同一个键）。拿不到时退回原序列号。"""
+    """物理设备键：USB 序列号原样；无线序列号换成手机的硬件序列号（同一台手机 USB + WiFi 归为同一个键）；局域网直连按 device_id 记。"""
+    if is_lan(serial):
+        did = lan_info(serial).get("device_id")
+        return f"lan:{did}" if did else serial
     if not is_wireless(serial):
         return serial
     m = _MDNS_SERIAL.match(serial)

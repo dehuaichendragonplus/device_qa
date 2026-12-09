@@ -440,6 +440,8 @@ def t_shot_take(session_id, mode="bridge", stable=True, scale=0.5, name=None):
     os.makedirs(s.out_dir, exist_ok=True)
     with s.lock:
         if mode == "system":
+            if isinstance(s.device, B.LanDevice):
+                raise S.QAError("unsupported", "局域网直连模式没有 adb，不支持系统截图（mode=system）；请用游戏内截图（mode=bridge）")
             local = s.device.screencap(os.path.join(s.out_dir, name + "_sys.png"))
         else:
             froze = hid = False
@@ -510,6 +512,8 @@ def t_sys_swipe(session_id, x0, y0, x1, y1, ms=300, space="normalized"):
       {"keycode": d(INT, "系统键码"), "text": d(STR, "要输入的 ASCII 文本，不含 shell 特殊字符")})
 def t_sys_input(session_id, keycode=None, text=None):
     s = _s(session_id)
+    if isinstance(s.device, B.LanDevice):
+        raise S.QAError("unsupported", "局域网直连模式没有 adb，不支持系统按键和文本输入；请改用 ui_click / text 或先连无线 adb")
     if s.platform != "android":
         raise S.QAError("unsupported", "iOS 没有系统按键和命令行文本输入，点界面上的按钮")
     if (keycode is None) == (text is None):
