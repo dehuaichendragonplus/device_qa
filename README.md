@@ -69,7 +69,7 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 包版本（`package.json`，标签 `bridge-vX.Y.Z`）的补丁号只改文档、样例等非运行时内容，不改 `Version`。
 
-发版：改 `package.json` 的 `version` 并提交 → 推 `bridge-vX.Y.Z` 标签（必须与 `version` 一致）→ GitHub Actions（`.github/workflows/publish-upm.yml`）自动把包拆到 `upm` 分支并打 `upm-vX.Y.Z` 标签，同时把 `skills/` 发布到 `skills` 分支，项目在 Package Manager 或编辑器面板里即可更新。只更新 skill：改 `skills/skills.json` 里对应 skill 的 `version` 并提交，推 `skills-vX` 标签（任意不重复的名字）。Actions 不可用时在仓库根目录手动跑 `unity/publish_upm.sh`（`--dry-run` 先看，`--skills-only` 只发 skill）。
+发版：改 `package.json` 的 `version` 并提交 → 推 `bridge-vX.Y.Z` 标签（必须与 `version` 一致）→ GitHub Actions（`.github/workflows/publish-upm.yml`）自动把包拆到 `upm` 分支并打 `upm-vX.Y.Z` 标签，同时把 `skills/` 发布到 `skills` 分支，项目在 Package Manager 或编辑器面板里即可更新。只更新 skill：改 `skills/skills.json` 里对应 skill 的 `version` 并提交，推 `skills-vX` 标签（任意不重复的名字）。Actions 不可用时在仓库根目录手动跑 `unity/publish_upm.sh`（`--dry-run` 先看，`--skills-only` 只发 skill）。标签、GitHub Release 与发布后核对见仓库 [`docs/12-发版流程.md`](../../docs/12-发版流程.md)。
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|
