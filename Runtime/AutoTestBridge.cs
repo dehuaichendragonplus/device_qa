@@ -22,7 +22,7 @@ namespace AutoTest
 {
     public sealed class AutoTestBridge : MonoBehaviour
     {
-        public const string Version = "1.8";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
+        public const string Version = "1.9";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
                                                // 1.3：click_xy 同时给游戏的 AutoTestInput.QueueTap 排一次按下（3D / 世界坐标输入，见 WorldTap）
                                                // 1.4：storage（存档读写）/ reflect（成员访问链表达式）/ freeze·unfreeze / hide·show / world_point；screenshot 改为帧末抓屏自己写文件
                                                // 1.5：probe / ui（规则引擎清场）/ time（钉住时间偏移）/ bi（SDK 待发队列旁路）/ bus（事件总线旁听）/ perf / exec（档 2 片段）；
@@ -30,7 +30,9 @@ namespace AutoTest
                                                // 1.6：set_resolution（编辑器专用，经 AutoTestHooks 调编辑器接口；设备上回 unsupported），ping 带 capabilities
                                                // 1.7：ping 带 app_id（Application.identifier，执行器按包名防串线）；gm_list 列出 SRDebugger 全部 GM 项
                                                // 1.8：storage 去掉内置的 SDK 识别，存档注册表 / 落盘 / 打码改由执行器下发（storage 的 config、probe 的 storage_config），feature storage_config
+                                               // 1.9：默认监听 0.0.0.0（兼容回环转发 + 局域网 WiFi 直连）、UDP 27184 自动发现、file_b64 回传截图
         public const int DefaultPort = 27183;
+        public const int DefaultDiscoverPort = 27184;
         public const int LogCapacity = 500;
 
         private static AutoTestBridge s_instance;
@@ -38,6 +40,8 @@ namespace AutoTest
 
         private TcpListener _listener;
         private Thread _acceptThread;
+        private UdpClient _udp;
+        private Thread _udpThread;
         private volatile bool _running;
         private readonly ConcurrentQueue<Job> _queue = new ConcurrentQueue<Job>();
         private readonly List<Waiter> _waiters = new List<Waiter>();
@@ -48,9 +52,13 @@ namespace AutoTest
         private readonly object _logLock = new object();
         private long _logSeq;
         private int _port = DefaultPort;
+        private int _discoverPort = DefaultDiscoverPort;
         private string _outDir;
         private IGameAdapter _adapter;
         private string _adapterError;
+        private string _devId = "", _devName = "", _devModel = "", _devOs = "", _appId = "", _appVer = "", _adapterName = "";
+        private bool _isEditor;
+        private volatile string _screenStr = "";
 
         private sealed class Job
         {
@@ -100,13 +108,25 @@ namespace AutoTest
             s_instance = this;
             var envPort = Environment.GetEnvironmentVariable("AI_AUTOTEST_PORT");
             if (!string.IsNullOrEmpty(envPort) && int.TryParse(envPort, out var p)) _port = p;
+            var envDisc = Environment.GetEnvironmentVariable("AI_AUTOTEST_DISCOVER_PORT");
+            if (!string.IsNullOrEmpty(envDisc) && int.TryParse(envDisc, out var dp)) _discoverPort = dp;
             _outDir = Environment.GetEnvironmentVariable("AI_AUTOTEST_OUT");
             if (string.IsNullOrEmpty(_outDir)) _outDir = Path.Combine(Application.persistentDataPath, "AutoTestShots");
             Application.runInBackground = true;   // 失焦也要走帧，否则宿主下的命令没人处理
             Application.logMessageReceivedThreaded += OnLog;
             _adapter = FindAdapter(out _adapterError);
+            _devId = SystemInfo.deviceUniqueIdentifier ?? "";
+            _devName = SystemInfo.deviceName ?? "";
+            _devModel = SystemInfo.deviceModel ?? "";
+            _devOs = Application.platform == RuntimePlatform.Android ? "android"
+                : Application.platform == RuntimePlatform.IPhonePlayer ? "ios" : "desktop";
+            _appId = Application.identifier ?? "";
+            _appVer = Application.version ?? "";
+            _adapterName = _adapter != null ? (_adapter.Name ?? "") : "";
+            _isEditor = Application.isEditor;
+            _screenStr = Screen.width + "x" + Screen.height;
             StartListener();
-            Debug.Log("[AutoTestBridge] v" + Version + " listening 127.0.0.1:" + _port + " adapter=" + (_adapter != null ? _adapter.Name : "(none: " + _adapterError + ")") + " out=" + _outDir);
+            Debug.Log("[AutoTestBridge] v" + Version + " listening :" + _port + " (discover udp :" + _discoverPort + ") adapter=" + (_adapter != null ? _adapter.Name : "(none: " + _adapterError + ")") + " out=" + _outDir);
         }
 
         private void OnDestroy()
@@ -146,9 +166,11 @@ namespace AutoTest
 
         private void StartListener()
         {
+            var listenMode = Environment.GetEnvironmentVariable("AI_AUTOTEST_LISTEN");
+            var ip = string.Equals(listenMode, "loopback", StringComparison.OrdinalIgnoreCase) ? IPAddress.Loopback : IPAddress.Any;
             try
             {
-                _listener = new TcpListener(IPAddress.Loopback, _port);
+                _listener = new TcpListener(ip, _port);
                 _listener.Start();
             }
             catch (Exception e)
@@ -159,6 +181,92 @@ namespace AutoTest
             _running = true;
             _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "AutoTestBridge.Accept" };
             _acceptThread.Start();
+            if (!string.Equals(listenMode, "loopback", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(Environment.GetEnvironmentVariable("AI_AUTOTEST_DISCOVER"), "0", StringComparison.Ordinal))
+                StartDiscovery();
+        }
+
+        private void StartDiscovery()
+        {
+            try
+            {
+                _udp = new UdpClient(AddressFamily.InterNetwork);
+                _udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                _udp.EnableBroadcast = true;
+                _udp.Client.ReceiveTimeout = 2500;
+                _udp.Client.Bind(new IPEndPoint(IPAddress.Any, _discoverPort));
+                _udpThread = new Thread(DiscoverLoop) { IsBackground = true, Name = "AutoTestBridge.Discover" };
+                _udpThread.Start();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[AutoTestBridge] UDP 发现未启用（端口 " + _discoverPort + "）：" + e.Message);
+                try { _udp?.Close(); } catch { }
+                _udp = null;
+            }
+        }
+
+        private byte[] DiscoverPayload()
+        {
+            var json = MiniJson.Serialize(new Dictionary<string, object>
+            {
+                ["type"] = "deviceqa_bridge",
+                ["bridge"] = Version,
+                ["device_id"] = _devId,
+                ["name"] = _devName,
+                ["model"] = _devModel,
+                ["os"] = _devOs,
+                ["app_id"] = _appId,
+                ["app_version"] = _appVer,
+                ["adapter"] = _adapterName,
+                ["editor"] = _isEditor,
+                ["port"] = _port,
+                ["screen"] = _screenStr,
+            });
+            return Encoding.UTF8.GetBytes(json);
+        }
+
+        private void DiscoverLoop()
+        {
+            var bcast = new IPEndPoint(IPAddress.Broadcast, _discoverPort);
+            var lastBeacon = DateTime.MinValue;
+            while (_running && _udp != null)
+            {
+                if ((DateTime.UtcNow - lastBeacon).TotalSeconds >= 3.0)
+                {
+                    lastBeacon = DateTime.UtcNow;
+                    try
+                    {
+                        var pkt = DiscoverPayload();
+                        _udp?.Send(pkt, pkt.Length, bcast);
+                    }
+                    catch { }
+                }
+                try
+                {
+                    IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                    var data = _udp?.Receive(ref remote);
+                    if (data != null && data.Length > 0 && remote != null)
+                    {
+                        var msg = Encoding.UTF8.GetString(data);
+                        if (msg.IndexOf("deviceqa_discover", StringComparison.Ordinal) >= 0)
+                        {
+                            var pkt = DiscoverPayload();
+                            _udp?.Send(pkt, pkt.Length, remote);
+                        }
+                    }
+                }
+                catch (SocketException se)
+                {
+                    if (!_running) break;
+                    if (se.SocketErrorCode != SocketError.TimedOut) Thread.Sleep(400);
+                }
+                catch
+                {
+                    if (!_running) break;
+                    Thread.Sleep(400);
+                }
+            }
         }
 
         private void StopListener()
@@ -166,6 +274,8 @@ namespace AutoTest
             _running = false;
             try { _listener?.Stop(); } catch { }
             _listener = null;
+            try { _udp?.Close(); } catch { }
+            _udp = null;
         }
 
         private void AcceptLoop()
@@ -220,10 +330,11 @@ namespace AutoTest
             BiQueueTap.Tick();
         }
 
-        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config" };
+        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config", "file_b64", "lan_discover" };
 
         private void Update()
         {
+            if ((Time.frameCount & 63) == 0) _screenStr = Screen.width + "x" + Screen.height;
             Perf.Tick();
             // long_press 到点松开
             for (var i = _presses.Count - 1; i >= 0; i--)
@@ -505,6 +616,25 @@ namespace AutoTest
                     try { if (File.Exists(path)) File.Delete(path); } catch { }
                     StartCoroutine(CaptureAtEndOfFrame(path));
                     return new Dictionary<string, object> { ["path"] = path, ["frame"] = Time.frameCount, ["screen"] = Screen.width + "x" + Screen.height, ["async"] = true };
+                }
+                case "file_b64":
+                {
+                    var rawPath = MiniJson.Str(args, "path", "");
+                    if (rawPath.Length == 0)
+                    {
+                        var name = MiniJson.Str(args, "name", "");
+                        if (name.Length == 0) throw new BridgeError("bad_args", "path 或 name 缺失");
+                        rawPath = Path.Combine(_outDir, name + "_sc.png");
+                    }
+                    var root = Path.GetFullPath(_outDir);
+                    if (!root.EndsWith(Path.DirectorySeparatorChar.ToString())) root += Path.DirectorySeparatorChar;
+                    var full = Path.GetFullPath(rawPath);
+                    if (!full.StartsWith(root, StringComparison.Ordinal))
+                        throw new BridgeError("bad_args", "只能读 AutoTestShots 目录下的文件");
+                    if (!File.Exists(full))
+                        throw new BridgeError("not_found", "文件不存在或还没写完：" + full);
+                    var bytes = File.ReadAllBytes(full);
+                    return new Dictionary<string, object> { ["path"] = full, ["size"] = bytes.Length, ["b64"] = Convert.ToBase64String(bytes) };
                 }
                 case "storage":
                 {
