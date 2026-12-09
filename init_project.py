@@ -6,7 +6,7 @@
 做的事：
   1. 从 examples/project-template.json 生成 <项目仓库>/Tools/device_qa/profiles/<name>.json（已存在则不覆盖）；
   2. 建 <项目仓库>/Tools/device_qa/profiles/features/<name>/ 放功能说明书；
-  3. 打印 claude mcp add 命令（local 作用域，只对这个项目目录生效）和 skill 链接命令——不替你执行。
+  3. 打印 claude mcp add 命令（local 作用域，只对这个项目目录生效）和 skill 安装命令——不替你执行。
 之后：照项目实际补 probes / ui / hide / feature_scan，用 `python3 <device-qa>/qa.py --profile <name> doctor` 在真机上逐项核对。
 """
 import argparse
@@ -42,18 +42,20 @@ def main():
         print(f"已生成：{dst}")
 
     server = os.path.join(HERE, "mcp_server.py")
-    skill = os.path.join(HERE, "skills", "feature-brief-draft")
+    win = sys.platform.startswith("win")
+    if win:
+        import subprocess
+        q = lambda x: subprocess.list2cmdline([x])   # noqa: E731
+    else:
+        q = shlex.quote
+    py = q(sys.executable)
     import json
     print("\nMCP 服务（标准 stdio，任何支持 MCP 的 Agent 都能用；在项目目录里启动它会自动发现本项目配置）：")
     print(json.dumps({"mcpServers": {"device-qa": {"command": sys.executable, "args": [server]}}}, ensure_ascii=False, indent=2))
     print("  例：Claude Code 在项目目录里执行（其他 Agent 把上面这段加进各自的 MCP 配置）：")
     print(f"  cd {q(repo)} && claude mcp add device-qa -s local -- {py} {q(server)}")
     print("\n功能说明书草稿 skill（可选，Claude Code 的 skill 格式；其他 Agent 可把 SKILL.md 当提示词用）：")
-    link = os.path.join(repo, ".claude", "skills", "feature-brief-draft")
-    if win:
-        print(f"  mklink /J {q(link)} {q(skill)}")
-    else:
-        print(f"  mkdir -p {q(os.path.dirname(link))} && ln -sfn {q(skill)} {q(link)}")
+    print(f"  {py} {q(os.path.join(HERE, 'qa_setup.py'))} skills {q(repo)}      # 或 Unity 编辑器 Tools → device-qa → 桥与 Skill 里安装")
     print("\n下一步：补全配置里的 probes / ui / hide / feature_scan，然后真机核对：")
     print(f"  cd {q(repo)} && {py} {q(os.path.join(HERE, 'qa.py'))} --profile {a.name} doctor")
 

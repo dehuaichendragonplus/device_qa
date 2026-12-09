@@ -8,6 +8,7 @@
 - **Windows 与 macOS 双平台**：文件锁、进程检测、子进程编码都走 `compat.py`，两边同一套代码。
 
 > 使用手册在 [`docs/`](docs/README.md)，MCP 设计与决策见 [`docs/09`](docs/09-MCP服务与多项目并发设计.md)。
+> **让 AI 一次装好**：对你的 AI 说「按 device-qa 的 [`docs/00-AI安装指南.md`](docs/00-AI安装指南.md) 把环境一次配好」（程序：接入项目 + 本机能测；QA：测试环境）。
 
 ## 它和项目的分工
 
@@ -61,7 +62,7 @@ python3 <device-qa>/qa_setup.py mcp-config   # 生成并打印 ~/.device-qa/mcp.
 
 - 项目配置的查找：服务在项目仓库目录里启动时自动发现 `Tools/device_qa/profiles/`；Agent 不在项目目录里启动服务时，用配置仓库（`qa_setup.py install`）或在配置里加 `"env": {"DEVICE_QA_PROFILES": "<配置目录>"}`。
 - 有命令行的 Agent 可以顺手注册（只是便利，不是依赖）：`qa_setup.py install <配置仓库> --register claude --register codex`。
-- 配套的 `skills/feature-brief-draft` 是 Claude Code 的 skill 格式；其他 Agent 把其中 `SKILL.md` 当提示词用即可。
+- 配套的 `skills/feature-brief-draft` 是 Claude Code 的 skill 格式；其他 Agent 把其中 `SKILL.md` 当提示词用即可。装到项目：`python3 <device-qa>/qa_setup.py skills <项目仓库>`（或 Unity 编辑器 Tools → device-qa 面板），两边写同一种版本记录，之后哪边都能更新。
 
 ## QA / 策划机器：一键安装（配置仓库）
 

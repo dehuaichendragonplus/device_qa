@@ -11,6 +11,9 @@
         拉取本工具和所有配置仓库（只快进，有本地改动或分叉时报出来不硬改）。
     python3 qa_setup.py status
         看配置仓库版本、上次拉取时间、能测哪些项目、MCP 服务命令与各 Agent 的注册情况。
+    python3 qa_setup.py skills <项目仓库或 .claude/skills 目录> [--name 名字 …]
+        把本工具 skills/ 下登记在 skills.json 的 skill 复制安装到项目的 .claude/skills/（已是最新的跳过，
+        链接到本工具的不动），写 .deviceqa-skill.json——与 Unity 编辑器面板 Tools → device-qa 的格式一致，之后两边都能更新。
 
 配置仓库的约定：每个项目一个一级子目录，里面有 .device-qa-root 标记和 profiles/（见 profile.py）。
 默认目录下的仓库会被自动发现，不需要再设 DEVICE_QA_PROFILES。
@@ -222,6 +225,69 @@ def cmd_status(a):
     print_projects()
 
 
+SKILL_STAMP = ".deviceqa-skill.json"
+
+
+def _ver_key(v):
+    out = []
+    for part in str(v or "").replace("-", ".").split("."):
+        out.append((0, int(part), "") if part.isdigit() else (1, 0, part))
+    return out
+
+
+def install_skills(target, names=None, force=False):
+    """按 skills/skills.json 把 skill 复制到 target（.claude/skills 目录）。返回 [(名字, 结果说明)]。"""
+    src_root = os.path.join(TOOL_DIR, "skills")
+    with open(os.path.join(src_root, "skills.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    results = []
+    for e in manifest.get("skills", []):
+        name, ver, files = e["name"], e["version"], list(e.get("files") or [])
+        if names and name not in names:
+            continue
+        dst = os.path.join(target, name)
+        if os.path.islink(dst) or (C.IS_WIN and os.path.isdir(dst) and os.path.realpath(dst) != os.path.abspath(dst)):
+            results.append((name, f"链接到 {os.path.realpath(dst)}，随 git pull 更新，不覆盖"))
+            continue
+        old = None
+        sp = os.path.join(dst, SKILL_STAMP)
+        if os.path.isfile(sp):
+            try:
+                with open(sp, encoding="utf-8") as f:
+                    old = json.load(f)
+            except (OSError, ValueError):
+                old = None
+        if old and not force and _ver_key(old.get("version")) >= _ver_key(ver):
+            results.append((name, f"已是 {old.get('version')}，跳过"))
+            continue
+        os.makedirs(dst, exist_ok=True)
+        for rel in files:
+            to = os.path.join(dst, *rel.split("/"))
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copyfile(os.path.join(src_root, name, *rel.split("/")), to)
+        for rel in (old or {}).get("files") or []:
+            if rel not in files and ".." not in rel:
+                stale = os.path.join(dst, *rel.split("/"))
+                if os.path.isfile(stale):
+                    os.remove(stale)
+        import datetime
+        with open(sp, "w", encoding="utf-8") as f:
+            json.dump({"name": name, "version": ver, "source": TOOL_DIR,
+                       "installed_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "files": files},
+                      f, ensure_ascii=False, indent=4)
+        results.append((name, (f"{old.get('version')} → {ver}" if old else f"安装 {ver}") + f"：{dst}"))
+    return results
+
+
+def cmd_skills(a):
+    target = os.path.abspath(os.path.expanduser(a.target))
+    if os.path.basename(target) != "skills":   # 给的是仓库根目录
+        target = os.path.join(target, ".claude", "skills")
+    os.makedirs(target, exist_ok=True)
+    for name, msg in install_skills(target, a.name, a.force):
+        print(f"✓ {name}：{msg}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -236,8 +302,12 @@ def main(argv=None):
     u.add_argument("--no-tool", action="store_true", help="只更新配置仓库")
     sub.add_parser("status", help="看版本与能测的项目")
     sub.add_parser("mcp-config", help="生成并打印通用 MCP 配置（接入任意 Agent 用）")
+    k = sub.add_parser("skills", help="把配套 skill 安装 / 更新到项目的 .claude/skills/")
+    k.add_argument("target", help="项目仓库根目录，或直接给 .claude/skills 目录")
+    k.add_argument("--name", action="append", help="只装这个 skill（可重复），默认全部")
+    k.add_argument("--force", action="store_true", help="已是最新也重装")
     a = ap.parse_args(argv)
-    {"install": cmd_install, "update": cmd_update, "status": cmd_status,
+    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills,
      "mcp-config": lambda _: print(mcp_howto())}[a.cmd](a)
 
 
