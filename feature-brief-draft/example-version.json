@@ -35,10 +35,22 @@
     "ref": "tbdailychest.ClaimTimes"
   },
   "rewards": {
-    "value": null,
-    "source": "code",
+    "value": "按 tbdailychest.RewardId 发奖；VIP 玩家奖励翻倍",
+    "source": "impl",
     "confirmed_by": "",
-    "impl_note": "代码里按 tbdailychest.json 的 RewardId 发奖，请策划确认奖励表"
+    "ref": "Assets/Scripts/DailyChest.cs:120",
+    "impl_note": "需求文档 §2.3 只写了「按奖励表发」，没提 VIP 翻倍（文档早于 1.1.0 的提交）",
+    "review": {
+      "reason": "奖励发放口径：VIP 翻倍只在代码里（DailyChest.cs:120），需求和配置表都没写",
+      "owner": "planner",
+      "kind": "money"
+    }
+  },
+  "chest_cooldown": {
+    "value": "两次领取间隔至少 5 分钟",
+    "source": "impl",
+    "confirmed_by": "",
+    "ref": "Assets/Scripts/DailyChest.cs:64"
   },
   "config_tables": [
     {

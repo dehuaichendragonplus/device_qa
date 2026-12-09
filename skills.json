@@ -2,7 +2,7 @@
   "skills": [
     {
       "name": "feature-brief-draft",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "description": "给功能 / 活动或某个版本的需求生成或补全真机测试情报（feature_brief），附完整字段格式与版本情报收集流程，并做需求 / 配置 / 实现三方静态核对",
       "files": [
         "SKILL.md",
