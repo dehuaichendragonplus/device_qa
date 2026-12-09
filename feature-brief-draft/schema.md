@@ -32,6 +32,7 @@ features/<项目>/
 
 - `source` 填 `requirement`（需求文档 / 工单，`ref` 写文档路径和章节，或工单号）、`config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`code`（只有代码依据，此时 `value: null`，代码的写法写进 `impl_note`）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。
 - **期望类字段**（开启条件、规则、数值、奖励、购买）的 `source` 不能是 `code` 却带着 value。
+- 字段分两类，决定控制台「待确认」数：**操作类**（`docs`、`entry`、`setup`、`config_tables`、`observe_logs`、`known_limits`、`bi`，以及名字以 `_note` / `_ui` / `_doc` 结尾的、`source=device` 的）讲“怎么进、怎么造数、去哪看”，跑一遍用例就知道对不对，**不计入待确认**；其余字段都按**期望类**，没有 `confirmed_by` 就计入待策划确认。所以别把操作信息写成新的自定义字段名，也别把期望写进操作类字段。
 - `confirmed_by` 生成情报的 AI **永远留空**，只能由策划或 QA 填。
 
 ## 3. 基础说明书顶层字段
@@ -54,7 +55,7 @@ features/<项目>/
 | `observe_logs` | 列表 | | 能证明行为发生的日志原文片段 |
 | `bi` | 对象 | | `value: [{"event": "…", "when": "…", "fields": {…}}]` |
 | `known_limits` | 列表 | ✔ | 广告、内购、网络、分层、只在内存里的 GM 状态、服务器时间还是本地时钟等 |
-| `inconsistencies` | 列表 | ✔ | §4.3 |
+| `inconsistencies` | 列表 | ✔ | §4.3，每条带 `kind` |
 | `test_points` | 列表 | ✔ | §4.1 |
 | `touches` | 对象 | 版本情报必填 | §4.2 |
 
@@ -110,11 +111,24 @@ features/<项目>/
   "requirement": {"value": "按关卡难度递增", "ref": "FOODF1-123"},
   "config": {"value": "全部关卡都是 3000", "ref": "tblevel.Star3Score"},
   "code": {"value": "读 Star3Score，没有按难度修正", "ref": "Assets/Scripts/Level/StarCalc.cs:42"},
+  "kind": "conflict",
   "note": "只列事实，待策划定夺"
 }]
 ```
 
 只列事实，不判断哪边对。每一方可以写成 `{value, ref}`，也可以写一句带出处的字符串；某一方没有依据就写 `null`。
+
+**每条必须写 `kind`**（分类决定交给谁；只有 `conflict` 计入控制台红色「不一致」、交策划定夺）：
+
+| kind | 什么时候用 | 交给谁 |
+|---|---|---|
+| `conflict` | 需求、配置、代码三方说法真的不同，或需求没定 / 工单在问「要不要」还没答复 | 策划 |
+| `stale_doc` | 不一致的一方是 device-qa 自己的情报：基础说明书、`app_map`、老用例的口径被本版本改动作废了 | 工具自己（用例测通后随基础说明书合入更新） |
+| `config_unused` | 配置表里有、代码不读的列 / 组 / 行，或配置数据形态异常（长度对不上等），和需求无关 | 程序 |
+| `note` | 三方其实一致，只是配置表没有对应字段（常量写死在代码里），或只是补充背景 | 无，仅备注 |
+
+- 三方一致的不要写成 `conflict`；一致又没有值得记的背景，干脆不写。
+- 拿不准写 `conflict`（没写 `kind` 系统也按 `conflict` 算）。
 
 ## 5. 版本需求情报（`versions/<版本>/<需求>.json`）
 

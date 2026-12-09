@@ -30,7 +30,7 @@ python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "
 - **代码可以作为"怎么操作 / 怎么观察"的来源**：入口、界面节点名、GM 序列、探针反射表达式、日志关键字、埋点调用点。
 - `confirmed_by` 一律空字符串，`status` 一律 `"draft"`，`updated` 写 `<今天日期>`。
 - 按字段名猜的含义写"（含义待策划确认）"。
-- 需求 / 配置 / 代码三方不一致只报事实、不判对错，写进 `inconsistencies` 数组（每条：项、需求值+出处、配置值+出处、代码值+出处）。
+- 需求 / 配置 / 代码三方不一致只报事实、不判对错，写进 `inconsistencies` 数组（每条：项、需求值+出处、配置值+出处、代码值+出处，外加 `kind`：conflict / stale_doc / config_unused / note，见 schema.md §4.3）。
 - 不写项目禁词：`<竞品名 / 内部代号等，没有就删掉这条>`。
 
 ## 每份说明书必须有
