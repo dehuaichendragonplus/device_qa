@@ -1,4 +1,4 @@
-"""策划确认闭环：版本的待确认清单 → 发给策划（Jira 评论 / 复制文本）→ 拉策划答复 → 回写情报。
+"""策划确认闭环：版本的待确认清单 → 发给策划（单独提一张 Jira 待确认单 / 复制文本）→ 拉策划答复 → 回写情报。
 
 待确认的两类东西（与控制台「待策划确认」同一口径）：
   - 期望类字段没有确认人（profile.field_kind == expect 且 basis 不是 confirmed / config）；
@@ -22,6 +22,7 @@ import profile as P
 import basemerge as BM
 
 MARK = "【device-qa 待策划确认】"
+CONFIRM_ISSUE_TYPE = "任务"   # 待确认单统一用「任务」类型
 CHOICES = {"requirement": "以需求为准", "config": "以配置为准", "code": "以代码为准", "other": "其他"}
 FIELD_CN = {"rules": "规则", "open_condition": "开启条件", "rewards": "奖励", "purchase": "购买", "progress_rule": "进度规则",
             "close_condition": "结束条件", "price": "价格", "limits": "限购"}
@@ -48,7 +49,8 @@ def _load_state(project, version):
         st = {}
     st.setdefault("codes", {})
     st.setdefault("next", 1)
-    st.setdefault("sent", {})      # Jira key → [{comment_id, t, codes}]
+    st.setdefault("sent", {})      # Jira key → [{comment_id, t, codes}]：发过确认内容的单（拉答复就看这些单）
+    st.setdefault("tickets", {})   # 策划（没填策划为 ""）→ {key, t, requirements}：为本版本单独提的待确认单
     return st
 
 
@@ -136,7 +138,11 @@ def items(project, version):
                      "items": out, "resolved": resolved, "confirmed": confirmed})
     _save_state(project, version, st)
     sent = {k: v[-1] for k, v in st["sent"].items() if v}
-    return {"project": project, "version": version, "total": total, "requirements": reqs, "sent": sent, "choices": CHOICES}
+    for r in reqs:   # 这个需求的确认单：按策划提的那张
+        tk = st["tickets"].get(r["planner"] or "")
+        r["ticket"] = tk["key"] if tk else None
+    tickets = {tk["key"]: {**tk, "planner": who} for who, tk in st["tickets"].items()}
+    return {"project": project, "version": version, "total": total, "requirements": reqs, "sent": sent, "tickets": tickets, "choices": CHOICES}
 
 
 # ---------------------------------------------------------------- 发给策划
@@ -164,10 +170,10 @@ def _lines(req, jira=False):
     return L + [""]
 
 
-def text(project, version, jira_key=None, fmt="markdown"):
-    """给策划的确认单。jira_key 给了只含挂在这个工单上的需求；fmt=jira 用 Jira wiki 写法。"""
+def text(project, version, jira_key=None, fmt="markdown", names=None):
+    """给策划的确认单。jira_key 给了只含挂在这个工单上的需求、names 给了只含这些需求；fmt=jira 用 Jira wiki 写法。"""
     d = items(project, version)
-    reqs = [r for r in d["requirements"] if r["items"] and (not jira_key or r["jira"] == jira_key)]
+    reqs = [r for r in d["requirements"] if r["items"] and (not jira_key or r["jira"] == jira_key) and (not names or r["name"] in names)]
     jira = fmt == "jira"
     n = sum(len(r["items"]) for r in reqs)
     head = [f"{MARK}{version} 共 {n} 项需要策划确认（期望值没确认的用例只能记「观察」，不一致不定夺测试结论只能判「不一致」）", ""] + _HOWTO + [""]
@@ -178,32 +184,70 @@ def text(project, version, jira_key=None, fmt="markdown"):
 
 
 def send(project, version, keys=None):
-    """按 Jira 工单发评论：同一工单下的需求合成一条。没有工单的需求不发（用复制文本）。"""
+    """提「待策划确认」单：按策划分组，每位策划本版本一张新单（指派给他、关联各需求的工单），不在需求工单里评论。
+    这位策划已经有确认单的，在那张单上追加一条评论（列出当前还待确认的），不重复建单。没填策划的需求合成一张不指派的单。
+    keys 给了只发这些确认单（单号）或这些策划。"""
     import jiraflow as JF
+    JF._need()
+    conf = JF.project_conf(project)
     d = items(project, version)
+    pkey = conf["key"] or _key_from_requirements(d["requirements"])
+    if not pkey:
+        raise ConfirmError(f"不知道待确认单建在哪个 Jira 项目：项目 {project} 没配 Jira 项目键，版本清单里的需求也都没填工单号。"
+                           "到「设置 → Jira 对接」填项目键，或在版本清单里给需求填上工单号")
     groups = {}
     for r in d["requirements"]:
-        if r["items"] and r["jira"]:
-            groups.setdefault(r["jira"], []).append(r)
-    if keys:
-        groups = {k: v for k, v in groups.items() if k in keys}
-    if not groups:
-        raise ConfirmError("没有可发送的：待确认项所在的需求都没有填 Jira 工单（可以用「复制给策划」）")
+        if r["items"]:
+            groups.setdefault(r["planner"] or "", []).append(r)
     st = _load_state(project, version)
+    if keys:
+        groups = {who: v for who, v in groups.items() if who in keys or (st["tickets"].get(who) or {}).get("key") in keys}
+    if not groups:
+        raise ConfirmError("没有待确认项需要发送")
     out = []
-    for key, reqs in groups.items():
-        t = text(project, version, key, "jira")
-        mention = ""
-        for who in dict.fromkeys(r["planner"] for r in reqs if r["planner"]):
-            u = _find_user(JF, who)
-            if u:
-                mention += f"[~{u}] "
-        res = JF.comment(key, (mention + "\n" if mention else "") + t["text"])
-        st["sent"].setdefault(key, []).append({"comment_id": res.get("id"), "t": time.time(), "codes": [x["code"] for r in reqs for x in r["items"]],
-                                               "requirements": [r["name"] for r in reqs]})
-        out.append({"jira": key, "count": t["count"], "requirements": t["requirements"], "mentioned": mention.strip() or None})
+    for who, reqs in groups.items():
+        names = [r["name"] for r in reqs]
+        t = text(project, version, fmt="jira", names=names)
+        codes = [x["code"] for r in reqs for x in r["items"]]
+        user = _find_user(JF, who) if who else None
+        tk = st["tickets"].get(who)
+        if tk:   # 已有确认单：追加当前待确认的
+            res = JF.comment(tk["key"], (f"[~{user}] " if user else "") + "还有以下项待确认（编号不变）：\n\n" + t["text"])
+            key, created, link_err = tk["key"], False, None
+            tk["requirements"] = sorted(set(tk.get("requirements") or []) | set(names))
+            entry = {"comment_id": res.get("id")}
+        else:
+            titles = "、".join(r["title"] or r["name"] for r in reqs)
+            fields = {"project": {"key": pkey}, "summary": f"【待策划确认】{project} {version} {titles}：共 {t['count']} 项"[:250],
+                      "description": t["text"] + "\n\n请直接在本单评论里回复（格式不限，写清是哪一项；按编号回复最快）。回复后由 device-qa 的 AI 读取并回写测试情报。"
+                      + ("\n\n相关需求工单：" + "、".join(dict.fromkeys(r["jira"] for r in reqs if r["jira"])) if any(r["jira"] for r in reqs) else ""),
+                      "labels": list(dict.fromkeys((conf.get("labels") or []) + ["device-qa-confirm"]))}
+            if user:
+                fields["assignee"] = {"name": user}
+            try:
+                key = JF.create_issue({**fields, "issuetype": {"name": CONFIRM_ISSUE_TYPE}})
+            except JF.JiraError as e:
+                raise ConfirmError(f"建待确认单（问题类型「{CONFIRM_ISSUE_TYPE}」）失败：{e}")
+            link_err = []
+            for rk in dict.fromkeys(r["jira"] for r in reqs if r["jira"]):
+                try:
+                    JF.link(key, rk)
+                except Exception as e:  # noqa: BLE001  关联失败不影响确认单本身
+                    link_err.append(f"{rk}：{e}")
+            created = True
+            st["tickets"][who] = {"key": key, "t": time.time(), "requirements": names, "assignee": user}
+            entry = {"issue": True}
+        st["sent"].setdefault(key, []).append({**entry, "t": time.time(), "codes": codes, "requirements": names})
+        out.append({"jira": key, "created": created, "planner": who or None, "assignee": user, "count": t["count"],
+                    "requirements": names, "link_errors": link_err or None})
     _save_state(project, version, st)
     return {"sent": out}
+
+
+def _key_from_requirements(reqs):
+    """没配 Jira 项目键时，从版本清单里需求的工单号推（BUB3-89 → BUB3），取出现最多的。"""
+    keys = [k.rsplit("-", 1)[0] for r in reqs if r.get("jira") for k in [r["jira"]]]
+    return max(set(keys), key=keys.count) if keys else ""
 
 
 def _find_user(JF, name):

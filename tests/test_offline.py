@@ -600,7 +600,7 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertIn("[说明书过期] `kinds` b", md)
 
     def test_confirm_loop(self):
-        """待策划确认：稳定编号 → 确认单文本 → 发 Jira（按工单合并）→ 解析答复 → 回写（字段确认 / 改为，不一致定夺）→ 不再计数。"""
+        """待策划确认：稳定编号 → 确认单文本 → 提 Jira 待确认单（按策划）→ 解析答复 → 回写（字段确认 / 改为，不一致定夺）→ 不再计数。"""
         import profile as P
         import confirm as CF
         import jiraflow as JF
@@ -632,23 +632,42 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertIn("* *Q3 不一致：次数*", t["text"])
         self.assertIn("** 配置：3 次", t["text"])
         self.assertIn("期望字段「规则」", CF.text("demo", "9.9.0")["text"])
-        # 发 Jira：没工单的需求不发；记下发送时间
-        sent, posted = [], []
-        orig = (JF.comment, JF.comments, JF._req)
+        # 提 Jira 待确认单：按策划每人一张新单（类型固定「任务」），不在需求工单里评论；再发追加评论不重复建单
+        posted, created, links = [], [], []
+        names = ("comment", "comments", "_req", "_need", "project_conf", "create_issue", "link")
+        orig = {n: getattr(JF, n) for n in names}
+        JF._need = lambda *a: None
+        JF.project_conf = lambda p: {"key": "", "issue_type": "Bug", "labels": ["device-qa"]}   # 没配项目键：从需求单号 DEMO-1 推出 DEMO
+        def mk(fields):
+            created.append(fields); return f"DEMO-{100 + len(created)}"
+        JF.create_issue = mk
+        JF.link = lambda k, o: links.append((k, o))
         JF.comment = lambda k, body: (posted.append((k, body)), {"id": "c1"})[1]
-        JF._req = lambda *a, **k: []
+        JF._req = lambda *a, **k: [{"name": "zhangsan", "displayName": "张三", "active": True}] if "%E5%BC%A0%E4%B8%89" in a[1] else []
         try:
             r = CF.send("demo", "9.9.0")
-            self.assertEqual([(x["jira"], x["count"]) for x in r["sent"]], [("DEMO-1", 4)])
-            self.assertTrue(posted[0][1].startswith(CF.MARK))
+            self.assertEqual(sorted((x["jira"], x["planner"], x["assignee"], x["count"], x["created"]) for x in r["sent"]),
+                             [("DEMO-101", "张三", "zhangsan", 4, True), ("DEMO-102", None, None, 1, True)])
+            self.assertEqual(posted, [])                                                    # 没在需求工单里评论
+            self.assertEqual((created[0]["issuetype"]["name"], created[0]["assignee"]["name"]), ("任务", "zhangsan"))
+            self.assertIn("device-qa-confirm", created[0]["labels"])
+            self.assertEqual(created[0]["project"]["key"], "DEMO")
+            self.assertTrue(created[0]["description"].startswith(CF.MARK))
+            self.assertEqual(links, [("DEMO-101", "DEMO-1")])
+            d = CF.items("demo", "9.9.0")
+            self.assertEqual({r["name"]: r["ticket"] for r in d["requirements"]}, {"cf_a": "DEMO-101", "cf_b": "DEMO-102"})
+            r = CF.send("demo", "9.9.0", ["张三"])
+            self.assertEqual([(x["jira"], x["created"]) for x in r["sent"]], [("DEMO-101", False)])
+            self.assertEqual((len(created), posted[0][0]), (2, "DEMO-101"))                # 追加评论，不重复建单
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
             JF.comments = lambda k: [{"id": "c1", "author": "dqa", "author_name": "dqa", "created": now, "body": posted[0][1]},
                                      {"id": "c2", "author": "zs", "author_name": "张三", "created": now,
-                                      "body": "Q1 确认\nQ2：改为 第 12 关\n【Q3】以配置为准，表是对的\nQ4 嗯嗯\nQ9 确认"}]
+                                      "body": "Q1 确认\nQ2：改为 第 12 关\n【Q3】以配置为准，表是对的\nQ4 嗯嗯\nQ9 确认"}] if k == "DEMO-101" else []
             p = CF.pull("demo", "9.9.0")
         finally:
-            JF.comment, JF.comments, JF._req = orig
+            for n, f in orig.items():
+                setattr(JF, n, f)
         ans = {x["code"]: x for x in p["answers"]}
         self.assertEqual(set(ans), {"Q1", "Q2", "Q3", "Q4"})                               # Q9 不在清单里，自己的评论不解析
         self.assertEqual((ans["Q1"]["action"], ans["Q1"]["by"]), ("confirm", "张三"))

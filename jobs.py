@@ -504,7 +504,7 @@ def _confirm_instructions(j):
     v = j.get("version")
     return [f"这是「回写策划答复」任务：项目 {j['project']} 版本 {v}。不需要设备，不要 session_open。",
             "confirm 是这个版本的待策划确认清单：每项有编号 Q1、Q2…；type=field 是期望字段（value 是当前写法），type=conflict 是需求 / 配置 / 代码三方说法不一致。",
-            "答复来源：jira_replies.replies（发到 Jira 的确认单下策划的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
+            "答复来源：jira_replies.replies（Jira 待确认单下策划的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
             "答复人从原文里看，比如「邓豪：…」；看不出是谁写的，by 填 QA 在原文里注明的人，都没有就不要回写）。",
             "逐条理解答复（不限格式：可能写编号，也可能直接说「无尽礼包的规则没问题」「循环段以表为准」「推送窗口改成 60 分钟」），对到清单里的编号：",
             "  - 期望字段写得对 → action=confirm；说了正确写法 → action=change，value 写成可以直接当期望的完整一句（照策划原意，不要自己补数值）；",

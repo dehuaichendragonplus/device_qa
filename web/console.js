@@ -1656,9 +1656,7 @@ async function vtConfirm(){
   const r = await GET(`/api/confirm?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
   CF.data = r;
   const reqs = r.requirements.filter(q => q.items.length || q.resolved.length || q.confirmed.length);
-  const groups = {}; r.requirements.filter(q => q.items.length && q.jira).forEach(q => (groups[q.jira] = groups[q.jira] || []).push(q));
-  const noJira = r.requirements.filter(q => q.items.length && !q.jira);
-  const sentTip = k => r.sent[k] ? `已发送 ${fmtT(r.sent[k].t)}` : "未发送";
+  const pend = r.requirements.filter(q => q.items.length), newT = pend.filter(q => !q.ticket), oldT = [...new Set(pend.filter(q => q.ticket).map(q => q.ticket))];
   const fieldRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
       <td><div><b>期望字段「${esc(FIELD_NAMES[x.key] || x.key)}」</b><span class="subid">　${esc(x.key)}</span></div>
         <div class="wrapcell">${x.value == null || x.value === "" ? '<span class="hint">（需求没写，请策划给出）</span>' : renderVal(x.value)}</div>
@@ -1675,7 +1673,7 @@ async function vtConfirm(){
       ${q.resolved.map(c => `<div class="hint">✓ ${esc(typeof c.item === "string" ? c.item : JSON.stringify(c.item))}：${esc(r.choices[c.choice] || c.choice)}${c.note ? "（" + esc(c.note) + "）" : ""}　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}</details>` : "";
   const card = q => `<div class="card" style="margin-bottom:10px"><h2>${esc(q.title || q.name)}<span class="subid">　${esc(q.name)}</span>
       ${q.items.length ? `<span class="pill warn">待确认 ${q.items.length}</span>` : `<span class="pill ok">已全部确认</span>`}
-      ${q.jira ? `<span class="pill gray">${jiraA(q.jira)} · ${sentTip(q.jira)}</span>` : `<span class="pill gray">没填 Jira 工单</span>`}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}</h2>
+      ${q.ticket ? `<span class="pill gray" title="本版本单独提的待确认单">确认单 ${jiraA(q.ticket)} · ${fmtT((r.tickets[q.ticket] || {}).t)}</span>` : q.items.length ? `<span class="pill gray">未提确认单</span>` : ""}${q.jira ? `<span class="hint">需求单 ${jiraA(q.jira)}</span>` : ""}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}</h2>
       ${q.items.length ? `<table>${q.items.map(x => x.type === "field" ? fieldRow(q, x) : incRow(q, x)).join("")}</table>` : ""}${done(q)}</div>`;
   openDrawer(`待策划确认：${VT.project} ${VT.version}`, `
     <div class="row" style="margin:0 0 8px;flex-wrap:wrap;gap:8px">
@@ -1683,11 +1681,11 @@ async function vtConfirm(){
       <label class="hint">确认人 <input type="text" id="cfBy" value="${esc(localStorage.getItem("dqa.confirmer") || "")}" placeholder="策划姓名" style="width:110px" onchange="localStorage.setItem('dqa.confirmer', this.value.trim())"></label>
       <span style="flex:1"></span>
       <button onclick="cfCopy()" ${r.total ? "" : "disabled"}>复制给策划</button>
-      ${Object.keys(groups).length ? `<button onclick="cfSend()">发到 Jira（${Object.keys(groups).map(esc).join("、")}）</button>` : ""}
+      ${pend.length ? `<button onclick="cfSend()" title="按策划每人一张新的 Jira 待确认单（指派给策划、关联需求工单），不在需求工单里评论；已提过的在确认单上追加当前待确认项">${newT.length ? "提 Jira 待确认单" : "更新 Jira 待确认单"}</button>` : ""}
       ${r.total && Object.keys(r.sent).length ? `<button class="primary" onclick="cfAiJob()" title="AI 自己去 ${esc(Object.keys(r.sent).join("、"))} 拉策划的回复（格式不限，下面粘贴的也一起读），只回写策划明确表态的，拿不准的留给你">让 AI 读 Jira 回复并回写</button>` : ""}
-      ${helpBtn("① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，顶部填确认人。② 发到 Jira：同一工单下的需求合成一条评论（尽量 @ 版本清单里的策划）。③ 复制给策划：贴到飞书 / 微信。发到 Jira 的，策划在 Jira 回复后直接点「让 AI 读 Jira 回复并回写」，不用粘贴；飞书 / 微信里的回复贴进「粘贴答复」再点「让 AI 回写」。AI 读懂回复（格式不限），只回写策划明确表态的，拿不准的写进任务总结交给你；按编号写的回复也可以自己点「按编号解析」核对后回写。回写进情报文件（字段填 confirmed_by，不一致记 resolution，都留策划原话），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
+      ${helpBtn("① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，顶部填确认人。② 提 Jira 待确认单：按策划每人一张新单（指派给策划、关联需求工单），不在需求工单里评论；再点一次在确认单上追加当前还待确认的。③ 复制给策划：贴到飞书 / 微信。发到 Jira 的，策划在 Jira 回复后直接点「让 AI 读 Jira 回复并回写」，不用粘贴；飞书 / 微信里的回复贴进「粘贴答复」再点「让 AI 回写」。AI 读懂回复（格式不限），只回写策划明确表态的，拿不准的写进任务总结交给你；按编号写的回复也可以自己点「按编号解析」核对后回写。回写进情报文件（字段填 confirmed_by，不一致记 resolution，都留策划原话），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
     </div>
-    ${noJira.length && r.total ? `<div class="hint" style="margin:0 0 8px">没填 Jira 工单的需求（${noJira.map(q => esc(q.title || q.name)).join("、")}）发不了 Jira，用「复制给策划」。</div>` : ""}
+
     <details style="margin:0 0 10px" ${CF.paste ? "open" : ""}><summary class="hint" style="cursor:pointer">粘贴答复（飞书 / 微信里策划的回复，格式不限；带上说话人，如「邓豪：…」）</summary>
       <textarea id="cfPaste" rows="5" style="width:100%;margin-top:6px" oninput="CF.paste=this.value" placeholder="邓豪：Q1 确认；无尽礼包循环段以表为准；推送窗口改成 60 分钟&#10;（按编号写的可以点「按编号解析」直接回写；自由格式的点顶部「让 AI 回写」）">${esc(CF.paste || "")}</textarea>
       <div class="row" style="margin:6px 0 0"><button onclick="cfParsePaste()">按编号解析</button><button class="primary" onclick="cfAiJob()" title="AI 读懂粘贴的答复（发过 Jira 的也会一起拉 Jira 回复）后回写">让 AI 回写</button></div></details>
@@ -1707,7 +1705,7 @@ async function cfApply(answers){
 }
 async function cfAiJob(){
   const paste = ($("#cfPaste")?.value || "").trim(), sent = Object.keys(CF.data.sent);
-  if(!paste && !sent.length){ toast("没有可回写的答复：先「发到 Jira」等策划回复，或把飞书 / 微信里的回复贴进「粘贴答复」", "bad", 7000); $("#cfPaste")?.closest("details")?.setAttribute("open", ""); return; }
+  if(!paste && !sent.length){ toast("没有可回写的答复：先「提 Jira 待确认单」等策划回复，或把飞书 / 微信里的回复贴进「粘贴答复」", "bad", 7000); $("#cfPaste")?.closest("details")?.setAttribute("open", ""); return; }
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "confirm", note: paste, start: true}); if(!r.ok) return;
   const href = `#job/${encodeURIComponent(r.job.id)}`;
   if(r.existing) toast(`这个版本已有回写任务在执行，<a href="${href}">查看任务 →</a>`, "", 6000);
@@ -1722,11 +1720,12 @@ async function cfCopy(){
   await navigator.clipboard.writeText(r.text); toast(`已复制 ${r.count} 项确认单，贴给策划；策划按编号回复后贴回「粘贴答复」`, "ok", 6000);
 }
 async function cfSend(){
-  const g = {}; CF.data.requirements.filter(q => q.items.length && q.jira).forEach(q => g[q.jira] = (g[q.jira] || 0) + q.items.length);
-  const again = Object.keys(g).filter(k => CF.data.sent[k]);
-  if(!confirm(`在 Jira 发评论：\n${Object.entries(g).map(([k, n]) => `${k}：${n} 项`).join("\n")}` + (again.length ? `\n\n${again.join("、")} 之前已发过，会再发一条（编号不变）。` : "") + "\n\n确定发送？")) return;
+  const pend = CF.data.requirements.filter(q => q.items.length), by = {};
+  pend.forEach(q => { const k = q.planner || "（未填策划）"; (by[k] = by[k] || {n: 0, ticket: q.ticket, reqs: []}).n += q.items.length; by[k].reqs.push(q.title || q.name); });
+  const lines = Object.entries(by).map(([who, g]) => g.ticket ? `${who}：在确认单 ${g.ticket} 上追加 ${g.n} 项` : `${who}：新建确认单（${g.reqs.join("、")}，${g.n} 项）`);
+  if(!confirm(`在 Jira 提待确认单（不在需求工单里评论）：\n${lines.join("\n")}\n\n确定？`)) return;
   const r = await POST("/api/confirm/send", {project: VT.project, version: VT.version}); if(!r.ok) return;
-  toast("已发送：" + r.sent.map(x => `${esc(x.jira)} ${x.count} 项${x.mentioned ? "（@" + esc(x.mentioned) + "）" : ""}`).join("；"), "ok", 6000);
+  toast(r.sent.map(x => `${x.created ? "已提" : "已更新"} ${esc(x.jira)}（${x.count} 项${x.assignee ? "，指派 " + esc(x.assignee) : x.planner ? "，没找到策划 " + esc(x.planner) + " 的 Jira 账户，未指派" : ""}）${x.link_errors ? "；关联需求单失败：" + esc(x.link_errors.join("；")) : ""}`).join("<br>"), "ok", 8000);
   vtConfirm();
 }
 async function cfPull(){

@@ -114,6 +114,19 @@ def fix_notes(key):
     return [{**c, "body": c["body"][:4000]} for c in cs[last + 1:] if not c["body"].lstrip().startswith(DQA_MARK)]
 
 
+def create_issue(fields):
+    """建单，返回单号。"""
+    res = _req("POST", "/rest/api/2/issue", {"fields": fields})
+    if not res.get("key"):
+        raise JiraError(f"Jira 没返回单号：{res}")
+    return res["key"]
+
+
+def link(key, other, kind="Relates"):
+    """两张单建关联（失败不影响主流程，由调用方决定要不要吞掉）。"""
+    return _req("POST", "/rest/api/2/issueLink", {"type": {"name": kind}, "inwardIssue": {"key": key}, "outwardIssue": {"key": other}})
+
+
 def comment(key, text):
     return _req("POST", f"/rest/api/2/issue/{key}/comment", {"body": text})
 
