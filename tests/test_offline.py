@@ -1770,5 +1770,72 @@ class TestSkillExamples(unittest.TestCase):
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
 
+class TestToolUpdate(unittest.TestCase):
+    """工具版本管理：tool_version.json 是唯一版本号；落后远端时报有更新并给新版本说明；一键更新只快进，有本地改动不硬改。"""
+
+    def git(self, repo, *a):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env)
+
+    def write(self, repo, ver, notes, code):
+        with open(os.path.join(repo, "tool_version.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": ver, "date": "2026-12-09", "changelog": [{"version": ver, "notes": notes}]}, f)
+        with open(os.path.join(repo, "a.py"), "w", encoding="utf-8") as f:
+            f.write(code)
+        self.git(repo, "add", "-A"); self.git(repo, "commit", "-q", "-m", "v" + ver); self.git(repo, "push", "-q")
+
+    def setUp(self):
+        import mcp_server  # noqa: F401  先按真实目录导入，版本号才是本仓库的
+        import updater as U
+        self.U, self.orig = U, U.TOOL_DIR
+        base = tempfile.mkdtemp(prefix="upd_", dir=TMP)
+        self.origin, self.dev, self.tool = (os.path.join(base, n) for n in ("origin.git", "dev", "tool"))
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        subprocess.run(["git", "clone", "-q", self.origin, self.dev], check=True, capture_output=True)
+        self.git(self.dev, "checkout", "-q", "-b", "main")
+        self.write(self.dev, "0.1.0", ["初版"], "x = 1\n")
+        self.git(self.dev, "push", "-q", "-u", "origin", "main")
+        subprocess.run(["git", "clone", "-q", self.origin, self.tool], check=True, capture_output=True)
+        U.TOOL_DIR = self.tool
+
+    def tearDown(self):
+        self.U.TOOL_DIR = self.orig
+
+    def test_version_is_single_source(self):
+        import mcp_server as M
+        with open(os.path.join(ROOT, "tool_version.json"), encoding="utf-8") as f:
+            v = json.load(f)
+        self.assertEqual(M.VERSION, v["version"])
+        self.assertEqual(v["changelog"][0]["version"], v["version"], "改版本号时在 changelog 最前面写这一版的说明")
+        self.assertRegex(M.VERSION, r"^\d+\.\d+\.\d+")
+
+    def test_check_and_apply(self):
+        U = self.U
+        r = U.check()
+        self.assertFalse(r["update_available"]); self.assertEqual(r["current"], "0.1.0")
+        self.write(self.dev, "0.2.0", ["新功能"], "x = 2\n")
+        r = U.check()
+        self.assertTrue(r["update_available"]); self.assertTrue(r["can_update"])
+        self.assertEqual((r["latest"], r["behind"]), ("0.2.0", 1))
+        self.assertEqual([e["version"] for e in r["notes"]], ["0.2.0"])
+        self.assertIs(U.cached(), r)
+        out = U.apply()
+        self.assertTrue(out["ok"]); self.assertEqual((out["from"], out["to"]), ("0.1.0", "0.2.0"))
+        self.assertTrue(out["restart"])   # 后端 .py 变了
+        self.assertFalse(U.check(fetch=False)["update_available"])
+
+    def test_local_changes_block(self):
+        U = self.U
+        self.write(self.dev, "0.2.0", ["新功能"], "x = 2\n")
+        with open(os.path.join(self.tool, "a.py"), "w", encoding="utf-8") as f:
+            f.write("x = 99\n")
+        open(os.path.join(self.tool, "untracked.txt"), "w").close()   # 没纳入 git 的文件不算改动
+        r = U.check()
+        self.assertTrue(r["update_available"]); self.assertFalse(r["can_update"])
+        self.assertIn("本地改动", r["reason"])
+        self.assertFalse(U.apply(include_repos=False)["ok"])
+        self.assertEqual(U.version(), "0.1.0")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,8 +9,8 @@
         只生成并打印通用 MCP 配置。
     python3 qa_setup.py update [--no-tool]
         拉取本工具和所有配置仓库（只快进，有本地改动或分叉时报出来不硬改）。
-    python3 qa_setup.py status
-        看配置仓库版本、上次拉取时间、能测哪些项目、MCP 服务命令与各 Agent 的注册情况。
+    python3 qa_setup.py status [--offline]
+        看工具版本（联网检查有没有新版本）、配置仓库版本、上次拉取时间、能测哪些项目、MCP 服务命令与各 Agent 的注册情况。
     python3 qa_setup.py skills <项目仓库或 .claude/skills 目录> [--name 名字 …]
         把本工具 skills/ 下登记在 skills.json 的 skill 复制安装到项目的 .claude/skills/（已是最新的跳过，
         链接到本工具的不动），写 .deviceqa-skill.json——与 Unity 编辑器面板 Tools → device-qa 的格式一致，之后两边都能更新。
@@ -29,6 +29,7 @@ TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOL_DIR)
 import profile as P  # noqa: E402
 import compat as C  # noqa: E402
+import updater as U  # noqa: E402
 
 MCP_NAME = "device-qa"
 
@@ -48,10 +49,10 @@ def repo_name(url):
     return base[:-4] if base.endswith(".git") else base
 
 
-def pull(repo):
-    """快进拉取；返回 (ok, 说明)。"""
+def pull(repo, ignore_untracked=False):
+    """快进拉取；返回 (ok, 说明)。ignore_untracked：没纳入 git 的文件不算本地改动（工具目录里常有缓存等）。"""
     old = P._git(repo, "rev-parse", "--short", "HEAD")
-    if P._git(repo, "status", "--porcelain"):
+    if P._git(repo, "status", "--porcelain", *(["--untracked-files=no"] if ignore_untracked else [])):
         return False, "有本地改动，没拉取（配置仓库请在源头改；QA 机器上不要手改）"
     code, out = run(["git", "-C", repo, "pull", "--ff-only", "-q"])
     if code != 0:
@@ -188,7 +189,11 @@ def cmd_install(a):
 def cmd_update(a):
     bad = False
     if not a.no_tool:
-        ok, msg = pull(TOOL_DIR)
+        before = U.version()
+        ok, msg = pull(TOOL_DIR, ignore_untracked=True)
+        after = U.version()
+        if after != before:
+            msg += f"，版本 {before} → {after}"
         bad |= not ok
         print(("✓ " if ok else "✗ ") + f"工具 {TOOL_DIR}：{msg}")
     repos = P.profile_repos()
@@ -203,7 +208,18 @@ def cmd_update(a):
 
 
 def cmd_status(a):
-    print(f"工具：{TOOL_DIR}（{P._git(TOOL_DIR, 'log', '-1', '--format=%h %ci') or '非 git'}）")
+    print(f"工具：{TOOL_DIR}  版本 {U.version()}（{P._git(TOOL_DIR, 'log', '-1', '--format=%h %ci') or '非 git'}）")
+    if not a.offline:
+        u = U.check(fetch=True)
+        if u.get("update_available"):
+            print(f"  ⚠ 有更新：{u['current']} → {u['latest']}（落后 {u['behind']} 个提交）"
+                  + (f"。{u['reason']}" if u.get("reason") else f"，运行 python3 {os.path.join(TOOL_DIR, 'qa_setup.py')} update"))
+            for e in u.get("notes") or []:
+                print(f"    {e.get('version')}（{e.get('date', '')}）：" + "；".join(e.get("notes") or []))
+        elif u.get("fetch_error") or u.get("reason"):
+            print("  · " + (u.get("fetch_error") or u.get("reason")))
+        else:
+            print("  ✓ 已是最新")
     for r in P.profile_repos():
         i = P.repo_info(r)
         print(f"配置仓库 {r}：{i.get('head', '?')}（{i.get('head_time', '?')}），上次拉取 {i.get('last_pull', '无记录')}"
@@ -300,7 +316,8 @@ def main(argv=None):
     i.add_argument("--force-register", action="store_true", help="已注册也重新注册成指向本工具")
     u = sub.add_parser("update", help="拉取工具和所有配置仓库")
     u.add_argument("--no-tool", action="store_true", help="只更新配置仓库")
-    sub.add_parser("status", help="看版本与能测的项目")
+    st = sub.add_parser("status", help="看版本与能测的项目")
+    st.add_argument("--offline", action="store_true", help="不联网检查工具更新")
     sub.add_parser("mcp-config", help="生成并打印通用 MCP 配置（接入任意 Agent 用）")
     k = sub.add_parser("skills", help="把配套 skill 安装 / 更新到项目的 .claude/skills/")
     k.add_argument("target", help="项目仓库根目录，或直接给 .claude/skills 目录")

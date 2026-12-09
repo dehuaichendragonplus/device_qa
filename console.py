@@ -38,6 +38,7 @@ import jobs as J  # noqa: E402
 import report as RP  # noqa: E402
 import basemerge as BM  # noqa: E402
 import jiraflow as JF  # noqa: E402
+import updater as U  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
@@ -97,7 +98,33 @@ def _reload_watch(srv):
 
 
 def boot_info(q=None):
-    return {"boot": BOOT_ID, "web": _web_mtime(), "reload_pending": _RELOAD["pending"]}
+    return {"boot": BOOT_ID, "web": _web_mtime(), "reload_pending": _RELOAD["pending"], "version": U.version()}
+
+
+# ---------------------------------------------------------------- 工具更新（GitHub 上有新版本时页面顶部提示，一键更新）
+_UPDATING = threading.Lock()
+
+
+def update_status(q=None):
+    """上次检查结果（后台定时检查）；?force=1 立即联网检查。"""
+    force = (_q1(q or {}, "force") or "") in ("1", "true")
+    r = None if force else U.cached()
+    if r is None:
+        r = U.check(fetch=True)
+    return {"update": r, "open_sessions": len(_open_sessions()), "interval_hours": SET.get("update_check_hours")}
+
+
+def update_apply(b=None):
+    """快进拉取工具和配置仓库。后端 .py 变了由 _reload_watch 自动重启（开着真机会话时等会话结束）。"""
+    if not _UPDATING.acquire(blocking=False):
+        raise ApiError("正在更新，请稍等", 409)
+    try:
+        r = U.apply(include_repos=(b or {}).get("repos", True) is not False)
+    finally:
+        _UPDATING.release()
+    r["open_sessions"] = len(_open_sessions())
+    r["reload_pending"] = bool(r["restart"] and r["open_sessions"])
+    return r
 
 
 class ApiError(Exception):
@@ -918,6 +945,7 @@ def _q1(q, k, default=""):
 
 
 GET_ROUTES = {
+    "/api/update": update_status,
     "/api/meta": lambda q: {"version": VERSION, "platform": sys.platform, "out_root": R.out_root(), "tools": tools_meta(),
                             "guide_topics": list(M.GUIDE), "verdicts": M.VERDICTS, "issue_status": R.ISSUE_STATUS},
     "/api/monitor": lambda q: monitor(),
@@ -1017,6 +1045,7 @@ POST_ROUTES = {
     "/api/wifi/reconnect": lambda b: {"results": _w(W.reconnect_saved)},
     "/api/wifi/forget": lambda b: W.forget(b.get("key") or ""),
     "/api/ledger/issue": _post_issue,
+    "/api/update/apply": update_apply,
 }
 
 
@@ -1120,6 +1149,7 @@ def main(argv=None):
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     threading.Thread(target=_jira_loop, daemon=True).start()
+    threading.Thread(target=U.watch, args=(lambda: float(SET.get("update_check_hours") or 0),), daemon=True).start()
     if not a.no_reload:
         threading.Thread(target=_reload_watch, args=(srv,), daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/"

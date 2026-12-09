@@ -34,7 +34,9 @@ import impact as I  # noqa: E402
 import jobs as J  # noqa: E402
 import basemerge as BM  # noqa: E402
 
-VERSION = "0.2.0"
+import updater as U  # noqa: E402
+
+VERSION = U.version()   # 版本号只在 tool_version.json 里改
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DOC_DIRS = list(SET.get("docs")) + [
     os.path.join(HERE, "docs")]

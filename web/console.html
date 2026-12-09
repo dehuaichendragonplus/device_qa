@@ -104,6 +104,13 @@ nav#nav a.on svg{opacity:1}
 /* 主区域 */
 main.workspace{flex:1;min-width:0;display:flex;flex-direction:column;height:100%;overflow:hidden}
 .topbar-mobile{display:none;align-items:center;gap:10px;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+/* 工具更新提示条 */
+.upd-bar{display:flex;align-items:flex-start;gap:12px;padding:10px 22px;background:var(--warn-weak);border-bottom:1px solid var(--line);font-size:13px}
+.upd-bar[hidden]{display:none}
+.upd-bar .upd-main{flex:1;min-width:0}
+.upd-bar .upd-notes{margin:6px 0 0;padding-left:18px;font-size:12px;color:var(--muted);max-height:160px;overflow:auto}
+.upd-bar .upd-acts{display:flex;gap:6px;flex-shrink:0;align-items:center}
+.brand-ver .upd-dot{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;background:var(--warn);color:#fff;font-size:10px;cursor:pointer}
 .view{flex:1;min-height:0;overflow:auto;padding:18px 22px;display:none}
 .view.on{display:block;animation:fadeIn .14s ease-out}
 @keyframes fadeIn{from{opacity:.4;transform:translateY(2px)}to{opacity:1;transform:none}}
@@ -378,7 +385,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
     </div>
     <div>
       <div class="brand-title">device-qa</div>
-      <div class="brand-ver" id="ver">—</div>
+      <div class="brand-ver"><span id="ver" title="点击检查工具更新" style="cursor:pointer" onclick="checkUpdate(true)">—</span><span id="verUpd"></span></div>
     </div>
   </div>
   <nav id="nav">
@@ -428,6 +435,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
     <button onclick="$('#sidebar').classList.toggle('open')">☰</button>
     <b>device-qa 控制台</b>
   </div>
+  <div id="updBar" class="upd-bar" hidden></div>
   <section class="view" id="v-monitor"></section>
   <section class="view" id="v-session"></section>
   <section class="view" id="v-ledger"></section>

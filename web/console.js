@@ -1958,3 +1958,49 @@ setInterval(async () => {
   if(r.reload_pending && !BOOT.pending) toast("后端代码已改，控制台还开着真机会话：结束会话后自动重启加载新代码", "", 8000);
   Object.assign(BOOT, {boot: r.boot, web: r.web, pending: r.reload_pending});
 }, 3000);
+
+/* ---------- 工具更新：后台定时检查 GitHub 上的新版本；有更新时顶部提示，点「立即更新」拉取工具和配置仓库，后端重启后页面自动刷新 */
+const UPD = {data: null, busy: false, waitBoot: null};
+function updDismissKey(u){ return "dq.upd.dismiss." + (u.latest || "") + "." + (u.behind || 0); }
+async function checkUpdate(force){
+  if(force) toast("正在检查工具更新…", "", 2500);
+  const r = await GET("/api/update" + (force ? "?force=1" : ""), {quiet: !force}); if(!r?.ok) return;
+  UPD.data = r; const u = r.update;
+  if(force){ if(u.fetch_error) toast(esc(u.fetch_error), "bad", 6000);
+    else if(!u.update_available) toast(`已是最新版本 v${esc(u.current)}`, "ok", 3500);
+    else localStorage.removeItem(updDismissKey(u)); }
+  renderUpdate();
+}
+function renderUpdate(){
+  const bar = $("#updBar"), dot = $("#verUpd"); if(!bar || !UPD.data) return;
+  const u = UPD.data.update, has = u.update_available;
+  dot.innerHTML = has ? `<span class="upd-dot" title="有新版本，点击查看" onclick="localStorage.removeItem(updDismissKey(UPD.data.update));renderUpdate()">新版本</span>` : "";
+  if(!has || localStorage.getItem(updDismissKey(u))){ bar.hidden = true; return; }
+  const to = u.latest && u.latest !== u.current ? `v${esc(u.current)} → <b>v${esc(u.latest)}</b>` : `v${esc(u.current)}（远端有 ${u.behind} 个新提交）`;
+  const notes = (u.notes || []).flatMap(e => (e.notes || []).map(n => `<li><span class="mono">v${esc(e.version)}</span> ${esc(n)}</li>`));
+  const commits = !notes.length ? (u.commits || []).slice(0, 8).map(c => `<li class="mono">${esc(c)}</li>`) : [];
+  const repos = (u.profile_repos || []).filter(x => x.behind).map(x => `${esc(x.name)}（落后 ${x.behind}）`);
+  const sess = UPD.data.open_sessions;
+  bar.innerHTML = `<div class="upd-main"><b>device-qa 有新版本</b>：${to}${u.latest_date ? `<span class="hint">（${esc(u.latest_date)}）</span>` : ""}
+      ${u.reason ? `<div style="color:var(--bad);margin-top:4px">${esc(u.reason)}</div>` : `<div class="hint" style="margin-top:2px">更新会拉取工具代码${(u.profile_repos || []).length ? "和配置仓库" : ""}${repos.length ? "（" + repos.join("、") + "）" : ""}，控制台自动重启并刷新页面。${sess ? `<span style="color:var(--warn)">控制台开着 ${sess} 个真机会话，更新后要等会话结束才重启。</span>` : ""}已在跑的 AI 会话（MCP 进程）在 Agent 重启后用上新版本。</div>`}
+      ${notes.length || commits.length ? `<ul class="upd-notes">${notes.join("") || commits.join("")}</ul>` : ""}</div>
+    <div class="upd-acts">${u.can_update ? `<button class="primary" id="updGo" onclick="applyUpdate()">立即更新</button>` : ""}<button onclick="localStorage.setItem(updDismissKey(UPD.data.update), 1);renderUpdate()">稍后</button></div>`;
+  bar.hidden = false;
+}
+async function applyUpdate(){
+  if(UPD.busy) return; UPD.busy = true;
+  const b = $("#updGo"); if(b){ b.disabled = true; b.textContent = "正在更新…"; }
+  const r = await POST("/api/update/apply", {}); UPD.busy = false;
+  if(!r?.ok){ if(b){ b.disabled = false; b.textContent = "立即更新"; } return; }
+  const lines = r.results.map(x => `${x.ok ? "✓" : "✗"} ${esc(x.target)}：${esc(x.msg)}`).join("<br>");
+  toast(`${r.ok ? "更新完成" : "部分没更新成功"}${r.from !== r.to ? `：v${esc(r.from)} → v${esc(r.to)}` : ""}<br>${lines}`, r.ok ? "ok" : "bad", 12000);
+  if(!r.tool_changed){ checkUpdate(false); return; }
+  if(r.reload_pending){ toast("控制台开着真机会话：结束会话后自动重启加载新版本，然后刷新页面", "", 10000); UPD.waitBoot = BOOT.boot || "?"; return; }
+  if(r.restart){ UPD.waitBoot = BOOT.boot || "?"; $("#updBar").innerHTML = `<div class="upd-main"><b>正在重启控制台加载新版本…</b> 完成后页面自动刷新</div>`; return; }
+  setTimeout(() => location.reload(), 800);   // 只改了页面 / 文档，不用重启后端
+}
+// 更新后等后端换成新进程再刷新页面（BOOT 由上面的代码更新轮询维护）
+setInterval(() => { if(UPD.waitBoot && BOOT.boot && BOOT.boot !== UPD.waitBoot && UPD.waitBoot !== "?") location.reload();
+  if(UPD.waitBoot === "?" && BOOT.boot) UPD.waitBoot = BOOT.boot; }, 1000);
+setTimeout(() => checkUpdate(false), 1500);
+setInterval(() => { if(document.visibilityState === "visible") checkUpdate(false); }, 10 * 60 * 1000);

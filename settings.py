@@ -31,6 +31,8 @@ SPEC = {
                       "  或  codex exec {prompt}。留空 = 只建任务，把提示词发给任意 Agent 去领取。", "立即"),
     "agent_cwd": ("DEVICE_QA_AGENT_CWD", "path", "", "AI 工作目录",
                   "拉起的 Agent 在哪个目录里跑（它能读到那里的代码和 CLAUDE.md / AGENTS.md）。留空 = 项目根目录，找不到就用用户目录。", "立即"),
+    "update_check_hours": ("DEVICE_QA_UPDATE_CHECK_HOURS", "float", 6.0, "检查工具更新间隔（小时）",
+                           "控制台每隔这么久从 GitHub 检查一次 device-qa 有没有新版本，有就在页面顶部提示，可一键更新。0 = 不自动检查（仍可手动检查）。", "立即"),
     "console_port": ("DEVICE_QA_CONSOLE_PORT", "int", 8765, "控制台端口", "可视化控制台监听的本机端口。", "重启控制台"),
     # Jira 对接（控制台「设置 → Jira 对接」里编辑）：一键提单、同步状态、回归后自动评论 / 流转
     "jira_url": ("DEVICE_QA_JIRA_URL", "str", "", "Jira 地址", "如 https://jira.example.com（Jira Server / Data Center）。", "立即"),
