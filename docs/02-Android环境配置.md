@@ -79,6 +79,15 @@ import sys; sys.path.insert(0,'<device-qa>'); import bridge as B
 br=B.Bridge(); print(br.connect()); br.wait_ready(); print(br.state())"
 ```
 
+**同一 WiFi 直连（桥 ≥ 1.9，免 adb）**：手机开着带桥 1.9 的开发包、和 Mac 在同一 WiFi，控制台监控室的设备池里会自动出现标「WiFi 直连」的设备；命令行列出：
+
+```bash
+python3 -c "import sys; sys.path.insert(0,'<device-qa>'); import wireless as W; print(W.discover_lan())"
+python3 <device-qa>/qa.py --profile <项目> --serial lan:<手机IP>:27183 doctor
+```
+
+直连只能做游戏内的事（UI、GM、探针、日志、存档、游戏内截图），不能装包、拉起 / 杀进程、系统截图和系统按键；需要这些时用 USB，或在控制台「无线连接」里连无线 adb。区别和排障见 [04](04-桥说明与协议参考.md) §2.2。
+
 `ping` 返回 `bridge` 版本和 `features` 列表、`state.ready: true` 即可；能力按 `features` 判（见 [04](04-桥说明与协议参考.md)）。项目如果有自己的冒烟脚本，这时可以跑一遍。
 
 ## 6. 常用 adb 速查

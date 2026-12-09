@@ -16,7 +16,7 @@
 > - 测试结论：`qa_record(session_id, title, verdict, id?, feature?, expected?, actual?, basis?, steps?, evidence?, note?)`，verdict 取 pass / fail / mismatch / observe / blocked / skip；不传 evidence 时自动挂最近一张截图。`id` 用说明书测试点 id、`feature` 用功能名，台账才能算覆盖率、串起同一测试点的历次结论。
 > - `qa.py` 命令行和项目自己的脚本（经 `QA.connect` / `session.attach_legacy`）也走同一套租约与端口，但不做写操作门禁、退出不自动还原（保持原有用法）。
 > - 配置分三层：桥协议 / 框架层（多个项目共用的 SDK，工具仓库不自带，模板见 `examples/framework-template.json`）/ 项目层（模板见 `examples/project-template.json`，新项目用 `init_project.py` 生成）。项目配置放在项目仓库的 `Tools/device_qa/profiles/<项目>.json`（或 `.device-qa/profiles/`）。MCP 在项目目录里启动时会自动发现，也可以用 `DEVICE_QA_PROFILES` 指定。项目根 = 配置里的 `root`；没写就取配置所在 git 仓库的根。
-> - 注册：在项目目录执行 `claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py`，不需要在项目里提交 `.mcp.json`。skill 源文件放 `skills/`，需要时链接到项目的 `.claude/skills/`。
+> - 注册：在项目目录执行 `claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py`，不需要在项目里提交 `.mcp.json`。skill 源文件放 `skills/`（版本登记在 `skills/skills.json`，发版时发布到 `skills` 分支），项目里用 Unity 编辑器面板 Tools → device-qa 安装 / 更新到 `.claude/skills/`，或链接本地仓库。
 > - 功能说明书放在 `<配置目录>/features/<项目>/<功能>.json`（§14.2），样例见 `examples/feature-sample.json`。
 
 ## 1. 目标与不做的事

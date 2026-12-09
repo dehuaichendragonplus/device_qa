@@ -36,8 +36,9 @@
 ```
 Mac（AI / device-qa：MCP 服务 + Python 执行器）
    │ adb forward tcp:<本地端口，27200 起> tcp:27183（iOS：iproxy / pymobiledevice3）
+   │ 或同一 WiFi 直连 <手机IP>:27183（桥 ≥ 1.9，UDP 27184 自动发现；只有桥能力，无设备层）
    ▼
-手机上的游戏（带桥的包）里的 AutoTestBridge：127.0.0.1:27183，一行一个 JSON
+手机上的游戏（带桥的包）里的 AutoTestBridge：0.0.0.0:27183（1.8 及以前 127.0.0.1），一行一个 JSON
    ├─ 看：state / tree / find / logs / probe / storage / reflect / bi / bus / perf
    ├─ 动：click / drag / long_press / text / gm / ui close / time shift / storage set / exec
    └─ 稳：freeze / hide / screenshot / world_point

@@ -38,6 +38,7 @@ python3 <device-qa>/console.py            # Windows：py <device-qa>\console.py
 | **手动操作** | 人工测真机：画面（单击＝点按，拖动＝滑动）、状态 / UI 树 / GM / 日志 / 数值 / 事件 / 存档 / 配置表 / 工具箱（覆盖全部 MCP 工具） |
 | **设置** | 全局设置（写 `$DEVICE_QA_HOME/settings.json`，显示每项当前值来自环境变量 / 文件 / 默认）、项目配置（表单或 JSON，保存前校验并备份）、功能说明书（逐条确认测试点、新建）、配置仓库（一键 git pull）、MCP 接入（生成通用配置、注册到 claude / codex） |
 
+- **同一 WiFi 直连（桥 ≥ 1.9，免 adb）**：手机开着带桥 1.9 的开发包、和电脑在同一 WiFi 时，自动出现在监控室设备池（标「WiFi 直连」，序列号 `lan:<IP>:27183`），不用配对、不用填 IP。只能做游戏内操作（UI、GM、探针、日志、存档、游戏内截图）；装包、拉起 / 杀进程、系统截图、系统按键要用 USB 或下面的无线调试。见 [docs/04](docs/04-桥说明与协议参考.md) §2.2。
 - **同一 WiFi 的手机（无线调试）**：监控室或手动操作页的设备卡片点「无线连接」——局域网自动发现开着「无线调试」的手机；Android 11+ 用配对码配对一次后一键连接；任何版本都能把 USB 连着的手机一键「转为无线」再拔线。连过的设备会记住，掉线后查设备时在后台自动重连（无线调试端口变了按局域网发现找新端口）。连上后就是设备列表里的普通设备，AI 经 MCP 同样能用；同一台手机 USB 和 WiFi 同时连着时算一台，占用和端口共用。
 - 控制台直接调用 MCP 服务的同一套工具：租约、端口、写操作门禁、还原栈完全一致；同一台设备不会被 AI 和人同时占用。
 - 只监听 127.0.0.1，校验 Host / Origin，拒绝跨站请求；读文件只限产物目录；改配置前自动备份到 `$DEVICE_QA_HOME/backups/`。Ctrl+C 退出时自动结束本控制台开的会话并还原。
@@ -80,7 +81,7 @@ python3 ~/device-qa/console.py                            # 可视化控制台�
 
 > 完整的准备清单（开工前评估、要收集的信息、出包、验收、常见坑）见 [`docs/10`](docs/10-新项目接入准备指南.md)；下面是最短路径。
 
-**游戏侧**：在 Package Manager 用 git URL 加桥包（跟 `#upm` 分支，之后在 Package Manager 里点 Update 升级），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
+**游戏侧**：在 Package Manager 用 git URL 加桥包（跟 `#upm` 分支；之后在编辑器菜单 Tools → device-qa → 桥与 Skill 里一键更新桥包和配套 skill、改桥设置），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
 
 ```json
 "com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git#upm"
@@ -123,6 +124,8 @@ cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device
 | `DEVICE_QA_AGENT_COMMAND` | 控制台「开始测试」拉起的 Agent 命令，`{prompt}` 换成任务提示词 | 无（只建任务） |
 | `DEVICE_QA_AGENT_CWD` | 拉起的 Agent 的工作目录 | 项目根目录 |
 | `DEVICE_QA_WIFI_RECONNECT` | 查设备时在后台自动重连记住的 WiFi 设备（`0` 关闭） | 开 |
+| `DEVICE_QA_NO_LAN_DISCOVER` | `1` 时查设备不做 WiFi 直连发现（UDP 27184） | 关 |
+| `DEVICE_QA_DISCOVER_PORT` | WiFi 直连发现用的 UDP 端口，须与桥的 `AI_AUTOTEST_DISCOVER_PORT` 一致 | `27184` |
 
 ## MCP 用法
 
@@ -188,6 +191,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
 | `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill；`subagent-brief.md` 是批量生成时子代理共用规则模板 |
+| `skills/skills.json` | skill 版本清单（名字、版本、文件列表）；发版时发布到 `skills` 分支，Unity 编辑器面板按它安装 / 更新 skill。加文件或改 skill 要同步改这里，发布脚本会校验 |
 | `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计、新项目接入、测试情报生成） |
 | `tests/` | 离线测试与夹具（虚构项目 demo） |
 | `unity/com.deviceqa.autotest-bridge/` | 游戏内桥的 Unity 包（Runtime/ 下是桥源码，asmdef `Game.AutoTest`） |
