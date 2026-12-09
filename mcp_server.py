@@ -855,7 +855,7 @@ def t_feature_list(project, version=None, impact=False, names=None):
         return {"project": project, "version": version, "impact": I.scan(project, version, names),
                 "how": "hits 是「引用了同一样东西」的候选，不代表一定受影响，逐条判断：会被本版本改动影响的老用例，按本版本规则改写"
                        "（新 id、新期望、steps 补本版本前置）后直接加进该需求情报的 test_points，note 写「由 <原需求>/<原用例 id> 改写」；"
-                       "老情报里规则字段的说法和本版本冲突的写进 inconsistencies。不要改基础说明书和其他版本的情报。"}
+                       "老情报里规则字段的说法和本版本冲突的写进 inconsistencies（kind=stale_doc，见 schema §4.3）。不要改基础说明书和其他版本的情报。"}
     if version:
         return {"project": project, "version": P.load_version(project, version)}
     return {"project": project, "features": P.list_features(project), "versions": P.list_versions(project), "dirs": P.feature_dirs(project)}

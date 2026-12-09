@@ -167,6 +167,7 @@
         "value": "读 ClaimTimes",
         "ref": "Assets/Scripts/DailyChest.cs:88"
       },
+      "kind": "conflict",
       "note": "只列事实，待策划定夺"
     }
   ]

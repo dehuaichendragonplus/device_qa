@@ -22,6 +22,11 @@ def _s(v, n=160):
     return t if len(t) <= n else t[: n - 1] + "…"
 
 
+def _routed(b):
+    n = sum(v for k, v in b["inconsistency_counts"].items() if k != "conflict")
+    return f"（另 {n} 条已分流）" if n else ""
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="功能说明书总览与待确认清单")
     ap.add_argument("--project", help="项目名（见 project_list）；不给则用自动发现的默认项目")
@@ -45,16 +50,20 @@ def main(argv=None):
     tot = [0, 0, 0, 0, 0]
     for n, b in briefs.items():
         c = b["test_point_basis"]
-        inc = len(raws[n].get("inconsistencies") or [])
+        inc = b["inconsistency_counts"]["conflict"]
         row = [c["confirmed"], c["config"], c["explore"], len(b["probes"]), inc]
         tot = [a + x for a, x in zip(tot, row)]
         out.append(f"| `{n}` | {_s(b.get('title') or '', 40)} | {c['confirmed']} / {c['config']} / {c['explore']} | {len(b['probes'])} | "
-                   f"{len(b['unconfirmed']) + len(b['config'])} | {inc} |")
+                   f"{len(b['unconfirmed']) + len(b['config'])} | {inc}{_routed(b)} |")
     out.append(f"| **合计 {len(briefs)} 份** | | {tot[0]} / {tot[1]} / {tot[2]} | {tot[3]} | | {tot[4]} |")
-    out += ["", "## 2. 需求 / 配置 / 代码三方不一致（只列事实，不判哪边对；请策划逐条定夺）", ""]
+    out += ["", "## 2. 需求 / 配置 / 代码三方不一致（只列事实，不判哪边对；请策划逐条定夺）", "",
+            "> 只列分类为「需策划定夺」的；说明书过期、配置冗余、备注已分流，见第 4 节。", ""]
     i = 0
-    for n in briefs:
-        for e in raws[n].get("inconsistencies") or []:
+    for n, b in briefs.items():
+        for x in b["inconsistencies"]:
+            if x["kind"] != "conflict":
+                continue
+            e = x["value"]
             i += 1
             if isinstance(e, dict):
                 item = e.get("item") or e.get("项") or e.get("title") or ""
@@ -65,8 +74,7 @@ def main(argv=None):
     out += ["", "## 3. 各功能待确认项", ""]
     for n, b in briefs.items():
         out += [f"### `{n}` {b.get('title') or ''}", ""]
-        pend = [(k, b["fields"][k]) for k in b["fields"] if b["fields"][k]["basis"] in ("unconfirmed", "config")
-                and k not in ("docs", "setup", "probes", "observe_logs", "bi", "known_limits", "inconsistencies", "cases", "config_tables", "entry")]
+        pend = [(k, b["fields"][k]) for k in b["unconfirmed"] + b["config"]]   # 只列期望类字段（profile.field_kind）
         if pend:
             out += ["| 字段 | 判据 | 当前写法 | 依据 / 代码实现 | 确认人 |", "|---|---|---|---|---|"]
             for k, v in pend:
@@ -81,6 +89,14 @@ def main(argv=None):
                 note = t.get("note") or ""
                 out.append(f"- ☐ `{t.get('id')}` {_s(t.get('title') or '', 80)}" + (f" — {_s(note, 160)}" if note else ""))
             out.append("")
+    routed = [(n, x) for n, b in briefs.items() for x in b["inconsistencies"] if x["kind"] != "conflict"]
+    if routed:
+        out += ["## 4. 已分流的不一致（不需策划处理）", ""]
+        for n, x in routed:
+            e = x["value"]
+            item = (e.get("item") or e.get("title") or "") if isinstance(e, dict) else _s(e, 200)
+            out.append(f"- [{P.INCONSISTENCY_KINDS[x['kind']]['label']}] `{n}` {_s(item, 120)}")
+        out.append("")
     out += ["---", "确认人：　　　　确认时间：　　　　备注：", ""]
     sys.stdout.write("\n".join(out))
 

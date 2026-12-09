@@ -729,12 +729,21 @@ function regressOfCard(r){
 
 /* ======================================================== 功能库（基础说明书） */
 const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
+// 不一致分类：只有 conflict 交策划、计入红色「不一致」；其余各有去处（与 profile.py INCONSISTENCY_KINDS 一致）
+const INC_KIND = {conflict:["需策划定夺","bad","需求 / 配置 / 代码说法不同或需求没定"], stale_doc:["说明书过期","gray","device-qa 自己的老说明书 / app_map 口径过期，用例测通后随基础说明书合入更新"],
+  config_unused:["配置冗余","gray","配置表有、代码不读或数据形态异常，交程序确认是否清理"], note:["备注","gray","三方其实一致，或只是配置表没有对应字段，仅作背景"]};
+const incKindOf = x => INC_KIND[x.kind] ? x.kind : "conflict";
+function incOtherPill(counts, small){
+  const ks = Object.keys(INC_KIND).filter(k => k !== "conflict" && (counts || {})[k]); if(!ks.length) return "";
+  const n = ks.reduce((a, k) => a + counts[k], 0);
+  return `<span class="pill gray"${small ? ' style="font-size:11px"' : ""} title="不交策划，已分流：${ks.map(k => `${INC_KIND[k][0]} ${counts[k]}（${INC_KIND[k][2]}）`).join("\n")}">已分流 ${n}</span>`;
+}
 const FBASIS = {confirmed:["已确认","ok"], config:["配置表","pill"], unconfirmed:["待确认","warn"], plain:["未标来源","warn"]};
 const FIELD_NAMES = {docs:"需求来源", entry:"入口", switch_source:"开关来源", open_condition:"开启条件", rules:"规则", rewards:"奖励", group_rule:"分组规则",
   config_tables:"配置表", server_config_fields:"服务端配置字段", setup:"造数步骤（GM / 改时间）", probes:"数值探针", observe_logs:"日志关键字", bi:"BI 埋点",
   known_limits:"已知限制", inconsistencies:"需求 / 配置 / 表现不一致", states:"状态", screens:"界面", hall_entries:"大厅入口", gm_categories:"GM 分类",
   common_setup:"通用造数", feature_index:"功能索引", config_table_index:"配置表索引"};
-const IN = {project: "", tab: "features", q: "", only: "", data: null};
+const IN = {project: "", tab: "features", q: "", only: "", ikind: "", data: null};
 async function showIntel(project, feature){
   const el = $("#v-intel");
   const pr = await GET("/api/profiles"); if(!pr.ok) return;
@@ -757,15 +766,16 @@ function basisBar(b, h=10){
 }
 function renderIntel(){
   const d = IN.data, t = d.totals;
-  const incBy = {}; d.inconsistencies.forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
+  const incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict").forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
   const penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1);
+  const nConf = Object.values(incBy).reduce((a, x) => a + x, 0), nOther = d.inconsistencies.length - nConf;
   const covRate = t.test_points ? t.tested / t.test_points : null;
   $("#inBody").innerHTML = `
     <div class="kpis">
       <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">含全局导航 app_map</div></div>
       <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div>${basisBar(t.basis, 6)}</div>
       <div class="kpi"><div class="l">测试覆盖</div><div class="v">${pct(covRate)}</div><div class="s">已测 ${t.tested} / ${t.test_points}</div>${t.test_points ? `<div class="sbar" style="height:6px">${VORDER.filter(v => t.last[v]).map(v => `<span style="width:${t.last[v] / t.test_points * 100}%;background:${vcol(v)}"></span>`).join("")}</div>` : ""}</div>
-      <div class="kpi"><div class="l">待确认 / 不一致</div><div class="v" style="${d.pending.length || d.inconsistencies.length ? "color:var(--warn)" : ""}">${d.pending.length + d.inconsistencies.length}</div><div class="s">待确认 ${d.pending.length} · 不一致 ${d.inconsistencies.length}</div></div>
+      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${d.pending.length || nConf ? "color:var(--warn)" : ""}">${d.pending.length + nConf}</div><div class="s">期望字段 ${d.pending.length} · 不一致 ${nConf}${nOther ? ` · 另 ${nOther} 条已分流` : ""}</div></div>
     </div>
     <div class="card"><div class="subtabs" id="inTabs"></div>
       <div class="row" id="inTools"></div><div id="inList"></div></div>`;
@@ -773,11 +783,12 @@ function renderIntel(){
 }
 function renderIntelTab(incBy, penBy){
   const d = IN.data;
-  if(!incBy){ incBy = {}; d.inconsistencies.forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
-  const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.length}）`], ["map", "导航地图"]];
+  if(!incBy){ incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict").forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
+  const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.filter(x => incKindOf(x) === "conflict").length}${d.inconsistencies.some(x => incKindOf(x) !== "conflict") ? ` + 已分流 ${d.inconsistencies.filter(x => incKindOf(x) !== "conflict").length}` : ""}）`], ["map", "导航地图"]];
   $("#inTabs").innerHTML = tabs.map(([k, n]) => `<button class="${k === IN.tab ? "on" : ""}" onclick="IN.tab='${k}';renderIntelTab()">${n}</button>`).join("");
   $("#inTools").innerHTML = IN.tab === "map" ? "" : `<input type="text" id="inQ" class="grow" placeholder="搜索功能名、标题、字段、内容…" value="${esc(IN.q)}" oninput="IN.q=this.value;renderIntelTab()">` +
-    (IN.tab === "features" ? `<select onchange="IN.only=this.value;renderIntelTab()"><option value="">全部功能</option><option value="untested" ${IN.only === "untested" ? "selected" : ""}>还有没测的</option><option value="problem" ${IN.only === "problem" ? "selected" : ""}>测出了问题</option><option value="incons" ${IN.only === "incons" ? "selected" : ""}>有不一致</option></select>` : "");
+    (IN.tab === "features" ? `<select onchange="IN.only=this.value;renderIntelTab()"><option value="">全部功能</option><option value="untested" ${IN.only === "untested" ? "selected" : ""}>还有没测的</option><option value="problem" ${IN.only === "problem" ? "selected" : ""}>测出了问题</option><option value="incons" ${IN.only === "incons" ? "selected" : ""}>有不一致</option></select>` : "") +
+    (IN.tab === "incons" ? `<select onchange="IN.ikind=this.value;renderIntelTab()"><option value="">全部分类</option>${Object.keys(INC_KIND).map(k => `<option value="${k}" ${IN.ikind === k ? "selected" : ""}>${INC_KIND[k][0]}</option>`).join("")}</select>` : "");
   const q = IN.q.toLowerCase(), match = o => !q || JSON.stringify(o).toLowerCase().includes(q);
   const L = $("#inList");
   if(IN.tab === "features"){
@@ -794,16 +805,17 @@ function renderIntelTab(incBy, penBy){
         <div class="hint" style="height:2.9em;overflow:hidden;margin-bottom:8px">${esc(f.doc)}</div>
         <div class="row" style="margin:2px 0" title="${bTip}"><span class="hint">覆盖 ${f.coverage.tested} / ${f.coverage.total}</span><span style="flex:1"><div class="sbar">${VORDER.filter(v => f.coverage.last[v]).map(v => `<span style="width:${f.coverage.last[v] / Math.max(1, f.coverage.total) * 100}%;background:${vcol(v)}"></span>`).join("")}</div></span></div>
         <div class="hint" style="font-size:11.5px;margin-top:2px">${bTip}</div>
-        <div class="row" style="margin:6px 0 0">${penBy[f.name] ? `<span class="pill warn">待确认 ${penBy[f.name]}</span>` : ""}${incBy[f.name] ? `<span class="pill bad">不一致 ${incBy[f.name]}</span>` : ""}${PROBLEM.some(v => f.coverage.last[v]) ? `<span class="pill bad">测出问题 ${PROBLEM.reduce((s, v) => s + (f.coverage.last[v] || 0), 0)}</span>` : ""}${f.config_warnings.length ? `<span class="pill warn" title="${esc(f.config_warnings.join("\n"))}">配置表告警 ${f.config_warnings.length}</span>` : ""}</div>
+        <div class="row" style="margin:6px 0 0">${penBy[f.name] ? `<span class="pill warn">待确认 ${penBy[f.name]}</span>` : ""}${incBy[f.name] ? `<span class="pill bad">不一致 ${incBy[f.name]}</span>` : ""}${incOtherPill(f.inconsistency_counts)}${PROBLEM.some(v => f.coverage.last[v]) ? `<span class="pill bad">测出问题 ${PROBLEM.reduce((s, v) => s + (f.coverage.last[v] || 0), 0)}</span>` : ""}${f.config_warnings.length ? `<span class="pill warn" title="${esc(f.config_warnings.join("\n"))}">配置表告警 ${f.config_warnings.length}</span>` : ""}</div>
       </div>`; }).join("")}</div>` : `<div class="empty">没有符合条件的功能</div>`;
   } else if(IN.tab === "pending"){
     const rows = d.pending.filter(match);
-    L.innerHTML = rows.length ? `<div class="row" style="margin:2px 0 8px"><span class="hint">这些字段还没有策划或 QA 确认（AI 仅作参考）</span>${helpBtn("内容来自需求文档或代码推断，不能直接据此判通过 / 失败。确认后到「系统设置 → 功能说明书」给字段填 confirmed_by。")}</div>
+    L.innerHTML = rows.length ? `<div class="row" style="margin:2px 0 8px"><span class="hint">这些期望字段（开启条件、规则、数值、奖励…）还没有策划或 QA 确认（AI 仅作参考）</span>${helpBtn("内容来自需求文档或代码推断，不能直接据此判通过 / 失败。确认后到「系统设置 → 功能说明书」给字段填 confirmed_by。入口、造数、观察日志、BI 等操作类字段不在这里：它们跑一遍用例就知道对不对，不需要策划确认。")}</div>
       <table><tr><th>功能</th><th>字段</th><th>来源</th><th>出处</th></tr>${rows.map(x => `<tr class="click" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(x.feature)}'"><td>${esc(x.title || x.feature)}<div class="subid">${esc(x.feature)}</div></td><td>${esc(FIELD_NAMES[x.field] || x.field)}<div class="subid">${esc(x.field)}</div></td><td>${esc(x.source || "")}</td><td>${linkify(x.ref)}</td></tr>`).join("")}</table>` : `<div class="empty">没有待确认的字段</div>`;
   } else if(IN.tab === "incons"){
-    const rows = d.inconsistencies.filter(match);
-    L.innerHTML = rows.length ? `<div class="row" style="margin:2px 0 8px"><span class="hint">需求、配置表、游戏表现三方对不上的地方（交策划确认，不自行定对错）</span></div>
-      <table><tr><th style="width:200px">功能</th><th>不一致</th></tr>${rows.map(x => `<tr class="click" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(x.feature)}'"><td>${esc(x.title || x.feature)}<div class="subid">${esc(x.feature)}</div></td><td>${renderVal(x.item)}</td></tr>`).join("")}</table>` : `<div class="empty">没有不一致</div>`;
+    const order = Object.keys(INC_KIND);
+    const rows = d.inconsistencies.filter(x => match(x) && (!IN.ikind || incKindOf(x) === IN.ikind)).sort((a, b) => order.indexOf(incKindOf(a)) - order.indexOf(incKindOf(b)));
+    L.innerHTML = rows.length ? `<div class="row" style="margin:2px 0 8px"><span class="hint">需求、配置表、游戏表现三方对不上的地方。只有「需策划定夺」交策划，不自行定对错；其余分类已分流给工具 / 程序，或只是背景说明</span></div>
+      <table><tr><th style="width:200px">功能</th><th style="width:96px">分类</th><th>不一致</th></tr>${rows.map(x => { const k = incKindOf(x); return `<tr class="click" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(x.feature)}'"><td>${esc(x.title || x.feature)}<div class="subid">${esc(x.feature)}</div></td><td><span class="pill ${INC_KIND[k][1]}" title="${esc(INC_KIND[k][2])}">${INC_KIND[k][0]}</span>${x.item && typeof x.item === "object" && INC_KIND[x.item.kind] ? "" : `<div class="subid">未标分类</div>`}</td><td>${renderVal(x.item)}</td></tr>`; }).join("")}</table>` : `<div class="empty">没有不一致</div>`;
   } else {
     const m = d.features.find(f => f.is_map);
     L.innerHTML = m ? `<div class="empty">加载导航地图…</div>` : `<div class="empty">这个项目还没有 app_map（全局导航：界面、入口、GM 分类、探针）</div>`;
@@ -1450,7 +1462,7 @@ function renderVersion(){
     <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
     <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
     <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
-    <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${t.pending ? "color:var(--warn)" : ""}">${t.pending}</div><div class="s">三方不一致 ${t.inconsistencies}</div></div>`;
+    <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => k !== "conflict").reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
   $("#vtSelAll").checked = !!(nsel && nsel === all.length);
   $("#vtSelInfo").innerHTML = `已选 <b>${nsel}</b> / ${all.length} 个用例${nsel ? `（${d.requirements.filter(q => q.test_points.some(x => VT.sel.has(vtKey(q.name, x.id)))).length} 个需求）` : ""}`;
   $("#vtBtnQueue").disabled = !nsel;
@@ -1486,8 +1498,9 @@ function vtReqCard(q){
           <span class="hint" style="white-space:nowrap">已测 ${tested} / ${tps.length}${last.fail ? ` · <b style="color:var(--v-fail)">失败 ${last.fail}</b>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</span>
           <span style="flex:1;min-width:100px;max-width:260px">${stackBar(last, tps.length, 8)}</span>
           <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0} · 探索 ${basis.explore || 0}</span>
-          ${q.pending.length ? `<span class="pill warn" style="font-size:11px">待确认 ${q.pending.length}</span>` : ""}
-          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px">不一致 ${q.inconsistencies.length}</span>` : ""}
+          ${q.pending.length ? `<span class="pill warn" style="font-size:11px" title="待策划确认的期望字段：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
+          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px" title="${esc((q.inconsistency_items || []).filter(x => x.kind === "conflict").map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
+          ${incOtherPill(q.inconsistency_counts, true)}
         </div>`}
       </div>
       <div class="row" style="margin:0;flex-shrink:0">

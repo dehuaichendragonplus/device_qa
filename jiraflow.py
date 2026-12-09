@@ -213,8 +213,8 @@ def context(row):
     for k, v in (f.get("fields") or {}).items():
         if not isinstance(v, dict):
             continue
-        if k == "inconsistencies":
-            incs = v.get("value") if isinstance(v.get("value"), list) else [v.get("value")]
+        if k == "inconsistencies":   # 只带要人处理的：需策划定夺 / 配置冗余；说明书过期、备注不进提单
+            incs = [x for x in P.inconsistency_list(f.get("fields")) if P.inconsistency_kind(x) in ("conflict", "config_unused")]
         elif v.get("impl_note"):
             notes[k] = v["impl_note"]
             fref = str(v.get("ref") or "")

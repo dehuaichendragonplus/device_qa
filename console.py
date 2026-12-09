@@ -354,18 +354,16 @@ def intel_project(project):
                 v = c["last"]["verdict"]
                 tested["last"][v] = tested["last"].get(v, 0) + 1
         fields = b.get("fields") or {}
-        for k, v in fields.items():
-            if k.endswith("_doc") or not isinstance(v, dict):
-                continue
-            if k == "inconsistencies" and v.get("value"):
-                for it in (v["value"] if isinstance(v["value"], list) else [v["value"]]):
-                    incons.append({"feature": b["name"], "title": b.get("title"), "item": it})
-            elif v.get("basis") in ("unconfirmed", "plain"):
-                pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
+        for it in b.get("inconsistencies") or []:
+            incons.append({"feature": b["name"], "title": b.get("title"), "item": it["value"], "kind": it["kind"]})
+        for k in b.get("unconfirmed") or []:   # 只有期望类字段算待确认；操作类字段跑一遍就知道对不对
+            v = fields.get(k) or {}
+            pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
         feats.append({"name": b["name"], "title": b.get("title"), "status": b.get("status"), "updated_in": b.get("updated_in"), "doc": (b.get("doc") or "")[:240],
                       "is_map": b["name"] == "app_map", "fields_total": len([k for k in fields if not k.endswith("_doc")]),
                       "confirmed": len(b.get("confirmed") or []), "config": len(b.get("config") or []),
-                      "unconfirmed": len(b.get("unconfirmed") or []), "tp_basis": b.get("test_point_basis") or {},
+                      "unconfirmed": len(b.get("unconfirmed") or []), "reference": len(b.get("reference") or []),
+                      "inconsistency_counts": b.get("inconsistency_counts") or {}, "tp_basis": b.get("test_point_basis") or {},
                       "coverage": tested, "probes": len(b.get("probes") or {}), "config_warnings": b.get("config_warnings") or [],
                       "path": b.get("path")})
     tot = {"features": len([f for f in feats if not f.get("is_map")]), "test_points": 0, "tested": 0, "basis": {}, "last": {},
@@ -383,7 +381,7 @@ def intel_project(project):
         for k, v in f["coverage"]["last"].items():
             tot["last"][k] = tot["last"].get(k, 0) + v
     return {"project": project, "features": feats, "totals": tot, "pending": pending, "inconsistencies": incons,
-            "dirs": P.feature_dirs(project)}
+            "inconsistency_kinds": P.INCONSISTENCY_KINDS, "dirs": P.feature_dirs(project)}
 
 
 def intel_feature(project, name, version=None):
@@ -588,18 +586,18 @@ def version_detail(project, version):
         raise ApiError(str(e))
     cov = _coverage(project, version)
     reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
-                     "inconsistencies": 0, "missing": 0}
+                     "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0}
     for r in m["requirements"]:
         item = dict(r)
         if r["brief"] == "missing":
             tot["missing"] += 1
-            item.update(test_points=[], pending=[], inconsistencies=[])
+            item.update(test_points=[], pending=[], inconsistencies=[], inconsistency_items=[], reference=[])
             reqs.append(item)
             continue
         try:
             b = P.load_feature(project, r["name"], version)
         except Exception as e:  # noqa: BLE001
-            item.update(error=str(e), test_points=[], pending=[], inconsistencies=[])
+            item.update(error=str(e), test_points=[], pending=[], inconsistencies=[], inconsistency_items=[], reference=[])
             reqs.append(item)
             continue
         tps = []
@@ -614,20 +612,26 @@ def version_detail(project, version):
                 tot["tested"] += 1
                 v = c["last"]["verdict"]
                 tot["last"][v] = tot["last"].get(v, 0) + 1
-        fields = b.get("fields") or {}
-        pend = [k for k, v in fields.items() if not k.endswith("_doc") and isinstance(v, dict) and v.get("basis") in ("unconfirmed", "plain") and k != "inconsistencies"]
-        inc = fields.get("inconsistencies", {}).get("value") or []
-        inc = inc if isinstance(inc, list) else [inc]
+        pend = list(b.get("unconfirmed") or [])   # 只算期望类字段
+        inc = [{"kind": x["kind"], "item": x["value"]} for x in b.get("inconsistencies") or []]
+        conflicts = [x["item"] for x in inc if x["kind"] == "conflict"]
+        ikc = b.get("inconsistency_counts") or {}
         tot["pending"] += len(pend)
-        tot["inconsistencies"] += len(inc)
+        tot["inconsistencies"] += len(conflicts)
+        for k, n in ikc.items():
+            tot["inconsistency_kinds"][k] = tot["inconsistency_kinds"].get(k, 0) + n
+        ref = list(b.get("reference") or [])
+        # 操作类字段（入口 / 造数 / 观察）以实测为准：这个需求有用例真的跑出了结论（不是受阻 / 跳过），就算实测过
+        ran = any(t["last"] and t["last"].get("verdict") not in ("blocked", "skip") for t in tps)
         item.update(title=r.get("title") or b.get("title"), brief_title=b.get("title"), doc=(b.get("doc") or "")[:300], status=b.get("status"),
-                    test_points=tps, pending=pend, inconsistencies=inc, brief_path=b.get("path"),
+                    test_points=tps, pending=pend, inconsistencies=conflicts, inconsistency_items=inc,
+                    inconsistency_counts=ikc, reference=ref, reference_verified=ran, brief_path=b.get("path"),
                     confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []))
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
     return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
-            "status": P.VERSION_STATUS}
+            "status": P.VERSION_STATUS, "inconsistency_kinds": P.INCONSISTENCY_KINDS}
 
 
 def version_save(project, version, data, create=False):

@@ -456,7 +456,7 @@ def instructions(j):
                 "可以改（按最新代码 / 预制体 / GM 面板核对，改了的在 doc 末尾写一句「<版本> 按最新代码刷新：改了什么」）："
                 "entry / in_level_ui 等入口和 UI 节点路径、setup 造数步骤（GM 成员名）、probes 探针反射链、test_points 里 steps / observe 的 UI 路径、GM、探针名。",
                 "不许改：开启条件、规则、数值、奖励等期望字段的 value / source / ref / confirmed_by，test_points 的 expect / confirmed_by / id。"
-                "发现代码行为和期望对不上，不改期望，写进 inconsistencies（只列事实：需求 / 配置 / 代码各自是什么）。",
+                "发现代码行为和期望对不上，不改期望，写进 inconsistencies（只列事实：需求 / 配置 / 代码各自是什么；每条带 kind：conflict（需求 / 配置 / 代码说法不同或需求没定，交策划）/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）/ note（三方其实一致、只是配置表没字段，仅备注）；拿不准写 conflict）。",
                 "UI 路径、GM 成员有设备时可以 session_open 后用 ui_tree / gm_list 真机核对，没有设备就按代码和预制体改，并在 doc 注明「未真机核对」。",
                 "全部写完调 qa_job(op='finish', summary=…) 说明每个需求改了哪些操作信息、发现了哪些不一致。"]
     if j["kind"] == "brief":
@@ -473,7 +473,7 @@ def instructions(j):
                 "补完再做下面的跨版本影响扫描，这样才扫得到这些老功能的用例。",
                 f"跨版本影响（必做）：每个需求情报写 touches（改动的配置表 / UI 路径 / 成员 / 关键词），再调 feature_list(project='{j['project']}', version='{j.get('version')}', impact=true)；"
                 "真会受本版本改动影响的老用例，按本版本规则改写后直接加进本版本该需求的 test_points（note 写由哪条老用例改写、为什么），"
-                "和本版本冲突的老规则写进 inconsistencies。不改基础说明书和其他版本的情报。",
+                "和本版本冲突的老规则写进 inconsistencies（老说明书口径过期的 kind=stale_doc）。inconsistencies 每条带 kind：conflict（需求 / 配置 / 代码说法不同或需求没定，交策划）/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）/ note（三方其实一致、只是配置表没字段，仅备注）；拿不准写 conflict。不改基础说明书和其他版本的情报。",
                 "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些版本情报、补了哪些基础情报、哪些字段待策划确认。"]
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",

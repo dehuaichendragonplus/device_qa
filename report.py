@@ -61,7 +61,7 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
             latest[k] = {**r, "issue": first[k]["issue"]}
     regressed = [{"first": first.get(k), "now": r} for k, r in latest.items() if r.get("job_id") in regress_ids]
     # 应测范围：任务的用例 / 版本清单的需求 / 单个需求的全部用例
-    expected, feats, notes = [], [], {"pending": [], "inconsistencies": [], "missing_brief": []}
+    expected, feats, notes = [], [], {"pending": [], "inconsistencies": [], "routed": [], "missing_brief": []}
     vmeta = None
     if job:
         expected = [(it["feature"], it.get("id"), it.get("title")) for it in job["items"] if it.get("id")]
@@ -89,14 +89,14 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
             b = P.load_feature(project, f, version)
         except Exception:  # noqa: BLE001
             continue
-        for k, v in (b.get("fields") or {}).items():
-            if not isinstance(v, dict) or k.endswith("_doc"):
-                continue
-            if k == "inconsistencies" and v.get("value"):
-                for it in (v["value"] if isinstance(v["value"], list) else [v["value"]]):
-                    notes["inconsistencies"].append((f, it))
-            elif v.get("basis") in ("unconfirmed", "plain"):
-                notes["pending"].append((f, k, v.get("ref") or v.get("source") or ""))
+        for it in b.get("inconsistencies") or []:
+            if it["kind"] == "conflict":
+                notes["inconsistencies"].append((f, it["value"]))
+            else:
+                notes["routed"].append((f, it["kind"], it["value"]))
+        for k in b.get("unconfirmed") or []:   # 只列期望类字段；入口 / 造数 / 观察等操作类字段以实测为准
+            v = (b.get("fields") or {}).get(k) or {}
+            notes["pending"].append((f, k, v.get("ref") or v.get("source") or ""))
     uncovered = [e for e in expected if (e[0], e[1]) not in latest]
     return {"project": project, "version": version, "feature": feature, "tp": tp, "job": job, "vmeta": vmeta,
             "latest": list(latest.values()), "runs": runs, "first": list(first.values()), "regressed": regressed, "regress_jobs": sorted(regress_ids), "expected": expected, "uncovered": uncovered, "notes": notes, "all": sel}
@@ -187,7 +187,13 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
         if n["missing_brief"]:
             L.append("- 还没有需求情报的需求：" + "、".join(n["missing_brief"]))
         if n["inconsistencies"]:
-            L += ["", "**需求 / 配置 / 表现不一致：**", ""] + [f"- [{f}] {_cell(it, 400)}" for f, it in n["inconsistencies"]]
+            L += ["", "**需求 / 配置 / 表现不一致（需策划定夺）：**", ""] + [f"- [{f}] {_cell(it, 400)}" for f, it in n["inconsistencies"]]
+        if n.get("routed"):
+            kinds = P.INCONSISTENCY_KINDS
+            cnt = {}
+            for _, k, _ in n["routed"]:
+                cnt[k] = cnt.get(k, 0) + 1
+            L += ["", "**已分流、不需策划处理的不一致：** " + "；".join(f"{kinds[k]['label']} {c} 条" for k, c in cnt.items()) + "（明细见控制台需求情报「不一致清单」）"]
         if n["pending"]:
             L += ["", f"**期望值未确认的字段（{len(n['pending'])} 个，相关用例只能判「观察」）：**", ""]
             L += [f"- [{f}] {k}" + (f"（{_cell(ref, 120)}）" if ref else "") for f, k, ref in n["pending"][:80]]

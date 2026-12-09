@@ -505,7 +505,7 @@ class TestFeatureBrief(unittest.TestCase):
         import mcp_server as M
         lst = json.loads(M.call_tool("feature_list", {"project": "demo"})["content"][0]["text"])["features"]
         demo = [f for f in lst if f["name"] == "sample"][0]
-        self.assertEqual((demo["confirmed"], demo["unconfirmed"]), (1, 2))
+        self.assertEqual((demo["confirmed"], demo["unconfirmed"]), (1, 1))   # entry 是操作类字段，不计入待确认
         b = json.loads(M.call_tool("feature_brief", {"project": "demo", "name": "sample"})["content"][0]["text"])
         self.assertEqual(b["fields"]["open_condition"]["basis"], "confirmed")
         self.assertEqual(b["fields"]["reward"]["basis"], "unconfirmed")
@@ -563,6 +563,41 @@ class TestFeatureBrief(unittest.TestCase):
             json.dump({"name": "w2", "config_tables": [{"table": "grp.rules", "key_fields": {"groupId": ""}}]}, f)
         b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w2"})["content"][0]["text"])
         self.assertEqual(b["config_warnings"], [])
+
+    def test_field_kind_and_inconsistency_kinds(self):
+        import profile as P
+        with open(os.path.join(self.dir, "features", "demo", "kinds.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "kinds", "title": "分类",
+                       "rules": {"value": "每天 2 次", "source": "requirement", "ref": "DEMO-1"},
+                       "setup": {"value": [{"gm": ["a", "b"]}], "source": "code"}, "bi": {"value": [], "source": "code"},
+                       "known_limits": ["x"], "probes_note": "y", "in_level_ui": {"value": "Root/A", "source": "code"},
+                       "tap_path": {"value": "Root/B", "source": "device"},
+                       "inconsistencies": [{"item": "a", "kind": "conflict"}, {"item": "b", "kind": "stale_doc"},
+                                           {"item": "c", "kind": "config_unused"}, {"item": "d", "kind": "note"},
+                                           {"item": "e"}, {"item": "f", "kind": "瞎写"}, "一句话"]}, f, ensure_ascii=False)
+        b = P.load_feature("demo", "kinds")
+        self.assertEqual(b["unconfirmed"], ["rules"])
+        self.assertEqual(sorted(b["reference"]), ["bi", "in_level_ui", "known_limits", "probes_note", "setup", "tap_path"])
+        self.assertNotIn("inconsistencies", b["unconfirmed"] + b["reference"])
+        self.assertEqual(b["fields"]["setup"]["kind"], "reference")
+        # 没写 kind、写错的、字符串都按 conflict
+        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "stale_doc": 1, "config_unused": 1, "note": 1})
+        self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "value": "一句话"})
+        import console as C
+        d = C.intel_project("demo")
+        self.assertEqual([x["field"] for x in d["pending"] if x["feature"] == "kinds"], ["rules"])
+        self.assertEqual(len([x for x in d["inconsistencies"] if x["feature"] == "kinds"]), 7)
+        self.assertEqual({x["kind"] for x in d["inconsistencies"] if x["feature"] == "kinds"}, set(P.INCONSISTENCY_KINDS))
+        import brief_report
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            brief_report.main(["--project", "demo"])
+        md = buf.getvalue()
+        self.assertIn("| `kinds` | 分类 |", md)
+        self.assertIn("| 4（另 3 条已分流） |", md)
+        self.assertIn("## 4. 已分流的不一致", md)
+        self.assertIn("[说明书过期] `kinds` b", md)
 
     def test_brief_report(self):
         import brief_report

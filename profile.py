@@ -299,6 +299,56 @@ FEATURE_RULE = ("期望值判据分三级：basis=confirmed（人确认）可判
                 "basis=unconfirmed / plain / explore 只能当实现参考，对应测试点标「探索」，只写观察到什么，不判对错。")
 
 
+# 字段分两类：期望类（开启条件 / 规则 / 数值 / 奖励 / 购买…，要策划确认才能判通过 / 失败）和操作类（怎么进、怎么造数、去哪看，
+# 跑一遍就知道对不对，不交策划确认，不计入「待确认」）。没列出来的字段一律按期望类，宁可多报不漏报。
+REFERENCE_FIELDS = frozenset(("docs", "entry", "setup", "config_tables", "observe_logs", "known_limits", "bi", "cases",
+                              "states", "screens", "hall_entries", "gm_categories", "release_switches"))
+_REFERENCE_SUFFIX = ("_note", "_ui", "_doc")
+
+
+def field_kind(key, value=None):
+    """expect（期望类）/ reference（操作类）/ inconsistency（不一致清单本身）。"""
+    if key == "inconsistencies":
+        return "inconsistency"
+    if key in REFERENCE_FIELDS or key.endswith(_REFERENCE_SUFFIX):
+        return "reference"
+    if isinstance(value, dict) and value.get("source") == "device":   # 真机跑出来的只能是“怎么操作”
+        return "reference"
+    return "expect"
+
+
+# 不一致分类（kind）：只有 conflict 要策划定夺，计入红色「不一致」；其余各有去处，不打扰策划。
+INCONSISTENCY_KINDS = {
+    "conflict": {"label": "需策划定夺", "owner": "planner", "hint": "需求 / 配置 / 代码说法不同或需求没定，测试结果只能判「不一致」"},
+    "stale_doc": {"label": "说明书过期", "owner": "qa", "hint": "device-qa 自己的基础说明书 / app_map / 老用例口径过期，用例测通后随基础说明书合入更新"},
+    "config_unused": {"label": "配置冗余", "owner": "dev", "hint": "配置表有、代码不读或数据形态异常，交程序确认是否清理"},
+    "note": {"label": "备注", "owner": None, "hint": "三方其实一致，或只是配置表没有对应字段，仅作背景说明"},
+}
+
+
+def inconsistency_kind(item):
+    """没写 kind 或写错的按 conflict 处理（保守：宁可交策划看一眼）。"""
+    k = item.get("kind") if isinstance(item, dict) else None
+    return k if k in INCONSISTENCY_KINDS else "conflict"
+
+
+def inconsistency_list(fields_or_raw):
+    """从 load_feature 的 fields 或原始 JSON 取出不一致清单，统一成列表。"""
+    v = (fields_or_raw or {}).get("inconsistencies")
+    if isinstance(v, dict) and "value" in v:
+        v = v["value"]
+    if not v:
+        return []
+    return [x for x in (v if isinstance(v, list) else [v]) if x]
+
+
+def inconsistency_counts(items):
+    out = {k: 0 for k in INCONSISTENCY_KINDS}
+    for it in items:
+        out[inconsistency_kind(it)] += 1
+    return out
+
+
 def feature_dirs(project):
     return [os.path.join(d, "features", project) for d in profile_dirs()]
 
@@ -316,7 +366,7 @@ def list_features(project):
                 f = load_feature(project, fn[:-5])
                 out.append({"name": f["name"], "title": f.get("title"), "status": f.get("status"),
                             "confirmed": len(f["confirmed"]), "config": len(f["config"]), "unconfirmed": len(f["unconfirmed"]),
-                            "test_points": f["test_point_basis"], "path": f["path"]})
+                            "conflicts": f["inconsistency_counts"]["conflict"], "test_points": f["test_point_basis"], "path": f["path"]})
             except Exception as e:  # noqa: BLE001
                 out.append({"name": fn[:-5], "error": str(e), "path": os.path.join(d, fn)})
     return out
@@ -612,17 +662,23 @@ def load_feature(project, name, version=None):
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
-            fields, by_basis = {}, {"confirmed": [], "config": [], "unconfirmed": []}
+            fields, by_basis, reference = {}, {"confirmed": [], "config": [], "unconfirmed": []}, []
             for k, v in raw.items():
                 if k in _FEATURE_META or k in _FEATURE_SPECIAL:
                     continue
+                kind = field_kind(k, v)
                 if isinstance(v, dict) and "value" in v and ("source" in v or "confirmed_by" in v):
                     basis = _field_basis(v)
-                    fields[k] = {**v, "basis": basis}
+                    fields[k] = {**v, "basis": basis, "kind": kind}
                 else:
                     basis = "plain"
-                    fields[k] = {"value": v, "basis": basis}
-                by_basis["unconfirmed" if basis == "plain" else basis].append(k)
+                    fields[k] = {"value": v, "basis": basis, "kind": kind}
+                if kind == "reference":
+                    reference.append(k)
+                elif kind == "expect" and not k.endswith("_doc"):
+                    by_basis["unconfirmed" if basis == "plain" else basis].append(k)
+            incs = inconsistency_list(fields)
+            incs = [{"kind": inconsistency_kind(x), "value": x} for x in incs]   # value 是原文（对象或字符串）
             points = []
             for tp in raw.get("test_points") or []:
                 if isinstance(tp, dict) and not tp.get("deprecated"):
@@ -632,6 +688,7 @@ def load_feature(project, name, version=None):
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
                     "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
+                    "reference": reference, "inconsistencies": incs, "inconsistency_counts": inconsistency_counts(incs),
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
                     "touches": raw.get("touches") or {},
                     "config_warnings": warnings, "rule": FEATURE_RULE,
