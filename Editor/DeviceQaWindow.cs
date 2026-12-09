@@ -231,7 +231,7 @@ namespace AutoTest.Editor
                     switch (st)
                     {
                         case SkillState.NotInstalled: cur = "未安装"; newer = true; break;
-                        case SkillState.Linked: cur = "链接到本地 device-qa（随 git pull 更新）"; canInstall = false; break;
+                        case SkillState.Linked: cur = "链接到本地 device-qa（随 git pull 更新，不走 GitHub 版本）"; canInstall = false; break;
                         case SkillState.Unknown: cur = "已存在（版本未知，可能是手动拷的）"; newer = true; break;
                         default: cur = stamp.version; newer = Versions.Compare(e.version, stamp.version) > 0; break;
                     }
@@ -239,13 +239,22 @@ namespace AutoTest.Editor
                     using (new EditorGUILayout.HorizontalScope())
                     {
                         EditorGUILayout.LabelField(new GUIContent(e.name, e.description), EditorStyles.boldLabel, GUILayout.Width(170));
-                        EditorGUILayout.LabelField(cur + "  →  最新 " + e.version, EditorStyles.wordWrappedLabel);
+                        var shown = st == SkillState.Linked ? cur + "  ·  GitHub 最新 " + e.version : newer ? cur + "  →  最新 " + e.version : cur + "（已是最新）";
+                        EditorGUILayout.LabelField(shown, EditorStyles.wordWrappedLabel);
                         var busy = _installing.Contains(e.name);
-                        using (new EditorGUI.DisabledScope(!canInstall || busy))
+                        if (st == SkillState.Linked)
                         {
-                            var label = busy ? "安装中…" : st == SkillState.NotInstalled ? "安装" : newer ? "更新" : "重装";
-                            if (GUILayout.Button(label, GUILayout.Width(64))) InstallSkill(e);
+                            using (new EditorGUI.DisabledScope(busy))
+                                if (GUILayout.Button(new GUIContent(busy ? "安装中…" : "改用 GitHub 版", "删掉这个链接（不动链接指向的 device-qa 仓库），换成从 GitHub 下载的副本，之后在这里点更新"), GUILayout.Width(100))
+                                    && EditorUtility.DisplayDialog("改用 GitHub 版", "删掉链接 " + e.name + "（只删链接本身，本地 device-qa 仓库不受影响），换成从 GitHub 下载的 " + e.version + "？", "改用", "取消"))
+                                    InstallSkill(e, true);
                         }
+                        else
+                            using (new EditorGUI.DisabledScope(!canInstall || busy))
+                            {
+                                var label = busy ? "安装中…" : st == SkillState.NotInstalled ? "安装" : newer ? "更新" : "重装";
+                                if (GUILayout.Button(label, GUILayout.Width(64))) InstallSkill(e);
+                            }
                     }
                 }
                 using (new EditorGUILayout.HorizontalScope())
@@ -259,10 +268,10 @@ namespace AutoTest.Editor
             }
         }
 
-        private void InstallSkill(SkillEntry e)
+        private void InstallSkill(SkillEntry e, bool replaceLink = false)
         {
             _installing.Add(e.name);
-            SkillInstaller.Install(_user, e, err =>
+            SkillInstaller.Install(_user, e, replaceLink, err =>
             {
                 _installing.Remove(e.name);
                 Say(err == null ? "skill " + e.name + " " + e.version + " 已安装。" : "skill " + e.name + "：" + err, err == null ? MessageType.Info : MessageType.Error);
