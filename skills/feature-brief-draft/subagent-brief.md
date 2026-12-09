@@ -26,16 +26,17 @@ python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "
 读配置表：直接 json.load 产物文件。GM 代码在 `<GM 代码位置>`；GM 调用写 `["分类", "成员名"]`，属性带值写第三项。
 
 ## 铁律（违反即返工）
-- 期望值（开启条件、数值、奖励、规则）**只能来自配置表或需求文档**；**移植功能**本项目没依据的先回原作核实（原作：`<原作项目 / 仓库路径 / 分支，没有就删掉>`），核实到写 `source: "port"`、`ref` 写原作出处，用例 `expect.from_port`；代码里的写法只写进 `impl_note` / 测试点 `note`，对应字段 `value: null, source: "code"`，测试点 `kind: "explore"`。
+- 期望值（开启条件、数值、奖励、规则）**按「配置表 → 原作 → 当前实现」取**（需求文档常是中间稿，最终以实现为准）：配置表有的写 `source: "config"`；**移植功能**本项目没依据的先回原作核实（原作：`<原作项目 / 仓库路径 / 分支，没有就删掉>`），核实到写 `source: "port"`、用例 `expect.from_port`；其余写 `source: "impl"`、`value` 写代码实际行为、`ref` 写 `文件:行`，用例 `expect.from_impl`。
+- 必须有人看一眼的标 `review: {reason, owner: planner|dev|qa, kind}`：疑似测试残留 / 临时写法（residue）、价格 / 计费点 / 概率 / 限购 / 奖励口径（money）、实现自相矛盾（self_conflict）、与原作不同（port_diff）、文档比实现新可能没做完（pending_req）。只列事实，不替人下结论。
 - **代码可以作为"怎么操作 / 怎么观察"的来源**：入口、界面节点名、GM 序列、探针反射表达式、日志关键字、埋点调用点。
 - `confirmed_by` 一律空字符串，`status` 一律 `"draft"`，版本情报写 `stage: "draft"`（定稿由单独的定稿任务做），`updated` 写 `<今天日期>`。
 - 按字段名猜的含义写"（含义待策划确认）"。
-- 需求 / 配置 / 代码三方不一致只报事实、不判对错，写进 `inconsistencies` 数组（每条：项、需求值+出处、配置值+出处、代码值+出处，外加 `kind`：conflict / stale_doc / config_unused / note，见 schema.md §4.3）。
+- 需求 / 配置 / 代码三方不一致只报事实、不判对错，写进 `inconsistencies` 数组（每条：项、需求值+出处、配置值+出处、代码值+出处，外加 `kind`：doc_outdated（文档早于实现，以实现为准）/ conflict（文档比实现新）/ impl_issue（实现自身问题）/ stale_doc / config_unused / note，见 schema.md §4.3）。
 - 不写项目禁词：`<竞品名 / 内部代号等，没有就删掉这条>`。
 
 ## 每份说明书必须有
 - `name`（与文件名相同，小写下划线）、`title`、`project`、`status`、`updated`、`doc`（一句话说明 + "由 AI 从配置表 / GM / 源码整理，待策划确认"）
-- `docs`：相关需求文档；找不到写"需求文档：未找到（待策划补链接）"
+- `docs`：相关需求文档；找不到写"需求文档：未找到"
 - `entry`：界面名 / 入口节点，注明"真机 ui_tree 核对"；GM 直开方式
 - 期望类字段（`open_condition`、`rules` 或更贴切的名字、`rewards` …）：按铁律分来源
 - `config_tables`：每张表 `{table, key_fields: {字段: 中文含义}}`；多语言表的 key 是行 id，写进 `rows` 或测试点 `where`，不要当字段

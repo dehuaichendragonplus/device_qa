@@ -574,6 +574,7 @@ class TestFeatureBrief(unittest.TestCase):
                        "tap_path": {"value": "Root/B", "source": "device"},
                        "inconsistencies": [{"item": "a", "kind": "conflict"}, {"item": "b", "kind": "stale_doc"},
                                            {"item": "c", "kind": "config_unused"}, {"item": "d", "kind": "note"},
+                                           {"item": "g", "kind": "impl_issue"}, {"item": "h", "kind": "doc_outdated"},
                                            {"item": "e"}, {"item": "f", "kind": "瞎写"}, "一句话"]}, f, ensure_ascii=False)
         b = P.load_feature("demo", "kinds")
         self.assertEqual(b["unconfirmed"], ["rules"])
@@ -581,12 +582,15 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertNotIn("inconsistencies", b["unconfirmed"] + b["reference"])
         self.assertEqual(b["fields"]["setup"]["kind"], "reference")
         # 没写 kind、写错的、字符串都按 conflict
-        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "stale_doc": 1, "config_unused": 1, "note": 1, "resolved": 0})
-        self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "value": "一句话", "resolved": False})
+        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "impl_issue": 1, "doc_outdated": 1, "stale_doc": 1, "config_unused": 1,
+                                                     "note": 1, "resolved": 0, "blocking": 5})
+        self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "owner": "planner", "value": "一句话", "resolved": False})
+        self.assertEqual(next(x for x in b["inconsistencies"] if x["kind"] == "impl_issue")["owner"], "dev")
+        self.assertEqual(P.open_items(b), 1 + 5)                                           # 待确认字段 + 阻塞类不一致（doc_outdated 不算）
         import console as C
         d = C.intel_project("demo")
         self.assertEqual([x["field"] for x in d["pending"] if x["feature"] == "kinds"], ["rules"])
-        self.assertEqual(len([x for x in d["inconsistencies"] if x["feature"] == "kinds"]), 7)
+        self.assertEqual(len([x for x in d["inconsistencies"] if x["feature"] == "kinds"]), 9)
         self.assertEqual({x["kind"] for x in d["inconsistencies"] if x["feature"] == "kinds"}, set(P.INCONSISTENCY_KINDS))
         import brief_report
         import contextlib
@@ -595,7 +599,8 @@ class TestFeatureBrief(unittest.TestCase):
             brief_report.main(["--project", "demo"])
         md = buf.getvalue()
         self.assertIn("| `kinds` | 分类 |", md)
-        self.assertIn("| 4（另 3 条已分流） |", md)
+        self.assertIn("| 5（另 4 条已分流） |", md)
+        self.assertIn("[实现存疑] g", md)
         self.assertIn("## 4. 已分流的不一致", md)
         self.assertIn("[说明书过期] `kinds` b", md)
 
@@ -700,6 +705,78 @@ class TestFeatureBrief(unittest.TestCase):
         a = next(r for r in d["requirements"] if r["name"] == "cf_a")
         self.assertEqual(len(a["resolved"]), 2)
         self.assertEqual({x["key"] for x in a["confirmed"]}, {"rules", "open_condition"})
+
+    def test_impl_basis_review_and_accept_impl(self):
+        """以实现为准：impl 字段 / 用例不进待确认；标了 review 的进，按 owner 分给策划 / 程序；「以实现为准」结案。"""
+        import profile as P
+        import confirm as CF
+        import jobs as J
+        vd = os.path.join(self.dir, "features", "demo", "versions", "7.7.0")
+        os.makedirs(vd, exist_ok=True)
+        with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "7.7.0", "requirements": [{"name": "im_a", "title": "甲", "owner": "策划 张三；程序 李四"}]}, f, ensure_ascii=False)
+        with open(os.path.join(vd, "im_a.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "im_a", "title": "甲", "stage": "draft",
+                       "rules": {"value": "每天 3 次", "source": "impl", "ref": "A.cs:10"},
+                       "cooldown": {"value": "冷却 1 秒", "source": "impl", "ref": "A.cs:20",
+                                    "review": {"reason": "像测试值", "owner": "dev", "kind": "residue"}},
+                       "price": {"value": "6 元", "source": "config", "ref": "tbshop.Price", "review": "计费口径"},
+                       "goal": {"value": "通关 50 关", "source": "requirement", "ref": "DEMO-9"},
+                       "legacy": {"value": None, "source": "impl", "ref": "A.cs:30"},
+                       "test_points": [{"id": "t1", "expect": {"value": "3 次", "from_impl": {"ref": "A.cs:10"}}},
+                                       {"id": "t2", "expect": {"from_field": "rules"}},
+                                       {"id": "t3", "expect": {"from_impl": "A.cs:40", "from_field": "goal"}},
+                                       {"id": "t4", "expect": {}}],
+                       "inconsistencies": [{"item": "次数", "requirement": "2 次", "code": {"value": "3 次", "ref": "A.cs:10"}, "kind": "conflict"},
+                                           {"item": "兜底", "code": "写死 5", "kind": "impl_issue"},
+                                           {"item": "旧文档", "kind": "doc_outdated"},
+                                           {"item": "没代码方", "requirement": "x", "kind": "conflict"}]}, f, ensure_ascii=False)
+        b = P.load_feature("demo", "im_a", "7.7.0")
+        self.assertEqual(b["fields"]["rules"]["basis"], "impl")
+        self.assertEqual(b["fields"]["legacy"]["basis"], "unconfirmed")                    # impl 没写值不算
+        self.assertEqual(sorted(b["impl"]), ["cooldown", "rules"])
+        self.assertEqual(sorted(b["review"]), ["cooldown", "price"])
+        self.assertEqual(sorted(b["unconfirmed"]), ["cooldown", "goal", "legacy", "price"])   # rules 以实现为准，不进
+        self.assertEqual({t["id"]: t["basis"] for t in b["test_points"]}, {"t1": "impl", "t2": "impl", "t3": "impl", "t4": "explore"})
+        self.assertEqual(b["test_point_basis"]["impl"], 3)
+        self.assertEqual(P.open_items(b), 4 + 3)
+        self.assertIn("basis=impl", b["rule"])
+        # 待确认清单：按 owner 分组
+        d = CF.items("demo", "7.7.0")
+        its = {x.get("key") or x.get("item"): x for x in d["requirements"][0]["items"]}
+        self.assertEqual(set(its), {"cooldown", "goal", "legacy", "price", "次数", "兜底", "没代码方"})
+        self.assertEqual((its["cooldown"]["owner"], its["cooldown"]["group"]), ("dev", "程序:李四"))
+        self.assertEqual((its["price"]["owner"], its["price"]["group"]), ("planner", "张三"))
+        self.assertEqual((its["兜底"]["owner"], its["兜底"]["kind"]), ("dev", "impl_issue"))
+        self.assertEqual({k: x["can_accept_impl"] for k, x in its.items()},
+                         {"cooldown": True, "goal": False, "legacy": False, "price": False, "次数": True, "兜底": True, "没代码方": False})
+        t = CF.text("demo", "7.7.0", group="程序:李四")
+        self.assertEqual(t["count"], 2)
+        self.assertTrue(t["text"].startswith(CF.MARKS[1]))
+        self.assertIn("请看一眼的原因：像测试值", t["text"])
+        self.assertIn("实现存疑：兜底", t["text"])
+        # 答复「以实现为准」
+        kinds = {x["code"]: x["type"] for x in its.values()}
+        p = CF.parse(f"{its['cooldown']['code']} 以实现为准\n{its['次数']['code']} 以实现为准\n{its['goal']['code']} 按现在的效果", kinds)
+        self.assertEqual([(a["action"], a.get("choice"), a.get("note")) for a in p],
+                         [("confirm", None, "以实现为准"), ("choose", "code", None), ("confirm", None, "以实现为准")])
+        r = CF.apply("demo", "7.7.0", [{**p[2], "by": "张三"}])                              # goal 取自需求，不能「以实现为准」
+        self.assertEqual((r["applied"], r["skipped"][0]["code"]), ([], its["goal"]["code"]))
+        # 批量：只处理有代码一方的 conflict；review 字段、impl_issue 不动
+        r = CF.accept_impl("demo", "7.7.0", by="QA甲")
+        self.assertEqual([x["code"] for x in r["applied"]], [its["次数"]["code"]])
+        self.assertEqual([x["code"] for x in r["skipped"]], [its["没代码方"]["code"]])
+        # 单条：review 字段和 impl_issue 可以
+        r = CF.accept_impl("demo", "7.7.0", [its["cooldown"]["code"], its["兜底"]["code"]], by="李四")
+        self.assertEqual(len(r["applied"]), 2)
+        b = P.load_feature("demo", "im_a", "7.7.0")
+        self.assertEqual((b["fields"]["cooldown"]["basis"], b["fields"]["cooldown"]["confirm_note"]), ("confirmed", "以实现为准"))
+        self.assertNotIn("cooldown", b["unconfirmed"])
+        self.assertEqual(b["inconsistency_counts"]["blocking"], 1)
+        self.assertEqual(P.open_items(b), 3 + 1)                                           # goal、legacy、price + 没代码方
+        with self.assertRaises(J.JobError) as e:
+            J.create("demo", "7.7.0", [{"feature": "im_a"}], kind="finalize")
+        self.assertIn("不一致 1", str(e.exception))
 
     def test_brief_report(self):
         import brief_report

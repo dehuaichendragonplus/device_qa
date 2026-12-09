@@ -728,17 +728,21 @@ function regressOfCard(r){
 }
 
 /* ======================================================== 功能库（基础说明书） */
-const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], port:["原作核实","#5b8def","移植功能回原作核实过，判「与原作一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
-// 不一致分类：只有 conflict 交策划、计入红色「不一致」；其余各有去处（与 profile.py INCONSISTENCY_KINDS 一致）
-const INC_KIND = {conflict:["需策划定夺","bad","需求 / 配置 / 代码说法不同或需求没定"], stale_doc:["说明书过期","gray","device-qa 自己的老说明书 / app_map 口径过期，用例测通后随基础说明书合入更新"],
+const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], port:["原作核实","#5b8def","移植功能回原作核实过，判「与原作一致 / 不一致」"], impl:["实现基线","#6aa5ef","以当前实现为准（代码出处），判「与实现一致 / 不一致」，是回归口径、不证明需求对"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
+// 不一致分类：阻塞类（conflict 交策划、impl_issue 交程序）计入红色「不一致」、阻塞定稿；其余各有去处（与 profile.py INCONSISTENCY_KINDS 一致）
+const INC_KIND = {conflict:["需策划定夺","bad","文档 / 工单比实现新（可能没做完）、工单问题没答复、与原作不同又没说明要改"],
+  impl_issue:["实现存疑","bad","实现自相矛盾、疑似测试残留 / 临时写法、配置填了代码又写死兜底，交程序确认"],
+  doc_outdated:["文档过时","gray","文档 / 工单早于实现的改动，以实现为准，仅备注两边说法"], stale_doc:["说明书过期","gray","device-qa 自己的老说明书 / app_map 口径过期，用例测通后随基础说明书合入更新"],
   config_unused:["配置冗余","gray","配置表有、代码不读或数据形态异常，交程序确认是否清理"], note:["备注","gray","三方其实一致，或只是配置表没有对应字段，仅作背景"]};
 const incKindOf = x => INC_KIND[x.kind] ? x.kind : "conflict";
+const INC_BLOCK = new Set(["conflict", "impl_issue"]), incBlocking = x => INC_BLOCK.has(incKindOf(x));
+const OWNER_CN = {planner:"策划", dev:"程序", qa:"QA"};
 function incOtherPill(counts, small){
-  const ks = Object.keys(INC_KIND).filter(k => k !== "conflict" && (counts || {})[k]); if(!ks.length) return "";
+  const ks = Object.keys(INC_KIND).filter(k => !INC_BLOCK.has(k) && (counts || {})[k]); if(!ks.length) return "";
   const n = ks.reduce((a, k) => a + counts[k], 0);
-  return `<span class="pill gray"${small ? ' style="font-size:11px"' : ""} title="不交策划，已分流：${ks.map(k => `${INC_KIND[k][0]} ${counts[k]}（${INC_KIND[k][2]}）`).join("\n")}">已分流 ${n}</span>`;
+  return `<span class="pill gray"${small ? ' style="font-size:11px"' : ""} title="不阻塞定稿，已分流：${ks.map(k => `${INC_KIND[k][0]} ${counts[k]}（${INC_KIND[k][2]}）`).join("\n")}">已分流 ${n}</span>`;
 }
-const FBASIS = {confirmed:["已确认","ok"], config:["配置表","pill"], unconfirmed:["待确认","warn"], plain:["未标来源","warn"]};
+const FBASIS = {confirmed:["已确认","ok"], config:["配置表","pill"], port:["原作核实","pill"], impl:["实现基线","pill"], unconfirmed:["待确认","warn"], plain:["未标来源","warn"]};
 const FIELD_NAMES = {docs:"需求来源", entry:"入口", switch_source:"开关来源", open_condition:"开启条件", rules:"规则", rewards:"奖励", group_rule:"分组规则",
   config_tables:"配置表", server_config_fields:"服务端配置字段", setup:"造数步骤（GM / 改时间）", probes:"数值探针", observe_logs:"日志关键字", bi:"BI 埋点",
   known_limits:"已知限制", inconsistencies:"需求 / 配置 / 表现不一致", states:"状态", screens:"界面", hall_entries:"大厅入口", gm_categories:"GM 分类",
@@ -766,16 +770,16 @@ function basisBar(b, h=10){
 }
 function renderIntel(){
   const d = IN.data, t = d.totals;
-  const incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict" && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
+  const incBy = {}; d.inconsistencies.filter(x => incBlocking(x) && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
   const penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1);
   const nConf = Object.values(incBy).reduce((a, x) => a + x, 0), nOther = d.inconsistencies.length - nConf;
   const covRate = t.test_points ? t.tested / t.test_points : null;
   $("#inBody").innerHTML = `
     <div class="kpis">
       <div class="kpi"><div class="l">功能说明书</div><div class="v">${t.features}</div><div class="s">含全局导航 app_map</div></div>
-      <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div>${basisBar(t.basis, 6)}</div>
+      <div class="kpi"><div class="l">测试点</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 实现 ${t.basis.impl || 0} · 探索 ${t.basis.explore || 0}</div>${basisBar(t.basis, 6)}</div>
       <div class="kpi"><div class="l">测试覆盖</div><div class="v">${pct(covRate)}</div><div class="s">已测 ${t.tested} / ${t.test_points}</div>${t.test_points ? `<div class="sbar" style="height:6px">${VORDER.filter(v => t.last[v]).map(v => `<span style="width:${t.last[v] / t.test_points * 100}%;background:${vcol(v)}"></span>`).join("")}</div>` : ""}</div>
-      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${d.pending.length || nConf ? "color:var(--warn)" : ""}">${d.pending.length + nConf}</div><div class="s">期望字段 ${d.pending.length} · 不一致 ${nConf}${nOther ? ` · 另 ${nOther} 条已分流` : ""}</div></div>
+      <div class="kpi"><div class="l">待确认</div><div class="v" style="${d.pending.length || nConf ? "color:var(--warn)" : ""}">${d.pending.length + nConf}</div><div class="s">期望字段 ${d.pending.length} · 不一致 ${nConf}${nOther ? ` · 另 ${nOther} 条已分流` : ""}</div></div>
     </div>
     <div class="card"><div class="subtabs" id="inTabs"></div>
       <div class="row" id="inTools"></div><div id="inList"></div></div>`;
@@ -783,8 +787,8 @@ function renderIntel(){
 }
 function renderIntelTab(incBy, penBy){
   const d = IN.data;
-  if(!incBy){ incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict" && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
-  const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.filter(x => incKindOf(x) === "conflict").length}${d.inconsistencies.some(x => incKindOf(x) !== "conflict") ? ` + 已分流 ${d.inconsistencies.filter(x => incKindOf(x) !== "conflict").length}` : ""}）`], ["map", "导航地图"]];
+  if(!incBy){ incBy = {}; d.inconsistencies.filter(x => incBlocking(x) && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
+  const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.filter(incBlocking).length}${d.inconsistencies.some(x => !incBlocking(x)) ? ` + 已分流 ${d.inconsistencies.filter(x => !incBlocking(x)).length}` : ""}）`], ["map", "导航地图"]];
   $("#inTabs").innerHTML = tabs.map(([k, n]) => `<button class="${k === IN.tab ? "on" : ""}" onclick="IN.tab='${k}';renderIntelTab()">${n}</button>`).join("");
   $("#inTools").innerHTML = IN.tab === "map" ? "" : `<input type="text" id="inQ" class="grow" placeholder="搜索功能名、标题、字段、内容…" value="${esc(IN.q)}" oninput="IN.q=this.value;renderIntelTab()">` +
     (IN.tab === "features" ? `<select onchange="IN.only=this.value;renderIntelTab()"><option value="">全部功能</option><option value="untested" ${IN.only === "untested" ? "selected" : ""}>还有没测的</option><option value="problem" ${IN.only === "problem" ? "selected" : ""}>测出了问题</option><option value="incons" ${IN.only === "incons" ? "selected" : ""}>有不一致</option></select>` : "") +
@@ -797,7 +801,7 @@ function renderIntelTab(incBy, penBy){
     if(IN.only === "problem") fs = fs.filter(f => f.coverage && PROBLEM.some(v => f.coverage.last[v]));
     if(IN.only === "incons") fs = fs.filter(f => incBy[f.name]);
     L.innerHTML = fs.length ? `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${fs.map(f => {
-      const bTip = `已确认 ${f.tp_basis.confirmed || 0} · 配置表 ${f.tp_basis.config || 0} · 探索 ${f.tp_basis.explore || 0}`;
+      const bTip = `已确认 ${f.tp_basis.confirmed || 0} · 配置表 ${f.tp_basis.config || 0} · 实现 ${f.tp_basis.impl || 0} · 探索 ${f.tp_basis.explore || 0}`;
       return f.error ? `<div class="card"><b>${esc(f.name)}</b><div style="color:var(--bad)">${esc(f.error)}</div></div>` : `
       <div class="card" style="cursor:pointer" onclick="location.hash='#intel/${encodeURIComponent(IN.project)}/${encodeURIComponent(f.name)}'">
         <div class="row" style="margin:0 0 4px"><b style="flex:1">${esc(f.title || f.name)}</b><span class="pill ${f.status === "confirmed" ? "ok" : "gray"}">${esc(f.status || "草稿")}</span></div>
@@ -1416,7 +1420,7 @@ function vtMoreMenu(anchor){
   const items = [];
   if(missing.length) items.push({label: `批量生成缺失情报（${missing.length}）`, onclick: () => vtBatchBriefJob(missing)});
   if(refresh.length) items.push({label: `刷新沿用情报（${refresh.length}）`, title: "本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针", onclick: () => vtRefreshJob(refresh)});
-  items.push({label: "待策划确认（发给策划 / 回写）", onclick: () => vtConfirm()});
+  items.push({label: "待确认（发给策划 / 程序、回写）", onclick: () => vtConfirm()});
   if(d.requirements.some(q => q.brief === "version")) items.push({label: "基础情报更新进度", onclick: () => vtMerge()});
   if(items.length) items.push("-");
   items.push({label: "编辑版本清单", onclick: () => versionEdit()});
@@ -1460,10 +1464,10 @@ function renderVersion(){
     ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}`;
   $("#vtKpisBox").innerHTML = `
     <div class="kpi"><div class="l">需求</div><div class="v">${t.requirements}</div><div class="s">${t.missing ? `<span style="color:var(--warn)">${t.missing} 个待生成情报</span>` : "情报齐全"}</div></div>
-    <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
+    <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 实现 ${t.basis.impl || 0} · 探索 ${t.basis.explore || 0}</div></div>
     <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
     <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划、回写确认"><div class="l">待策划确认 →</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && k !== "conflict").reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
+    <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划 / 程序、回写确认"><div class="l">待确认 →</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && !INC_BLOCK.has(k)).reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
   $("#vtSelAll").checked = !!(nsel && nsel === all.length);
   $("#vtSelInfo").innerHTML = `已选 <b>${nsel}</b> / ${all.length} 个用例${nsel ? `（${d.requirements.filter(q => q.test_points.some(x => VT.sel.has(vtKey(q.name, x.id)))).length} 个需求）` : ""}`;
   $("#vtBtnQueue").disabled = !nsel;
@@ -1486,7 +1490,7 @@ function vtReqCard(q){
   const last = {}; let tested = 0; tps.forEach(t => { if(t.last){ tested++; last[t.last.verdict] = (last[t.last.verdict] || 0) + 1; } });
   const basis = {}; tps.forEach(t => basis[t.basis] = (basis[t.basis] || 0) + 1);
   const open = VT.open.has(q.name), bj = vtBusy(q.name);
-  const bTip = `用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 探索 ${basis.explore || 0}`;
+  const bTip = `用例依据：已确认 ${basis.confirmed || 0} · 配置表 ${basis.config || 0} · 实现 ${basis.impl || 0} · 探索 ${basis.explore || 0}`;
   return `<div class="card">
     <div class="row" style="margin:0;align-items:flex-start">
       <input type="checkbox" style="margin-top:4px" ${tps.length ? "" : "disabled"} ${ns && ns === keys.length ? "checked" : ""} onchange="vtSelReq(${jsq(q.name)}, this.checked)" title="选这个需求的全部用例">
@@ -1498,10 +1502,10 @@ function vtReqCard(q){
         <div class="row" style="margin:6px 0 2px;gap:10px" title="${bTip}">
           <span class="hint" style="white-space:nowrap">已测 ${tested} / ${tps.length}${last.fail ? ` · <b style="color:var(--v-fail)">失败 ${last.fail}</b>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</span>
           <span style="flex:1;min-width:100px;max-width:260px">${stackBar(last, tps.length, 8)}</span>
-          <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0}${basis.port ? ` · 原作 ${basis.port}` : ""} · 探索 ${basis.explore || 0}</span>
+          <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0}${basis.port ? ` · 原作 ${basis.port}` : ""}${basis.impl ? ` · 实现 ${basis.impl}` : ""} · 探索 ${basis.explore || 0}</span>
           ${q.stage === "draft" ? `<span class="pill warn" style="font-size:11px" title="情报还在收集阶段：待确认项清零后点「定稿」出最终版的情报和用例；草稿阶段默认不能建测试任务">草稿${q.open_items ? `（待确认 ${q.open_items}）` : "（可定稿）"}</span>` : q.stage === "final" ? `<span class="pill ok" style="font-size:11px" title="待确认项已清零，情报和用例已定稿">已定稿</span>` : ""}
-          ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待策划确认的期望字段：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
-          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => x.kind === "conflict").map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
+          ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待确认的期望字段（没依据的 + 标了「请看一眼」的）：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
+          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => INC_BLOCK.has(x.kind) && !x.resolved).map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
           ${incOtherPill(q.inconsistency_counts, true)}
         </div>`}
       </div>
@@ -1648,7 +1652,7 @@ async function vtMerge(){
     <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
 }
 
-/* ---------- 待策划确认：查看 → 发给策划（复制 / Jira 评论）→ 拉答复 → 回写情报（confirm.py） */
+/* ---------- 待确认：查看 → 发给策划 / 程序（复制 / Jira 待确认单）→ 拉答复 → 回写情报（confirm.py）；说不清原需求的「以实现为准」结案 */
 const CF = {data: null, answers: null, paste: ""};
 const cfBy = () => ($("#cfBy")?.value || localStorage.getItem("dqa.confirmer") || "").trim();
 async function vtConfirm(){
@@ -1656,32 +1660,37 @@ async function vtConfirm(){
   const r = await GET(`/api/confirm?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
   CF.data = r;
   const reqs = r.requirements.filter(q => q.items.length || q.resolved.length || q.confirmed.length);
-  const pend = r.requirements.filter(q => q.items.length), newT = pend.filter(q => !q.ticket), oldT = [...new Set(pend.filter(q => q.ticket).map(q => q.ticket))];
+  const allItems = r.requirements.flatMap(q => q.items), pend = r.requirements.filter(q => q.items.length), newT = allItems.filter(x => !x.ticket);
+  const bulkN = allItems.filter(x => x.type !== "field" && x.kind === "conflict" && x.can_accept_impl).length;
+  const ownerPill = x => `<span class="pill ${x.owner === "dev" ? "gray" : "warn"}" style="font-size:11px">交${esc(OWNER_CN[x.owner] || "策划")}</span>`;
+  const implBtn = x => x.can_accept_impl ? `<button onclick="cfAcceptImpl([${jsq(x.code)}])" title="说不清原需求、现在游戏里的效果就是想要的：字段按当前实现确认 / 不一致以代码为准">以实现为准</button>` : "";
   const fieldRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
-      <td><div><b>期望字段「${esc(FIELD_NAMES[x.key] || x.key)}」</b><span class="subid">　${esc(x.key)}</span></div>
-        <div class="wrapcell">${x.value == null || x.value === "" ? '<span class="hint">（需求没写，请策划给出）</span>' : renderVal(x.value)}</div>
+      <td><div><b>期望字段「${esc(FIELD_NAMES[x.key] || x.key)}」</b><span class="subid">　${esc(x.key)}</span> ${ownerPill(x)}</div>
+        ${x.review && x.review.reason ? `<div class="hint wrapcell" style="color:var(--warn)">请看一眼：${esc(x.review.reason)}</div>` : ""}
+        <div class="wrapcell">${x.value == null || x.value === "" ? '<span class="hint">（需求没写，请给出）</span>' : (x.source === "impl" || x.source === "code" ? '<span class="hint">当前实现：</span>' : "") + renderVal(x.value)}</div>
         ${x.ref ? `<div class="hint">出处：${linkify(x.ref)}</div>` : ""}${x.impl_note ? `<div class="hint wrapcell">代码里：${esc(typeof x.impl_note === "string" ? x.impl_note : JSON.stringify(x.impl_note))}</div>` : ""}</td>
-      <td style="width:260px"><div class="row" style="margin:0;gap:6px"><button class="primary" onclick="cfApply([{code:${jsq(x.code)},action:'confirm'}])">确认</button>
+      <td style="width:300px"><div class="row" style="margin:0;gap:6px;flex-wrap:wrap"><button class="primary" onclick="cfApply([{code:${jsq(x.code)},action:'confirm'}])">确认</button>${implBtn(x)}
         <input type="text" id="cfv_${x.code}" placeholder="写错了？填正确写法" style="flex:1;min-width:0"><button onclick="cfChange(${jsq(x.code)})">改为</button></div></td></tr>`;
   const sides = x => [["需求", x.requirement], ["配置", x.config], ["代码", x.code_side]].filter(([, v]) => v).map(([l, v]) => `<div class="hint wrapcell"><b>${l}</b>：${esc(v)}</div>`).join("");
   const incRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
-      <td><div><b>不一致：${esc(typeof x.item === "string" ? x.item : JSON.stringify(x.item))}</b></div>${sides(x)}</td>
-      <td style="width:260px"><div class="row" style="margin:0;gap:6px"><select id="cfc_${x.code}">${Object.entries(r.choices).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
+      <td><div><b>${x.kind === "impl_issue" ? "实现存疑" : "不一致"}：${esc(typeof x.item === "string" ? x.item : JSON.stringify(x.item))}</b> ${ownerPill(x)}</div>${sides(x)}${x.note ? `<div class="hint wrapcell">${esc(x.note)}</div>` : ""}</td>
+      <td style="width:300px"><div class="row" style="margin:0;gap:6px;flex-wrap:wrap">${implBtn(x)}<select id="cfc_${x.code}">${Object.entries(r.choices).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
         <input type="text" id="cfn_${x.code}" placeholder="说明（可选）" style="flex:1;min-width:0"><button class="primary" onclick="cfChoose(${jsq(x.code)})">定夺</button></div></td></tr>`;
   const done = q => q.resolved.length || q.confirmed.length ? `<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">已确认 / 已定夺 ${q.resolved.length + q.confirmed.length} 项</summary>
       ${q.confirmed.map(c => `<div class="hint">✓ 字段「${esc(FIELD_NAMES[c.key] || c.key)}」　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}
       ${q.resolved.map(c => `<div class="hint">✓ ${esc(typeof c.item === "string" ? c.item : JSON.stringify(c.item))}：${esc(r.choices[c.choice] || c.choice)}${c.note ? "（" + esc(c.note) + "）" : ""}　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}</details>` : "";
   const card = q => `<div class="card" style="margin-bottom:10px"><h2>${esc(q.title || q.name)}<span class="subid">　${esc(q.name)}</span>
       ${q.items.length ? `<span class="pill warn">待确认 ${q.items.length}</span>` : `<span class="pill ok">已全部确认</span>`}
-      ${q.ticket ? `<span class="pill gray" title="本版本单独提的待确认单">确认单 ${jiraA(q.ticket)} · ${fmtT((r.tickets[q.ticket] || {}).t)}</span>` : q.items.length ? `<span class="pill gray">未提确认单</span>` : ""}${q.jira ? `<span class="hint">需求单 ${jiraA(q.jira)}</span>` : ""}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}</h2>
+      ${(q.tickets || []).length ? q.tickets.map(k => `<span class="pill gray" title="本版本单独提的待确认单">${esc(OWNER_CN[(r.tickets[k] || {}).role] || "")}确认单 ${jiraA(k)} · ${fmtT((r.tickets[k] || {}).t)}</span>`).join("") : q.items.length ? `<span class="pill gray">未提确认单</span>` : ""}${q.jira ? `<span class="hint">需求单 ${jiraA(q.jira)}</span>` : ""}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}${q.dev ? `<span class="hint">程序 ${esc(q.dev)}</span>` : ""}</h2>
       ${q.items.length ? `<table>${q.items.map(x => x.type === "field" ? fieldRow(q, x) : incRow(q, x)).join("")}</table>` : ""}${done(q)}</div>`;
-  openDrawer(`待策划确认：${VT.project} ${VT.version}`, `
+  openDrawer(`待确认：${VT.project} ${VT.version}`, `
     <div class="row" style="margin:0 0 8px;flex-wrap:wrap;gap:8px">
       <span class="pill ${r.total ? "warn" : "ok"}">待确认 ${r.total} 项</span>
-      <label class="hint">确认人 <input type="text" id="cfBy" value="${esc(localStorage.getItem("dqa.confirmer") || "")}" placeholder="策划姓名" style="width:110px" onchange="localStorage.setItem('dqa.confirmer', this.value.trim())"></label>
+      <label class="hint">确认人 <input type="text" id="cfBy" value="${esc(localStorage.getItem("dqa.confirmer") || "")}" placeholder="策划 / 程序姓名" style="width:110px" onchange="localStorage.setItem('dqa.confirmer', this.value.trim())"></label>
       <span style="flex:1"></span>
-      <button onclick="cfCopy()" ${r.total ? "" : "disabled"}>复制给策划</button>
-      ${pend.length ? `<button onclick="cfSend()" title="按策划每人一张新的 Jira 待确认单（指派给策划、关联需求工单），不在需求工单里评论；已提过的在确认单上追加当前待确认项">${newT.length ? "提 Jira 待确认单" : "更新 Jira 待确认单"}</button>` : ""}
+      ${bulkN ? `<button onclick="cfAcceptImpl(null)" title="把 ${bulkN} 条「文档 / 工单 vs 实现」的不一致一次以代码（实现）为准定夺；标了「请看一眼」的字段和实现存疑不在内，要逐条处理">不一致全部以实现为准（${bulkN}）</button>` : ""}
+      <button onclick="cfCopy()" ${r.total ? "" : "disabled"}>复制确认单</button>
+      ${pend.length ? `<button onclick="cfSend()" title="按负责人（策划 / 程序）每人一张新的 Jira 待确认单（指派给本人、关联需求工单），不在需求工单里评论；已提过的在确认单上追加当前待确认项">${newT.length ? "提 Jira 待确认单" : "更新 Jira 待确认单"}</button>` : ""}
       ${r.total && Object.keys(r.sent).length ? `<button class="primary" onclick="cfAiJob()" title="AI 自己去 ${esc(Object.keys(r.sent).join("、"))} 拉策划的回复（格式不限，下面粘贴的也一起读），只回写策划明确表态的，拿不准的留给你">让 AI 读 Jira 回复并回写</button>` : ""}
       ${helpBtn("① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，顶部填确认人。② 提 Jira 待确认单：按策划每人一张新单（指派给策划、关联需求工单），不在需求工单里评论；再点一次在确认单上追加当前还待确认的。③ 复制给策划：贴到飞书 / 微信。发到 Jira 的，策划在 Jira 回复后直接点「让 AI 读 Jira 回复并回写」，不用粘贴；飞书 / 微信里的回复贴进「粘贴答复」再点「让 AI 回写」。AI 读懂回复（格式不限），只回写策划明确表态的，拿不准的写进任务总结交给你；按编号写的回复也可以自己点「按编号解析」核对后回写。回写进情报文件（字段填 confirmed_by，不一致记 resolution，都留策划原话），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
     </div>
@@ -1690,7 +1699,7 @@ async function vtConfirm(){
       <textarea id="cfPaste" rows="5" style="width:100%;margin-top:6px" oninput="CF.paste=this.value" placeholder="邓豪：Q1 确认；无尽礼包循环段以表为准；推送窗口改成 60 分钟&#10;（按编号写的可以点「按编号解析」直接回写；自由格式的点顶部「让 AI 回写」）">${esc(CF.paste || "")}</textarea>
       <div class="row" style="margin:6px 0 0"><button onclick="cfParsePaste()">按编号解析</button><button class="primary" onclick="cfAiJob()" title="AI 读懂粘贴的答复（发过 Jira 的也会一起拉 Jira 回复）后回写">让 AI 回写</button></div></details>
     <div id="cfAnswers"></div>
-    ${reqs.map(card).join("") || `<div class="empty">这个版本没有待策划确认的项</div>`}
+    ${reqs.map(card).join("") || `<div class="empty">这个版本没有待确认的项</div>`}
     <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
   if(CF.answers) cfRenderAnswers();
 }
@@ -1713,6 +1722,15 @@ async function cfAiJob(){
   else toast(`已让 AI 回写策划答复（${sent.length ? "Jira " + esc(sent.join("、")) : ""}${sent.length && paste ? " + " : ""}${paste ? "粘贴的答复" : ""}），<a href="${href}">查看任务 →</a>；完成后刷新这里看结果`, "ok", 8000);
   CF.paste = "";
 }
+async function cfAcceptImpl(codes){
+  const by = cfBy();
+  if(!by){ toast("先在顶部填确认人（拍板「以实现为准」的人）", "bad"); $("#cfBy")?.focus(); return; }
+  if(!codes && !confirm("把所有「文档 / 工单 vs 实现」的不一致以代码（实现）为准定夺？\n标了「请看一眼」的字段和实现存疑不在内。")) return;
+  const r = await POST("/api/confirm/accept_impl", {project: VT.project, version: VT.version, codes, by}); if(!r.ok) return;
+  const sk = r.skipped || [];
+  toast(`以实现为准：已回写 ${r.applied.length} 项` + (sk.length ? `<br>未回写 ${sk.length} 项：${sk.map(x => esc(x.code + " " + x.reason)).join("；")}` : ""), sk.length ? "bad" : "ok", sk.length ? 9000 : 4000);
+  await vtConfirm(); loadVersion();
+}
 function cfChange(code){ const v = $("#cfv_" + code).value.trim(); if(!v){ toast("先填正确写法", "bad"); return; } cfApply([{code, action: "change", value: v}]); }
 function cfChoose(code){ cfApply([{code, action: "choose", choice: $("#cfc_" + code).value, note: $("#cfn_" + code).value.trim()}]); }
 async function cfCopy(){
@@ -1720,12 +1738,15 @@ async function cfCopy(){
   await navigator.clipboard.writeText(r.text); toast(`已复制 ${r.count} 项确认单，贴给策划；策划按编号回复后贴回「粘贴答复」`, "ok", 6000);
 }
 async function cfSend(){
-  const pend = CF.data.requirements.filter(q => q.items.length), by = {};
-  pend.forEach(q => { const k = q.planner || "（未填策划）"; (by[k] = by[k] || {n: 0, ticket: q.ticket, reqs: []}).n += q.items.length; by[k].reqs.push(q.title || q.name); });
-  const lines = Object.entries(by).map(([who, g]) => g.ticket ? `${who}：在确认单 ${g.ticket} 上追加 ${g.n} 项` : `${who}：新建确认单（${g.reqs.join("、")}，${g.n} 项）`);
+  const by = {};
+  CF.data.requirements.forEach(q => q.items.forEach(x => {
+    const role = OWNER_CN[x.owner] || "策划", who = x.owner === "dev" ? (q.dev || "") : x.owner === "qa" ? "" : (q.planner || "");
+    const k = `${role} ${who || "（未填）"}`, g = by[k] = by[k] || {n: 0, ticket: x.ticket, reqs: new Set()};
+    g.n++; g.reqs.add(q.title || q.name); }));
+  const lines = Object.entries(by).map(([who, g]) => g.ticket ? `${who}：在确认单 ${g.ticket} 上追加 ${g.n} 项` : `${who}：新建确认单（${[...g.reqs].join("、")}，${g.n} 项）`);
   if(!confirm(`在 Jira 提待确认单（不在需求工单里评论）：\n${lines.join("\n")}\n\n确定？`)) return;
   const r = await POST("/api/confirm/send", {project: VT.project, version: VT.version}); if(!r.ok) return;
-  toast(r.sent.map(x => `${x.created ? "已提" : "已更新"} ${esc(x.jira)}（${x.count} 项${x.assignee ? "，指派 " + esc(x.assignee) : x.planner ? "，没找到策划 " + esc(x.planner) + " 的 Jira 账户，未指派" : ""}）${x.link_errors ? "；关联需求单失败：" + esc(x.link_errors.join("；")) : ""}`).join("<br>"), "ok", 8000);
+  toast(r.sent.map(x => `${x.created ? "已提" : "已更新"} ${esc(x.jira)}（${x.count} 项${x.assignee ? "，指派 " + esc(x.assignee) : x.person ? "，没找到 " + esc(x.person) + " 的 Jira 账户，未指派" : ""}）${x.link_errors ? "；关联需求单失败：" + esc(x.link_errors.join("；")) : ""}`).join("<br>"), "ok", 8000);
   vtConfirm();
 }
 async function cfPull(){
@@ -1851,7 +1872,7 @@ async function showVtFeature(){
       <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((last.pass || 0) / judged) : "—"}</div><div class="s">按每个用例最新结论</div></div>
       <div class="kpi"><div class="l">问题</div><div class="v" style="${(last.fail || last.mismatch) ? "color:var(--v-fail)" : ""}">${(last.fail || 0) + (last.mismatch || 0) + (last.blocked || 0)}</div><div class="s">失败 ${last.fail || 0} · 不一致 ${last.mismatch || 0} · 受阻 ${last.blocked || 0}</div></div>
       <div class="kpi"><div class="l">测试记录</div><div class="v">${st.total}</div><div class="s">本版本这个需求的全部结论（含重测）</div></div>
-      <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${(br.unconfirmed || []).length ? "color:var(--warn)" : ""}">${(br.unconfirmed || []).length}</div><div class="s">字段的期望还没人确认</div></div>
+      <div class="kpi"><div class="l">待确认</div><div class="v" style="${(br.unconfirmed || []).length ? "color:var(--warn)" : ""}">${(br.unconfirmed || []).length}</div><div class="s">没依据或要人看一眼的期望字段（以实现为准的不算）</div></div>
     </div>
     <div class="card" style="margin-bottom:12px"><h2>测试用例<span class="hint">（点一行看这个用例的全部测试数据和报告）</span><span class="sp"></span>${legendHtml()}</h2>
       ${tps.length ? `<table><tr><th>用例</th><th>依据</th><th>期望</th><th>最近结论（本版本）</th><th>历次</th></tr>${tps.map((t, i) => { const c = t.coverage || {}, [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];

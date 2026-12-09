@@ -1,14 +1,16 @@
-"""策划确认闭环：版本的待确认清单 → 发给策划（单独提一张 Jira 待确认单 / 复制文本）→ 拉策划答复 → 回写情报。
+"""确认闭环：版本的待确认清单 → 发给策划 / 程序（按人单独提 Jira 待确认单 / 复制文本）→ 拉答复 → 回写情报。
 
-待确认的两类东西（与控制台「待策划确认」同一口径）：
-  - 期望类字段没有确认人（profile.field_kind == expect 且 basis 不是 confirmed / config）；
-  - 分类为 conflict、还没定夺的不一致。
+待确认的两类东西（与控制台「待确认」同一口径，profile.open_items）：
+  - 期望类字段：没有任何依据（basis=unconfirmed / plain），或标了 review（测试残留、钱 / 奖励口径等）还没人确认；
+  - 阻塞类不一致（conflict 交策划、impl_issue 交程序），还没定夺。
+以实现为准（basis=impl）的字段不进清单。每项带 owner（planner / dev / qa），按「角色 + 人」分组提单。
 每一项有一个本版本内稳定的编号 Q1、Q2…（存在本机 <state>/confirm/<项目>/<版本>.json，重发、重新导出编号不变），
 策划按编号逐行回复：
   Q1 确认              字段写得对
   Q1 改为 <正确写法>    字段写得不对，以这句为准
   Q5 需求 / 配置 / 代码  不一致以哪一方为准（后面可以接说明）
   Q5 其他 <说明>        都不对 / 另有安排
+  Q1 以实现为准          字段按当前实现确认；不一致以代码为准（策划 / 程序说不清需求时的默认结案方式）
 回写（apply）：字段写 confirmed_by / confirmed_at（改为时同时改 value，source=requirement，ref 记确认人和日期）；
 不一致写 resolution {choice, by, at, note}，原文保留，已定夺的不再计数。写回时保留原文件格式（只改动变化的行）。
 """
@@ -22,8 +24,11 @@ import profile as P
 import basemerge as BM
 
 MARK = "【device-qa 待策划确认】"
+MARKS = (MARK, "【device-qa 待程序确认】", "【device-qa 待确认】")
+ROLE_CN = {"planner": "策划", "dev": "程序", "qa": "QA"}
 CONFIRM_ISSUE_TYPE = "任务"   # 待确认单统一用「任务」类型
-CHOICES = {"requirement": "以需求为准", "config": "以配置为准", "code": "以代码为准", "other": "其他"}
+CHOICES = {"requirement": "以需求为准", "config": "以配置为准", "code": "以代码（实现）为准", "other": "其他"}
+IMPL_NOTE = "以实现为准"
 FIELD_CN = {"rules": "规则", "open_condition": "开启条件", "rewards": "奖励", "purchase": "购买", "progress_rule": "进度规则",
             "close_condition": "结束条件", "price": "价格", "limits": "限购"}
 _KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")
@@ -94,10 +99,31 @@ def jira_keys(text):
     return _KEY_RE.findall(str(text or ""))
 
 
+def person_of(owner, role="策划"):
+    """版本清单 owner 写法如「策划 邓豪；程序 陈德怀」，取某个角色的人名。"""
+    m = re.search(re.escape(role) + r"\s*[:：]?\s*([^；;，,\s/]+)", str(owner or ""))
+    return m.group(1) if m and m.group(1) != role else None
+
+
 def planner_of(owner):
-    """版本清单 owner 写法如「策划 邓豪；程序 陈德怀」，取策划名。"""
-    m = re.search(r"策划\s*[:：]?\s*([^；;，,\s/]+)", str(owner or ""))
-    return m.group(1) if m and m.group(1) != "策划" else None
+    return person_of(owner, "策划")
+
+
+def group_of(req, owner):
+    """确认单分组键：策划的沿用老写法（人名，没填为 ""），程序 / QA 的写「程序:人名」「QA:」。"""
+    if owner == "dev":
+        return "程序:" + (req.get("dev") or "")
+    if owner == "qa":
+        return "QA:"
+    return req.get("planner") or ""
+
+
+def group_role(group):
+    return "dev" if group.startswith("程序:") else "qa" if group.startswith("QA:") else "planner"
+
+
+def group_person(group):
+    return group.split(":", 1)[1] if ":" in group else group
 
 
 # ---------------------------------------------------------------- 清单
@@ -113,19 +139,27 @@ def items(project, version):
         except (FileNotFoundError, ValueError):
             continue
         out = []
+        rq = {"planner": planner_of(r.get("owner")), "dev": person_of(r.get("owner"), "程序")}
         for k in b.get("unconfirmed") or []:
             v = b["fields"].get(k) or {}
+            rv = P.review_of(v)
+            owner = rv["owner"] if rv else "planner"
             out.append({"code": _code(st, f"{name}|F|{k}"), "type": "field", "key": k, "value": v.get("value"),
-                        "source": v.get("source"), "ref": v.get("ref"), "impl_note": v.get("impl_note")})
+                        "source": v.get("source"), "basis": v.get("basis"), "ref": v.get("ref"), "impl_note": v.get("impl_note"),
+                        "review": rv, "owner": owner, "group": group_of(rq, owner),
+                        "can_accept_impl": v.get("source") in ("impl", "code") and v.get("value") not in (None, "")})
         for it in b.get("inconsistencies") or []:
-            if it["kind"] != "conflict" or it["resolved"]:
+            if it["kind"] not in P.BLOCKING_KINDS or it["resolved"]:
                 continue
             raw = it["value"]
-            out.append({"code": _code(st, f"{name}|C|{_inc_ident(raw)}"), "type": "conflict", "ident": _inc_ident(raw),
+            owner = it.get("owner") or P.INCONSISTENCY_KINDS[it["kind"]]["owner"] or "planner"
+            code_side = _side(raw.get("code")) if isinstance(raw, dict) else ""
+            out.append({"code": _code(st, f"{name}|C|{_inc_ident(raw)}"), "type": "conflict", "kind": it["kind"], "ident": _inc_ident(raw),
+                        "owner": owner, "group": group_of(rq, owner), "can_accept_impl": bool(code_side),
                         "item": raw.get("item") if isinstance(raw, dict) else raw,
                         "requirement": _side(raw.get("requirement")) if isinstance(raw, dict) else "",
                         "config": _side(raw.get("config")) if isinstance(raw, dict) else "",
-                        "code_side": _side(raw.get("code")) if isinstance(raw, dict) else "",
+                        "code_side": code_side,
                         "note": raw.get("note") if isinstance(raw, dict) else None})
         resolved = [{"item": (x["value"].get("item") if isinstance(x["value"], dict) else x["value"]), **x["value"]["resolution"]}
                     for x in b.get("inconsistencies") or [] if x["resolved"]]
@@ -134,14 +168,19 @@ def items(project, version):
         total += len(out)
         keys = jira_keys(r.get("jira"))
         reqs.append({"name": name, "title": r.get("title") or b.get("title"), "jira": keys[0] if keys else None,
-                     "planner": planner_of(r.get("owner")), "path": b["path"], "source": b.get("source"),
+                     "planner": rq["planner"], "dev": rq["dev"], "path": b["path"], "source": b.get("source"),
                      "items": out, "resolved": resolved, "confirmed": confirmed})
     _save_state(project, version, st)
     sent = {k: v[-1] for k, v in st["sent"].items() if v}
-    for r in reqs:   # 这个需求的确认单：按策划提的那张
+    for r in reqs:   # 这个需求的确认单：按每项的分组（策划 / 程序）各自那张
+        for x in r["items"]:
+            tk = st["tickets"].get(x["group"])
+            x["ticket"] = tk["key"] if tk else None
         tk = st["tickets"].get(r["planner"] or "")
         r["ticket"] = tk["key"] if tk else None
-    tickets = {tk["key"]: {**tk, "planner": who} for who, tk in st["tickets"].items()}
+        r["tickets"] = list(dict.fromkeys(x["ticket"] for x in r["items"] if x["ticket"])) or ([r["ticket"]] if r["ticket"] else [])
+    tickets = {tk["key"]: {**tk, "planner": group_person(who) if group_role(who) == "planner" else None,
+                           "role": group_role(who), "person": group_person(who) or None} for who, tk in st["tickets"].items()}
     return {"project": project, "version": version, "total": total, "requirements": reqs, "sent": sent, "tickets": tickets, "choices": CHOICES}
 
 
@@ -151,7 +190,8 @@ _HOWTO = ["请按编号逐行回复（可以写在一条评论里，一行一条
           "Q编号 改为 <正确写法>　—— 期望字段写得不对，以你写的为准",
           "Q编号 需求 / 配置 / 代码 —— 不一致时以哪一方为准，后面可以接说明",
           "Q编号 其他 <说明>　　　—— 都不对或另有安排",
-          "例：Q1 确认　／　Q2 改为 每天 3 次　／　Q5 配置 表是对的"]
+          "Q编号 以实现为准　　　—— 说不清原需求、现在游戏里的效果就是想要的（字段按当前实现确认，不一致以代码为准）",
+          "例：Q1 确认　／　Q2 改为 每天 3 次　／　Q5 配置 表是对的　／　Q6 以实现为准"]
 
 
 def _lines(req, jira=False):
@@ -159,24 +199,35 @@ def _lines(req, jira=False):
     L = [(f"h4. {req['title']}（{req['name']}）" if jira else f"### {req['title']}（`{req['name']}`）"), ""]
     for x in req["items"]:
         if x["type"] == "field":
-            L.append(f"{li} {b}{x['code']} 期望字段「{FIELD_CN.get(x['key'], x['key'])}」{b}：{_short(x['value']) if x['value'] not in (None, '') else '（需求没写，请给出）'}"
+            cur = "当前实现：" if x.get("source") in ("impl", "code") else ""
+            L.append(f"{li} {b}{x['code']} 期望字段「{FIELD_CN.get(x['key'], x['key'])}」{b}：{cur}{_short(x['value']) if x['value'] not in (None, '') else '（需求没写，请给出）'}"
                      + (f"（出处：{_short(x['ref'], 160)}）" if x.get("ref") else "")
-                     + (f"；代码里：{_short(x['impl_note'], 160)}" if x.get("impl_note") else ""))
+                     + (f"；代码里：{_short(x['impl_note'], 160)}" if x.get("impl_note") else "")
+                     + (f"；请看一眼的原因：{_short(x['review']['reason'], 160)}" if x.get("review") and x["review"].get("reason") else ""))
         else:
-            L.append(f"{li} {b}{x['code']} 不一致：{_short(x['item'], 120)}{b}")
+            lab = "实现存疑" if x.get("kind") == "impl_issue" else "不一致"
+            L.append(f"{li} {b}{x['code']} {lab}：{_short(x['item'], 120)}{b}")
             for lab, k in (("需求", "requirement"), ("配置", "config"), ("代码", "code_side")):
                 if x.get(k):
                     L.append(f"{'**' if jira else '  -'} {lab}：{x[k]}")
     return L + [""]
 
 
-def text(project, version, jira_key=None, fmt="markdown", names=None):
-    """给策划的确认单。jira_key 给了只含挂在这个工单上的需求、names 给了只含这些需求；fmt=jira 用 Jira wiki 写法。"""
+def text(project, version, jira_key=None, fmt="markdown", names=None, group=None):
+    """确认单。jira_key 给了只含挂在这个工单上的需求、names 给了只含这些需求、group 给了只含这一组（策划人名 / 「程序:人名」）的项；
+    fmt=jira 用 Jira wiki 写法。"""
     d = items(project, version)
-    reqs = [r for r in d["requirements"] if r["items"] and (not jira_key or r["jira"] == jira_key) and (not names or r["name"] in names)]
+    reqs = []
+    for r in d["requirements"]:
+        its = [x for x in r["items"] if group is None or x["group"] == group]
+        if its and (not jira_key or r["jira"] == jira_key) and (not names or r["name"] in names):
+            reqs.append({**r, "items": its})
     jira = fmt == "jira"
     n = sum(len(r["items"]) for r in reqs)
-    head = [f"{MARK}{version} 共 {n} 项需要策划确认（期望值没确认的用例只能记「观察」，不一致不定夺测试结论只能判「不一致」）", ""] + _HOWTO + [""]
+    role = group_role(group) if group is not None else None
+    mark = {"dev": MARKS[1], "planner": MARK}.get(role, MARKS[2])
+    who = ROLE_CN.get(role, "策划 / 程序")
+    head = [f"{mark}{version} 共 {n} 项需要{who}确认（只列必须有人看一眼的；说不清原需求的直接回「以实现为准」）", ""] + _HOWTO + [""]
     body = []
     for r in reqs:
         body += _lines(r, jira)
@@ -197,19 +248,23 @@ def send(project, version, keys=None):
                            "到「设置 → Jira 对接」填项目键，或在版本清单里给需求填上工单号")
     groups = {}
     for r in d["requirements"]:
-        if r["items"]:
-            groups.setdefault(r["planner"] or "", []).append(r)
+        for x in r["items"]:
+            g = groups.setdefault(x["group"], {})
+            g.setdefault(r["name"], {**r, "items": []})["items"].append(x)
+    groups = {g: list(v.values()) for g, v in groups.items()}
     st = _load_state(project, version)
     if keys:
-        groups = {who: v for who, v in groups.items() if who in keys or (st["tickets"].get(who) or {}).get("key") in keys}
+        groups = {who: v for who, v in groups.items()
+                  if who in keys or group_person(who) in keys or (st["tickets"].get(who) or {}).get("key") in keys}
     if not groups:
         raise ConfirmError("没有待确认项需要发送")
     out = []
     for who, reqs in groups.items():
         names = [r["name"] for r in reqs]
-        t = text(project, version, fmt="jira", names=names)
+        t = text(project, version, fmt="jira", names=names, group=who)
         codes = [x["code"] for r in reqs for x in r["items"]]
-        user = _find_user(JF, who) if who else None
+        role, person = group_role(who), group_person(who)
+        user = _find_user(JF, person) if person else None
         tk = st["tickets"].get(who)
         if tk:   # 已有确认单：追加当前待确认的
             res = JF.comment(tk["key"], (f"[~{user}] " if user else "") + "还有以下项待确认（编号不变）：\n\n" + t["text"])
@@ -218,7 +273,7 @@ def send(project, version, keys=None):
             entry = {"comment_id": res.get("id")}
         else:
             titles = "、".join(r["title"] or r["name"] for r in reqs)
-            fields = {"project": {"key": pkey}, "summary": f"【待策划确认】{project} {version} {titles}：共 {t['count']} 项"[:250],
+            fields = {"project": {"key": pkey}, "summary": f"【待{ROLE_CN.get(role, '策划')}确认】{project} {version} {titles}：共 {t['count']} 项"[:250],
                       "description": t["text"] + "\n\n请直接在本单评论里回复（格式不限，写清是哪一项；按编号回复最快）。回复后由 device-qa 的 AI 读取并回写测试情报。"
                       + ("\n\n相关需求工单：" + "、".join(dict.fromkeys(r["jira"] for r in reqs if r["jira"])) if any(r["jira"] for r in reqs) else ""),
                       "labels": list(dict.fromkeys((conf.get("labels") or []) + ["device-qa-confirm"]))}
@@ -238,7 +293,8 @@ def send(project, version, keys=None):
             st["tickets"][who] = {"key": key, "t": time.time(), "requirements": names, "assignee": user}
             entry = {"issue": True}
         st["sent"].setdefault(key, []).append({**entry, "t": time.time(), "codes": codes, "requirements": names})
-        out.append({"jira": key, "created": created, "planner": who or None, "assignee": user, "count": t["count"],
+        out.append({"jira": key, "created": created, "planner": person or None if role == "planner" else None, "role": role,
+                    "person": person or None, "assignee": user, "count": t["count"],
                     "requirements": names, "link_errors": link_err or None})
     _save_state(project, version, st)
     return {"sent": out}
@@ -263,8 +319,9 @@ def _find_user(JF, name):
 _LINE = re.compile(r"^\s*[-*•·]?\s*[\[【(（]?\s*[Qq]\s*(\d+)\s*[\]】)）]?\s*[:：、，,.。\-—]*\s*(.*)$")
 _YES = re.compile(r"^(确认|对|没问题|无误|正确|是|同意|ok|okay|yes|√|✓|✔)(?:[\s，,。.!！]|$)", re.I)
 _CHANGE = re.compile(r"^(?:改为|改成|应为|应该是|修改为|更正为|以此为准)\s*[:：]?\s*(.+)$")
-_SIDE = re.compile(r"^以?\s*(需求|配置|代码|其他|其它)\s*(?:为准)?\s*[:：，,。.]?\s*(.*)$")
-_SIDES = {"需求": "requirement", "配置": "config", "代码": "code", "其他": "other", "其它": "other"}
+_SIDE = re.compile(r"^以?\s*(需求|配置|代码|实现|其他|其它)\s*(?:为准)?\s*[:：，,。.]?\s*(.*)$")
+_SIDES = {"需求": "requirement", "配置": "config", "代码": "code", "实现": "code", "其他": "other", "其它": "other"}
+_IMPL = re.compile(r"^(?:以|按)?\s*(?:当前|现在的?)?\s*(?:实现|代码|(?:游戏里的?)?效果)\s*(?:为准)?\s*[:：，,。.]?\s*(.*)$")
 
 
 def parse(body, kinds):
@@ -279,7 +336,10 @@ def parse(body, kinds):
         if not kind or not rest:
             continue
         if kind == "field":
-            if _YES.match(rest):
+            if _IMPL.match(rest):
+                extra = _IMPL.match(rest).group(1).strip(" ，,。")
+                out.append({"code": code, "action": "confirm", "note": IMPL_NOTE + (f"：{extra}" if extra else "")})
+            elif _YES.match(rest):
                 out.append({"code": code, "action": "confirm", "note": _YES.sub("", rest, 1).strip(" ，,。") or None})
             elif _CHANGE.match(rest):
                 out.append({"code": code, "action": "change", "value": _CHANGE.match(rest).group(1).strip()})
@@ -309,7 +369,7 @@ def replies(project, version):
             errors.append(f"{key}：{e}")
             continue
         for c in cs:
-            if MARK in c["body"] or c["body"].lstrip().startswith(JF.DQA_MARK):   # device-qa 自己发的
+            if any(m in c["body"] for m in MARKS) or c["body"].lstrip().startswith(JF.DQA_MARK):   # device-qa 自己发的
                 continue
             if _jira_time(c["created"]) < since - 60:
                 continue
@@ -382,6 +442,8 @@ def apply(project, version, answers, by=None):
                 skipped.append({"code": code, "reason": "字段只能确认或改为"}); continue
             v = raw.get(x["key"])
             v = dict(v) if isinstance(v, dict) and "value" in v else {"value": v}
+            if act == "confirm" and str(note or "").startswith(IMPL_NOTE) and not x.get("can_accept_impl"):
+                skipped.append({"code": code, "reason": "这个字段不是取自实现（或实现没写值），「以实现为准」无从确认，请确认或改为"}); continue
             if act == "change":
                 nv = a.get("value")
                 if nv in (None, ""):
@@ -414,3 +476,30 @@ def apply(project, version, answers, by=None):
     for p, raw in files.items():
         BM._write(p, raw)
     return {"applied": done, "skipped": skipped, "files": sorted(files)}
+
+
+def accept_impl(project, version, codes=None, by=None):
+    """以实现为准结案：说不清原需求时，字段按当前实现确认、不一致以代码为准定夺。
+    codes 给了只处理这些编号（单条「以实现为准」，标了 review 的字段 / 实现存疑也可以）；
+    不给时批量处理所有「文档 vs 实现」类不一致（kind=conflict 且写了代码一方）——标了 review 的字段和实现存疑（impl_issue）
+    是必须有人逐条看的，批量时跳过。"""
+    d = items(project, version)
+    answers, skipped = [], []
+    for r in d["requirements"]:
+        for x in r["items"]:
+            if codes is not None and x["code"] not in codes:
+                continue
+            if codes is None and (x["type"] == "field" or x.get("kind") != "conflict"):
+                continue
+            if not x.get("can_accept_impl"):
+                skipped.append({"code": x["code"], "reason": "没有实现一方的说法（字段不是取自实现 / 不一致没写代码一方），只能逐条确认或改为"})
+                continue
+            if x["type"] == "field":
+                answers.append({"code": x["code"], "action": "confirm", "note": IMPL_NOTE})
+            else:
+                answers.append({"code": x["code"], "action": "choose", "choice": "code", "note": IMPL_NOTE})
+    if not answers:
+        return {"applied": [], "skipped": skipped, "files": []}
+    res = apply(project, version, answers, by=by)
+    res["skipped"] = skipped + res["skipped"]
+    return res

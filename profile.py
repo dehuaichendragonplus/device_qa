@@ -282,17 +282,22 @@ def load(name_or_path, _seen=None):
 
 # ---------------------------------------------------------------- 功能说明书 feature_brief（docs 09 §14）
 # 路径：<配置目录>/features/<项目>/<功能>.json，配置目录查找规则同 profile。
-# 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|code|device|port,
-# "confirmed_by": "确认人", "ref": "依据（表名+行 / 需求章节）", "impl_note": "代码里的实现（只作参考）"}。
+# 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|impl|code|device|port,
+# "confirmed_by": "确认人", "ref": "依据（表名+行 / 需求章节）", "impl_note": "代码里的实现（只作参考）",
+# "review": {"reason": "为什么要人看", "owner": "planner|dev|qa", "kind": "residue|money|self_conflict|port_diff|pending_req"}}。
 # basis：confirmed_by 非空 → confirmed（人确认过，可当期望值判通过 / 失败）；
 #        source=config 且 ref 写明表 / 字段 → config（期望值就是配置表里的值，可判"与配置表一致 / 不一致"；
 #        字段含义若是按字段名推断的，报告里要注明"含义待策划确认"）；
 #        source=port 且 ref 指向原作的代码 / 配置 / 实机证据 → port（移植功能回原作核实过，期望就是原作的表现，可判「与原作一致 / 不一致」）；
+#        source=impl 且 ref 指到代码行 → impl（实现基线：以当前实现为准，可判「与实现基线一致 / 不一致」，
+#        是回归口径，不证明需求本身对；需求多轮迭代、文档常是中间稿时的默认依据）；
 #        其余 → unconfirmed / plain（只能当实现参考，测试点标「探索」）。
+# review：字段带 review 且没人确认 → 不管 basis 是什么都计入待确认（测试残留、钱 / 奖励 / 概率口径、实现自相矛盾、
+#        与原作不同等必须有人看一眼的）；owner 决定交给谁（默认策划）。
 # 两个特殊字段：
 #   test_points：结构化测试点列表，每条 {id, title, kind, setup, steps, observe, expect, ref, confirmed_by, note}，
 #                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；
-#                expect.from_port 有 ref → port；expect.from_resolution 写的不一致 item 已被策划定夺 → confirmed；expect.from_field 指向的期望字段已是 confirmed / port / config → 跟它一级；否则 explore）。
+#                expect.from_port 有 ref → port；expect.from_impl 有 ref → impl；expect.from_resolution 写的不一致 item 已被策划定夺 → confirmed；expect.from_field 指向的期望字段已是 confirmed / port / config / impl → 跟它一级；否则 explore）。
 #   stage：版本需求情报的阶段，draft（收集中，还有待确认项）/ final（待确认项清零后定稿）；不写按 final（老情报）。
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
 _FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version",
@@ -301,6 +306,8 @@ _FEATURE_SPECIAL = ("test_points", "probes", "touches")
 FEATURE_RULE = ("期望值判据：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
                 "basis=port（移植功能回原作核实过，ref 指向原作的代码 / 配置 / 实机证据）可判「与原作一致 / 不一致」，结论里写明原作依据；"
+                "basis=impl（实现基线，ref 指到代码行）可判「与实现基线一致 / 不一致」：一致只说明行为没变、和代码写的一样，不证明需求对；"
+                "不一致说明真机表现和代码写法对不上（配置没生效、界面显示和逻辑不符等）或行为变了，结论写明代码出处；"
                 "basis=unconfirmed / plain / explore 只能当实现参考，对应测试点标「探索」，只写观察到什么，不判对错。")
 
 
@@ -322,9 +329,14 @@ def field_kind(key, value=None):
     return "expect"
 
 
-# 不一致分类（kind）：只有 conflict 要策划定夺，计入红色「不一致」；其余各有去处，不打扰策划。
+# 不一致分类（kind）：blocking 的（conflict 交策划、impl_issue 交程序）计入待确认、阻塞定稿；其余各有去处，不打扰人。
+# 条目可写 owner（planner / dev / qa）改交给谁，不写按分类默认。
 INCONSISTENCY_KINDS = {
-    "conflict": {"label": "需策划定夺", "owner": "planner", "hint": "需求 / 配置 / 代码说法不同或需求没定，测试结果只能判「不一致」"},
+    "conflict": {"label": "需策划定夺", "owner": "planner", "blocking": True,
+                 "hint": "文档 / 工单比实现新（可能没做完）、工单问题没答复、与原作不同又没说明要改，测试结果只能判「不一致」"},
+    "impl_issue": {"label": "实现存疑", "owner": "dev", "blocking": True,
+                   "hint": "实现自相矛盾、疑似测试残留 / 临时写法、配置填了代码又写死兜底，交程序确认是否有意"},
+    "doc_outdated": {"label": "文档过时", "owner": None, "hint": "文档 / 工单早于实现的改动，以实现为准，仅备注两边说法"},
     "stale_doc": {"label": "说明书过期", "owner": "qa", "hint": "device-qa 自己的基础说明书 / app_map / 老用例口径过期，用例测通后随基础说明书合入更新"},
     "config_unused": {"label": "配置冗余", "owner": "dev", "hint": "配置表有、代码不读或数据形态异常，交程序确认是否清理"},
     "note": {"label": "备注", "owner": None, "hint": "三方其实一致，或只是配置表没有对应字段，仅作背景说明"},
@@ -352,8 +364,30 @@ def inconsistency_resolved(item):
     return isinstance(item, dict) and isinstance(item.get("resolution"), dict) and bool(item["resolution"].get("choice"))
 
 
+BLOCKING_KINDS = tuple(k for k, v in INCONSISTENCY_KINDS.items() if v.get("blocking"))
+OWNERS = {"planner": "策划", "dev": "程序", "qa": "QA"}
+
+
+def inconsistency_owner(item):
+    """这条不一致交给谁：条目自己写的 owner 优先，否则按分类默认。"""
+    o = item.get("owner") if isinstance(item, dict) else None
+    return o if o in OWNERS else INCONSISTENCY_KINDS[inconsistency_kind(item)]["owner"]
+
+
+def review_of(v):
+    """字段的 review 标记 → {reason, owner, kind}；没标返回 None。写成字符串按策划处理。"""
+    r = v.get("review") if isinstance(v, dict) else None
+    if not r:
+        return None
+    if isinstance(r, str):
+        return {"reason": r, "owner": "planner", "kind": None}
+    if isinstance(r, dict):
+        return {"reason": r.get("reason") or "", "owner": r.get("owner") if r.get("owner") in OWNERS else "planner", "kind": r.get("kind")}
+    return {"reason": str(r), "owner": "planner", "kind": None}
+
+
 def inconsistency_counts(items):
-    """各分类未定夺的条数，另加 resolved（已定夺）。items 是原文列表。"""
+    """各分类未定夺的条数，另加 resolved（已定夺）、blocking（阻塞定稿的合计）。items 是原文列表。"""
     out = {k: 0 for k in INCONSISTENCY_KINDS}
     out["resolved"] = 0
     for it in items:
@@ -361,12 +395,14 @@ def inconsistency_counts(items):
             out["resolved"] += 1
         else:
             out[inconsistency_kind(it)] += 1
+    out["blocking"] = sum(out[k] for k in BLOCKING_KINDS)
     return out
 
 
 def open_items(brief):
-    """情报里还没解决的待确认项：没确认的期望字段 + 没定夺的需策划不一致（load_feature 的结果）。"""
-    return len(brief.get("unconfirmed") or []) + (brief.get("inconsistency_counts") or {}).get("conflict", 0)
+    """情报里还没解决的待确认项：待确认的期望字段（没有依据的 + 标了 review 没人确认的）+ 没定夺的阻塞类不一致（load_feature 的结果）。"""
+    c = brief.get("inconsistency_counts") or {}
+    return len(brief.get("unconfirmed") or []) + c.get("blocking", sum(c.get(k, 0) for k in BLOCKING_KINDS))
 
 
 def feature_dirs(project):
@@ -386,7 +422,7 @@ def list_features(project):
                 f = load_feature(project, fn[:-5])
                 out.append({"name": f["name"], "title": f.get("title"), "status": f.get("status"),
                             "confirmed": len(f["confirmed"]), "config": len(f["config"]), "unconfirmed": len(f["unconfirmed"]),
-                            "conflicts": f["inconsistency_counts"]["conflict"], "test_points": f["test_point_basis"], "path": f["path"]})
+                            "impl": len(f["impl"]), "conflicts": f["inconsistency_counts"]["blocking"], "test_points": f["test_point_basis"], "path": f["path"]})
             except Exception as e:  # noqa: BLE001
                 out.append({"name": fn[:-5], "error": str(e), "path": os.path.join(d, fn)})
     return out
@@ -399,6 +435,8 @@ def _field_basis(v):
         return "config"
     if v.get("source") == "port" and v.get("ref") and v.get("value") is not None:   # 移植功能：回原作核实过
         return "port"
+    if v.get("source") == "impl" and v.get("ref") and v.get("value") is not None:   # 实现基线：以当前实现为准
+        return "impl"
     return "unconfirmed"
 
 
@@ -412,14 +450,16 @@ def _point_basis(tp, fields=None, resolved=None):
     fp = ex.get("from_port")
     if isinstance(fp, dict) and fp.get("ref") or isinstance(fp, str) and fp.strip():
         return "port"
+    fi = ex.get("from_impl")   # 期望取当前实现（实现基线），ref 指到代码行
+    impl = isinstance(fi, dict) and fi.get("ref") or isinstance(fi, str) and fi.strip()
     fr = ex.get("from_resolution")   # 期望来自策划对某条不一致的定夺（resolution 里记了定夺人）
     if isinstance(fr, str) and fr in (resolved or ()):
         return "confirmed"
     ff = ex.get("from_field")   # 期望来自本说明书的某个期望字段：字段确认 / 核实了，用例跟着升级
     fb = ((fields or {}).get(ff) or {}).get("basis") if isinstance(ff, str) else None
-    if fb in ("confirmed", "port", "config"):
+    if fb in ("confirmed", "port", "config", "impl"):
         return fb
-    return "explore"
+    return "impl" if impl else "explore"
 
 
 # ---------------------------------------------------------------- 配置表产物
@@ -695,7 +735,7 @@ def load_feature(project, name, version=None):
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
-            fields, by_basis, reference = {}, {"confirmed": [], "config": [], "port": [], "unconfirmed": []}, []
+            fields, by_basis, reference, review = {}, {"confirmed": [], "config": [], "port": [], "impl": [], "unconfirmed": []}, [], []
             for k, v in raw.items():
                 if k in _FEATURE_META or k in _FEATURE_SPECIAL:
                     continue
@@ -710,18 +750,24 @@ def load_feature(project, name, version=None):
                     reference.append(k)
                 elif kind == "expect" and not k.endswith("_doc"):
                     by_basis["unconfirmed" if basis == "plain" else basis].append(k)
+                    if basis != "confirmed" and review_of(v):   # 标了 review：依据再足也要人看一眼
+                        review.append(k)
+                        if basis != "unconfirmed" and basis != "plain":
+                            by_basis["unconfirmed"].append(k)
             incs = inconsistency_list(fields)
-            incs = [{"kind": inconsistency_kind(x), "value": x, "resolved": inconsistency_resolved(x)} for x in incs]   # value 是原文（对象或字符串）
+            incs = [{"kind": inconsistency_kind(x), "owner": inconsistency_owner(x), "value": x, "resolved": inconsistency_resolved(x)} for x in incs]   # value 是原文（对象或字符串）
             resolved = {str(x.get("item")) for x in inconsistency_list(fields) if inconsistency_resolved(x)}
             points = []
             for tp in raw.get("test_points") or []:
                 if isinstance(tp, dict) and not tp.get("deprecated"):
                     points.append({**tp, "basis": _point_basis(tp, fields, resolved)})
-            count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "port", "explore")}
+            count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "port", "impl", "explore")}
             warnings = _config_refs_check(project, raw)
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
-                    "confirmed": by_basis["confirmed"], "config": by_basis["config"], "port": by_basis["port"], "unconfirmed": by_basis["unconfirmed"],
+                    # unconfirmed = 待确认的期望字段（没有依据的 + 标了 review 没人确认的）；impl / review 另列
+                    "confirmed": by_basis["confirmed"], "config": by_basis["config"], "port": by_basis["port"], "impl": by_basis["impl"],
+                    "unconfirmed": by_basis["unconfirmed"], "review": review,
                     "stage": raw.get("stage") if raw.get("stage") in ("draft", "final") else None,
                     "reference": reference, "inconsistencies": incs, "inconsistency_counts": inconsistency_counts([x["value"] for x in incs]),
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},

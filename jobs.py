@@ -158,7 +158,7 @@ def _resolve_items(project, version, items, kind):
             n = P.open_items(b)
             if n:
                 raise JobError(f"需求 {feat} 还有 {n} 项待确认（期望字段 {len(b.get('unconfirmed') or [])}、不一致 "
-                               f"{b['inconsistency_counts']['conflict']}），先在「待策划确认」清零再定稿")
+                               f"{b['inconsistency_counts']['blocking']}），先在「待确认」清零（逐条确认或「以实现为准」）再定稿")
             out.append({"feature": feat, "title": it.get("title") or b.get("title") or feat})
             continue
         try:
@@ -500,15 +500,30 @@ def _custom_instructions(j):
             "全部做完：session_close，再 qa_job(op='finish', summary=按检查项概括的结论和关键数据)。"]
 
 
+# 不一致分类口径（与 schema.md §4.3、profile.INCONSISTENCY_KINDS 一致），几个任务的提示词共用
+INC_KINDS_GUIDE = ("每条带 kind：doc_outdated（文档 / 工单早于实现的改动，以实现为准，仅备注两边说法）/ conflict（文档 / 工单比实现新、可能没做完，"
+                   "工单问题没答复，或与原作不同又没说明要改，交策划）/ impl_issue（实现自相矛盾、疑似测试残留 / 临时写法、配置填了代码又写死兜底，交程序）"
+                   "/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）"
+                   "/ note（三方其实一致、只是配置表没字段，仅备注）；先后分不清的写 note 并附两边出处，不要默认写 conflict")
+# 期望依据口径（实现基线），生成情报的任务共用
+IMPL_GUIDE = ("期望依据：需求文档 / 工单常是中间稿，以当前实现为准是默认——配置表有的写 source='config'，只有代码里有的写 source='impl'、"
+              "value 写代码的实际写法、ref 指到代码文件:行（用例 expect.from_impl 写同样的 ref），不进待确认。"
+              "只有必须有人看一眼的才标 review={reason, owner: planner|dev|qa, kind: residue|money|self_conflict|port_diff|pending_req}："
+              "疑似测试残留 / 临时写法、价格 / 计费点 / 概率 / 限购 / 奖励发放口径、实现自相矛盾、与原作不同又没说明要改、文档或工单比实现新可能没做完。"
+              "review 只列事实，不替人下结论。")
+
+
 def _confirm_instructions(j):
     v = j.get("version")
     return [f"这是「回写策划答复」任务：项目 {j['project']} 版本 {v}。不需要设备，不要 session_open。",
-            "confirm 是这个版本的待策划确认清单：每项有编号 Q1、Q2…；type=field 是期望字段（value 是当前写法），type=conflict 是需求 / 配置 / 代码三方说法不一致。",
-            "答复来源：jira_replies.replies（Jira 待确认单下策划的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
+            "confirm 是这个版本的待确认清单：每项有编号 Q1、Q2…；type=field 是期望字段（value 是当前写法，source=impl 时就是当前实现，review 写了为什么要人看），"
+            "type=conflict 是不一致（kind=conflict 交策划、kind=impl_issue 交程序）；owner 是该谁答复。",
+            "答复来源：jira_replies.replies（Jira 待确认单下策划 / 程序的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
             "答复人从原文里看，比如「邓豪：…」；看不出是谁写的，by 填 QA 在原文里注明的人，都没有就不要回写）。",
             "逐条理解答复（不限格式：可能写编号，也可能直接说「无尽礼包的规则没问题」「循环段以表为准」「推送窗口改成 60 分钟」），对到清单里的编号：",
             "  - 期望字段写得对 → action=confirm；说了正确写法 → action=change，value 写成可以直接当期望的完整一句（照策划原意，不要自己补数值）；",
             "  - 不一致 → action=choose，choice=requirement（以需求为准）/ config（以配置为准）/ code（以代码为准）/ other（其他安排，note 写清）；",
+            "  - 答复「以实现为准 / 按现在游戏里的效果」：字段 action=confirm、note='以实现为准'；不一致 choice=code、note='以实现为准'；",
             "  - 每条带 by（答复人）和 quote（策划原话，原样摘出相关那句），note 写补充说明。",
             "红线：只回写策划明确表态的。含糊（「应该是吧」「再看看」「问下程序」）、附条件、只说了一半、或你对不上是哪一项的，一律不回写，写进 finish 的 summary 交给 QA。"
             "不要根据代码或常识替策划下结论。",
@@ -519,18 +534,18 @@ def _confirm_instructions(j):
 
 
 def _finalize_instructions(j):
-    return [f"这是「定稿情报与用例」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求的待确认项已经全部解决（字段有 confirmed_by / 原作核实 source=port，"
+    return [f"这是「定稿情报与用例」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求的待确认项已经全部解决（字段有 confirmed_by / 原作核实 source=port / 实现基线 source=impl，"
             "不一致有 resolution），按最终结论把情报和测试用例写成最终版。不需要设备。",
             f"先读 skill 目录 {os.path.join(HERE, 'skills', 'feature-brief-draft')} 的 schema.md 和 version-intel-workflow.md §5「定稿」。",
             "逐个需求（groups[].write_to）：读当前情报（feature_brief(project, 需求, version)），"
             "1) 策划改过值的字段（有 previous_value）和定夺了的不一致（resolution.choice / note），对应的用例按最终期望重写 expect、steps、observe；"
             "定夺结论是「以配置 / 代码为准」的，期望取那一方并写明出处；需要改配置 / 代码才对得上的，用例照最终期望写，等修好后测；"
-            "2) 只因待确认才写成 explore 的用例，期望能落到确认过的字段 / 定夺 / 原作核实的，补 expect.from_field / from_resolution / from_port 或 from_config；"
+            "2) 只因待确认才写成 explore 的用例，期望能落到确认过的字段 / 定夺 / 原作核实 / 实现基线的，补 expect.from_field / from_resolution / from_port / from_impl 或 from_config；"
             "3) 删掉被定夺作废的用例（老用例 id 写进 removes）；补草稿阶段因期望未定没写的用例；",
             "4) 不改 confirmed_by、resolution、value 本身（这些是人的结论）；不改基础说明书和其他版本的情报；",
             "5) 写 stage='final'、finalized='YYYY-MM-DD'（今天），自检（schema.md §8）。",
             "如果发现还有没解决的待确认项（新冒出来的不一致、改值后连带要确认的字段），不要定稿：保持 stage='draft'，写进 inconsistencies / 待确认，finish 时 status='failed' 并在 summary 里逐条列出。",
-            "全部写完 qa_job(op='finish', summary=…)：每个需求改了哪些用例（新增 / 重写 / 删除）、用例判据分布（confirmed / config / port / explore）、还剩哪些 explore 及原因。"]
+            "全部写完 qa_job(op='finish', summary=…)：每个需求改了哪些用例（新增 / 重写 / 删除）、用例判据分布（confirmed / config / port / impl / explore）、还剩哪些 explore 及原因。"]
 
 
 def instructions(j):
@@ -549,7 +564,7 @@ def instructions(j):
                 "可以改（按最新代码 / 预制体 / GM 面板核对，改了的在 doc 末尾写一句「<版本> 按最新代码刷新：改了什么」）："
                 "entry / in_level_ui 等入口和 UI 节点路径、setup 造数步骤（GM 成员名）、probes 探针反射链、test_points 里 steps / observe 的 UI 路径、GM、探针名。",
                 "不许改：开启条件、规则、数值、奖励等期望字段的 value / source / ref / confirmed_by，test_points 的 expect / confirmed_by / id。"
-                "发现代码行为和期望对不上，不改期望，写进 inconsistencies（只列事实：需求 / 配置 / 代码各自是什么；每条带 kind：conflict（需求 / 配置 / 代码说法不同或需求没定，交策划）/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）/ note（三方其实一致、只是配置表没字段，仅备注）；拿不准写 conflict）。",
+                "发现代码行为和期望对不上，不改期望，写进 inconsistencies（只列事实：需求 / 配置 / 代码各自是什么；" + INC_KINDS_GUIDE + "）。",
                 "UI 路径、GM 成员有设备时可以 session_open 后用 ui_tree / gm_list 真机核对，没有设备就按代码和预制体改，并在 doc 注明「未真机核对」。",
                 "全部写完调 qa_job(op='finish', summary=…) 说明每个需求改了哪些操作信息、发现了哪些不一致。"]
     if j["kind"] == "brief":
@@ -558,20 +573,22 @@ def instructions(j):
                 "（先查 Jira 工单、策划案、上个发版点以来的代码和配置表改动，列出「需求 → 改动」对照表，再写情报）。",
                 f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
                 "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
+                IMPL_GUIDE,
                 "已有情报的需求（groups[].base 不为空）：以 feature_brief(project, 需求, version) 返回的情报为底，只改本版本变化的部分；本版本删掉的玩法对应的老用例 id 写进 removes。",
                 f"先补基础情报（必做）：本需求改动或依赖的老功能（玩法、界面、系统、活动），在 base_features 里没有的，先按同一个 skill 给它生成基础情报，"
-                f"写到 base_dir/<功能名>.json。基础情报描述上一次发版时的样子：期望照样只取需求文档 / 配置表；读代码优先用上一个发版 tag 的版本（git tag / git log），"
+                f"写到 base_dir/<功能名>.json。基础情报描述上一次发版时的样子：期望依据同上（配置表 / 实现基线）；读代码优先用上一个发版 tag 的版本（git tag / git log），"
                 f"拿不到就用当前代码，并在 doc 注明「按当前代码生成，可能已含 {j.get('version')} 的改动，待核对」。status=draft、confirmed_by 留空，"
                 f"加 generated_by_job='{j['id']}'、generated_for='{j.get('version')}'。本需求本身是全新功能的不用补（它的用例测试通过后自动成为基础情报）。"
                 "补完再做下面的跨版本影响扫描，这样才扫得到这些老功能的用例。",
                 f"跨版本影响（必做）：每个需求情报写 touches（改动的配置表 / UI 路径 / 成员 / 关键词），再调 feature_list(project='{j['project']}', version='{j.get('version')}', impact=true)；"
                 "真会受本版本改动影响的老用例，按本版本规则改写后直接加进本版本该需求的 test_points（note 写由哪条老用例改写、为什么），"
-                "和本版本冲突的老规则写进 inconsistencies（老说明书口径过期的 kind=stale_doc）。inconsistencies 每条带 kind：conflict（需求 / 配置 / 代码说法不同或需求没定，交策划）/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）/ note（三方其实一致、只是配置表没字段，仅备注）；拿不准写 conflict。不改基础说明书和其他版本的情报。",
+                "和本版本冲突的老规则写进 inconsistencies（老说明书口径过期的 kind=stale_doc）。inconsistencies " + INC_KINDS_GUIDE + "。不改基础说明书和其他版本的情报。",
                 "移植功能（需求说明是「照搬 / 移植自 <原作>」，或 intel_sources.port_sources 里有原作）：期望类待确认项先回原作核实——"
                 "读原作的代码 / 配置表 / 情报（原作也接了 device-qa 的直接 feature_brief(原作项目, 功能)），核实到的写 source='port'、ref='<原作> <文件:行 / 表.字段 / 情报字段>'，"
-                "用例 expect.from_port 写同样的 ref；原作也查不到、或本项目需求明确改了原作的，才留给策划。原作和本项目配置 / 代码说法不同的写进 inconsistencies（kind=conflict，写明原作依据）。",
+                "用例 expect.from_port 写同样的 ref；原作也查不到、或本项目需求明确改了原作的，才留给策划。原作和本项目配置 / 代码说法不同、本项目又没说明要改的写进 inconsistencies（kind=conflict，写明原作依据）。",
                 "这一步只出草稿：每份需求情报写 stage='draft'。期望待定的用例照样写，expect 写 from_field（指向它依赖的期望字段名）或 from_resolution（指向它依赖的不一致 item），"
-                "策划确认 / 定夺后用例判据自动升级；定稿任务再按最终期望补全。不要自己写 confirmed_by，不要写 stage='final'。",
+                "策划确认 / 定夺后用例判据自动升级；定稿任务再按最终期望补全。不要自己写 confirmed_by，不要写 stage='final'。"
+                "以实现为准的字段（source=impl）不算待确认，待确认只剩没依据的字段、标了 review 的字段和 conflict / impl_issue 不一致。",
                 "全部写完调 qa_job(op='finish', summary=…)，summary 按 version-intel-workflow.md §4 写，**待确认项单独成节、逐条列**："
                 "每条写需求、字段或不一致项、各方说法与出处、该谁确认（策划 / 程序 / 原作已核实）。QA 会在控制台「待策划确认」发给策划，清零后建「定稿情报与用例」任务出最终版。"]
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"

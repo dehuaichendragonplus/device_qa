@@ -130,6 +130,8 @@ GUIDE = {
   basis=confirmed：人确认过，直接当期望；
   basis=config：期望在配置表里，先 config_table(project, table, where) 读出实际表值再算，不要用说明书里抄的数（表可能已更新）；
                 结论写「与配置表一致 / 不一致」，字段含义是推断的（note 里写了"含义待确认"）要在报告注明；
+  basis=impl：实现基线（期望取当前代码写法，ref 指到代码行）。结论写「与实现基线一致 / 不一致」：一致只说明真机表现和代码写的一样，
+                不证明需求对；不一致（配置没生效、界面显示和逻辑对不上、行为变了）照常记失败并写明代码出处；
   basis=unconfirmed / plain / explore：只当实现参考，测试点标「探索」，只写观察到什么；表现和情报描述逐项对得上时 qa_record 带 matches_intel=true，
                 对不上记 mismatch。
 3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
@@ -137,7 +139,7 @@ GUIDE = {
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
 6 记录：每个测试点得出结论就调 qa_record（id / 标题 / 结论 / 期望 / 实际 / 依据 / 证据），控制台监控室实时可见，也是报告的数据源。
 7 报告：逐条 期望 / 实际 / 结论（通过 / 失败 / 与配置不一致 / 观察）/ 依据（表名+行+字段 或 确认人）/ 证据。
-红线：猜出来的期望不能当结论；需求、配置、表现三者对不上时单列「不一致」，交策划确认，不判哪边对。
+红线：猜出来的期望不能当结论；需求、配置、表现三者对不上时单列「不一致」，只列事实，不判哪边对。
 没有说明书、只有包时，报告标题注明"探索式测试"，只测崩溃、报错、卡死、点不通、显示错误；但仍可用 config_table 对照界面上显示的数值。""",
 
     "errors": "\n".join(f"- {k}：{v[0]}" + (f"（下一步：{', '.join(v[1])}）" if v[1] else "") for k, v in HINTS.items()),
@@ -734,10 +736,10 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
 @tool("qa_record", "记录测试结论", "记下一个测试点的结论，写进会话目录的 results.jsonl；控制台监控室实时显示，也是报告的数据源。"
       "每个测试点得出结论就调一次（同一个 id 再记一次视为更新）。verdict：pass 通过 / fail 失败 / mismatch 需求、配置、表现对不上（交策划确认，不判谁对）/ "
       "observe 探索式观察（没有确认过的期望）/ blocked 环境或前置条件不满足 / skip 跳过。"
-      "期望必须有依据（basis：confirmed 确认人、config 表名+行+字段、unconfirmed / explore）；evidence 不给时自动附上本会话最近一张截图。",
+      "期望必须有依据（basis：confirmed 确认人、config 表名+行+字段、port 原作出处、impl 代码行、unconfirmed / explore）；evidence 不给时自动附上本会话最近一张截图。",
       {"title": d(STR, "测试点标题"), "verdict": {"type": "string", "enum": list(VERDICTS), "description": "结论"},
        "id": d(STR, "测试点 id（说明书 test_points 的 id；探索点自己起）"), "feature": d(STR, "所属功能（feature_list 的名字）"),
-       "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / unconfirmed / explore"),
+       "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / port:原作出处 / impl:代码文件:行 / unconfirmed / explore"),
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
        "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
@@ -801,7 +803,7 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
 _JOB = {}   # 本进程领取的测试任务
 
 
-def _confirm_op(op, job_id, project, version, answers):
+def _confirm_op(op, job_id, project, version, answers, codes=None):
     """回写策划答复（confirm.py）：项目 / 版本默认取所领的任务。"""
     import confirm as CF
     if job_id and not (project and version):
@@ -814,6 +816,13 @@ def _confirm_op(op, job_id, project, version, answers):
             return CF.items(project, version)
         if op == "confirm_replies":
             return CF.replies(project, version)
+        if op == "confirm_accept_impl":
+            if not codes:
+                raise S.QAError("bad_args", "confirm_accept_impl 要给 codes：只处理答复人明确说了「以实现为准」的编号；批量结案由人在控制台点")
+            by = next((a.get("by") for a in answers or [] if isinstance(a, dict) and a.get("by")), None)
+            if not by:
+                raise S.QAError("bad_args", "confirm_accept_impl 要在 answers 里带一条 {by: 答复人}")
+            return CF.accept_impl(project, version, codes, by=by)
         for a in answers or []:
             if isinstance(a, dict) and a.get("action") in ("confirm", "change", "choose") and not a.get("by"):
                 raise S.QAError("bad_args", f"{a.get('code')} 缺 by（答复人）：只回写有人明确答复的项")
@@ -828,17 +837,19 @@ def _confirm_op(op, job_id, project, version, answers):
       "领取后 qa_record 自动带上 job_id，控制台实时显示进度。"
       "「回写策划答复」任务（kind=confirm）用：op=confirm_list 列待策划确认项（编号 Q1…）；op=confirm_replies 读 Jira 上策划的回复原文；"
       "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对 / change 字段改为 value / choose 不一致定夺 "
-      "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。只回写策划明确表态的，拿不准的留给人。",
-      {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply"], "description": "操作"},
+      "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。答复「以实现为准」的：字段 action=confirm、note='以实现为准'，"
+      "不一致 choice=code、note='以实现为准'（也可以 op=confirm_accept_impl 带 codes 和 answers=[{by}] 一次处理）。只回写明确表态的，拿不准的留给人。",
+      {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply", "confirm_accept_impl"], "description": "操作"},
        "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
        "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"},
        "project": d(STR, "confirm_* 时：项目（默认取所领任务的）"), "version": d(STR, "confirm_* 时：版本（默认取所领任务的）"),
-       "answers": {"type": "array", "items": {"type": "object"}, "description": "confirm_apply 时：要回写的策划答复"}},
+       "answers": {"type": "array", "items": {"type": "object"}, "description": "confirm_apply 时：要回写的策划答复"},
+       "codes": {"type": "array", "items": {"type": "string"}, "description": "confirm_accept_impl 时：答复「以实现为准」的编号（Q1…）"}},
       ["op"], session=False)
-def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version=None, answers=None):
+def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version=None, answers=None, codes=None):
     try:
         if op.startswith("confirm_"):
-            return _confirm_op(op, job_id or _JOB.get("id"), project, version, answers)
+            return _confirm_op(op, job_id or _JOB.get("id"), project, version, answers, codes)
         if op == "list":
             return {"jobs": [{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created")} | {"items": len(j["items"])}
                              for j in J.list_jobs() if j.get("status") in J.ACTIVE]}
@@ -898,7 +909,8 @@ def t_feature_list(project, version=None, impact=False, names=None):
 
 
 @tool("feature_brief", "读功能说明书", "读一份功能说明书：入口、开启条件、配置表、造数步骤（GM / 改时间）、要核对的 BI、已知限制。"
-      "每个字段带 basis：confirmed（有确认人，可当期望值判通过 / 失败）/ unconfirmed（只能当实现参考，测试点标「探索」）/ plain（未标来源，按 unconfirmed 对待）。"
+      "每个字段带 basis：confirmed（有确认人，可当期望值判通过 / 失败）/ config（取自配置表）/ port（回原作核实过）/ impl（实现基线，判「与实现一致 / 不一致」）"
+      "/ unconfirmed（只能当实现参考，测试点标「探索」）/ plain（未标来源，按 unconfirmed 对待）。"
       "测试流程见 guide('feature_test')。",
       {"project": d(STR, "项目名"), "name": d(STR, "功能名，见 feature_list"),
        "version": d(STR, "版本号（可选）：先读该版本的需求情报，没有再用基础说明书")}, ["project", "name"], session=False, read_only=True, idempotent=True)

@@ -27,13 +27,24 @@ features/<项目>/
 
 | 写法 | 示例 | basis |
 |---|---|---|
-| 对象形式（推荐） | `{"value": …, "source": "requirement\|config\|port\|code\|device", "confirmed_by": "", "ref": "依据", "impl_note": "代码里的写法（只作参考）"}` | `confirmed_by` 非空 → `confirmed`；否则 `source=config` 且有 `ref` → `config`；否则 `source=port` 且有 `ref` → `port`；否则 → `unconfirmed` |
+| 对象形式（推荐） | `{"value": …, "source": "config\|impl\|port\|requirement\|device", "confirmed_by": "", "ref": "依据", "impl_note": "补充说明（文档出处、代码细节）", "review": {…}}` | `confirmed_by` 非空 → `confirmed`；否则 `source=config` 且有 `ref` → `config`；否则 `source=port` 且有 `ref` → `port`；否则 `source=impl` 且有 `ref` → `impl`；否则 → `unconfirmed` |
 | 直接写值 | `"known_limits": ["…"]` | `plain`（按未确认对待） |
 
-- `source` 填 `requirement`（需求文档 / 工单，`ref` 写文档路径和章节，或工单号）、`config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`port`（**移植功能**回原作核实过，`ref` 写 `"<原作> <仓库路径:行 / 表.字段@行 / 情报 功能.字段>"`，`value` 写原作的值，见 `version-intel-workflow.md` §1.5；本项目需求 / 配置有依据时不用它）、`code`（只有代码依据，此时 `value: null`，代码的写法写进 `impl_note`）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。
-- **期望类字段**（开启条件、规则、数值、奖励、购买）的 `source` 不能是 `code` 却带着 value。
-- 字段分两类，决定控制台「待确认」数：**操作类**（`docs`、`entry`、`setup`、`config_tables`、`observe_logs`、`known_limits`、`bi`，以及名字以 `_note` / `_ui` / `_doc` 结尾的、`source=device` 的）讲“怎么进、怎么造数、去哪看”，跑一遍用例就知道对不对，**不计入待确认**；其余字段都按**期望类**，没有 `confirmed_by` 就计入待策划确认。所以别把操作信息写成新的自定义字段名，也别把期望写进操作类字段。
-- `confirmed_by` 生成情报的 AI **永远留空**，只能由策划或 QA 填。
+- `source` 填 `config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`impl`（**以当前实现为准**，`value` 写代码的实际行为、一句能直接当期望的话，`ref` 写 `代码文件:行`；需求文档 / 工单说法一致的出处补在 `impl_note`）、`port`（**移植功能**回原作核实过，`ref` 写 `"<原作> <仓库路径:行 / 表.字段@行 / 情报 功能.字段>"`，`value` 写原作的值，见 `version-intel-workflow.md` §1.5；本项目配置 / 实现有依据时不用它）、`requirement`（只有需求文档 / 工单写了、实现里找不到，`ref` 写文档路径和章节或工单号，会进待确认）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。老情报里的 `code`（`value: null`）照旧算 `unconfirmed`，重写时改成 `impl`。
+- **为什么默认以实现为准**：需求多是 AI 给的方案或从别的项目移植，策划再调配置，文档和 Jira 常是中间稿，最终效果以代码为准。`impl` 是回归口径：能判「与实现一致 / 不一致」，抓不出“需求本身理解错”，所以下面 `review` 那几类要标出来给人看。
+- **`review`：必须有人看一眼的**。`{"reason": "为什么要看（只列事实）", "owner": "planner|dev|qa", "kind": "…"}`，带了它、没人确认的字段**无论 basis 都计入待确认**，按 `owner` 发给策划或程序（不写默认策划）。`kind`：
+
+  | kind | 什么时候标 | 一般交给 |
+  |---|---|---|
+  | `residue` | 疑似测试残留 / 临时写法：TODO、debug 开关、像测试用的数值（活动 365 天、冷却 1 秒、门槛 0）、配置填了代码又写死兜底 | 程序 |
+  | `money` | 价格、计费点 / productId、概率、限购、奖励发放口径（以实现为准也要过目） | 策划 |
+  | `self_conflict` | 同一规则两处写法不同、客户端和服务端不一致 | 程序 |
+  | `port_diff` | 移植功能和原作不一样，本项目又没说明要改 | 策划 |
+  | `pending_req` | 文档 / 工单比实现新（可能还没做完），或工单里的问题没人答复 | 策划 |
+
+  人确认后（`confirmed_by` 非空）不再计数；答「以实现为准」的照样写 `confirmed_by`，`confirm_note` 记「以实现为准」。
+- 字段分两类，决定控制台「待确认」数：**操作类**（`docs`、`entry`、`setup`、`config_tables`、`observe_logs`、`known_limits`、`bi`，以及名字以 `_note` / `_ui` / `_doc` 结尾的、`source=device` 的）讲“怎么进、怎么造数、去哪看”，跑一遍用例就知道对不对，**不计入待确认**；其余字段都按**期望类**：basis 是 `unconfirmed` / `plain`，或带了 `review` 还没人确认的，计入待确认；`config` / `port` / `impl` 不计。所以别把操作信息写成新的自定义字段名，也别把期望写进操作类字段。
+- `confirmed_by` 生成情报的 AI **永远留空**，只能由策划、程序或 QA 填（控制台「待确认」或回写任务按答复写入）。
 
 ## 3. 基础说明书顶层字段
 
@@ -45,10 +56,10 @@ features/<项目>/
 | `status` | str | ✔ | AI 一律写 `"draft"` |
 | `updated` | str | ✔ | `YYYY-MM-DD` |
 | `doc` | str | ✔ | 一句话说明，加“由 AI 从配置表 / GM / 源码整理，待策划确认”；按当前代码补的基础情报要注明（见 SKILL.md） |
-| `docs` | 对象 / 列表 | ✔ | 需求文档、工单链接；找不到写“需求文档：未找到（待策划补链接）” |
+| `docs` | 对象 / 列表 | ✔ | 需求文档、工单链接；找不到写“需求文档：未找到”（不算待确认） |
 | `entry` | 对象 | ✔ | `{value: {ui: "节点路径", gm: […], note: "节点路径请真机 ui_tree 核对"}, source: "code"}` |
 | `in_level_ui` 等 | 对象 | | 其他界面节点，路径都以 `Root/…` 或项目实际的根节点开头 |
-| `open_condition` / `rules` / `progress_rule` / `rewards` / `purchase` … | 对象 | 按功能 | **期望类**：只按 §2 的规则从需求或配置表取；名字可以按功能改得更贴切 |
+| `open_condition` / `rules` / `progress_rule` / `rewards` / `purchase` … | 对象 | 按功能 | **期望类**：按 §2 的规则取（配置表 → 原作 → 当前实现），要人看的标 `review`；名字可以按功能改得更贴切 |
 | `config_tables` | 列表 | ✔ | `[{"table": "tbxxx", "key_fields": {"字段": "中文含义（待确认）"}}]`；多语言表的 key 是行 id，写进 `rows` 或测试点的 `where`，不要当字段 |
 | `setup` | 对象 | ✔ | `value: [{"gm": ["分类", "C# 成员名", "值?"], "why": "…"}, {"time_shift_days": 1, "why": "…"}]`；GM 一律写 C# 成员名，不写面板上的显示名 |
 | `probes` | 对象 | | `{"名字": {"reflect": "完整成员链"}}`，只读、没有副作用；写不出来就不写 |
@@ -78,7 +89,7 @@ features/<项目>/
   "expect": {
     "from_config": {"table": "tblevel", "where": {"Id": "<目标关卡>"}, "field": "Star3Score"},
     "relation": "分数 ≥ Star3Score 时得三星"          // 一句话说清表现应如何随这个值变化
-  },                                     // 或 {"value": "…"}：需求文档写死的期望，要有 confirmed_by 才算判据
+  },                                     // 或 {"value": "…", "from_impl": {"ref": "Assets/Scripts/Level/StarCalc.cs:42"}}：以当前实现为准的期望
   "ref": "tblevel.Star3Score",
   "note": "比较方向（≥ 还是 >）待策划确认",
   "confirmed_by": ""
@@ -90,11 +101,12 @@ features/<项目>/
   - `expect.from_config` 写了表和字段 → `config`；
   - `expect.from_port: {"ref": "<原作出处>"}`（移植功能回原作核实过） → `port`，判「与原作一致 / 不一致」；
   - `expect.from_resolution: "<不一致的 item>"`，且那条不一致已被策划定夺（有 `resolution`） → `confirmed`；
-  - `expect.from_field: "<本说明书的期望字段名>"`，且那个字段已是 `confirmed` / `port` / `config` → 跟它一级；
+  - `expect.from_field: "<本说明书的期望字段名>"`，且那个字段已是 `confirmed` / `port` / `config` / `impl` → 跟它一级；
+  - `expect.from_impl: {"ref": "代码文件:行"}`（`expect.value` 写代码的实际行为） → `impl`，判「与实现一致 / 不一致」；
   - 其余 → `explore`。
 - 期望还在等确认的用例（草稿阶段）照样写，用 `from_field` / `from_resolution` 指明它依赖哪个待确认项：策划确认或定夺后判据自动升级。
 - `<...>` 是执行时现算的占位（先读探针或配置表），不要把表里的具体数抄进期望。
-- 只有代码依据的点：`kind: "explore"`，`expect` 留空，代码的写法写进 `note`。
+- 只有代码依据的点：写成实现基线（`expect.value` + `from_impl`）。连代码都看不出“应该怎样”的（纯随机表现、依赖服务端数据）才写 `kind: "explore"`、`expect` 留空。
 - 版本情报里由老用例改写来的：`note` 以“由 <原需求>/<原用例 id> 改写：<为什么受影响>”开头。**这句话系统会解析**（`basemerge.py` 的 `REWRITE_RE`）：测通后合入基础说明书时，同一需求的老用例会被新用例替换，别的需求的老用例会被标为废弃。所以格式必须一字不差：`由 需求名/用例id 改写`，需求名和用例 id 写英文名，不写中文标题；被改写的老用例**不要**再写进 `removes`。
 
 ### 4.2 touches（版本情报必填）
@@ -125,17 +137,21 @@ features/<项目>/
 
 只列事实，不判断哪边对。每一方可以写成 `{value, ref}`，也可以写一句带出处的字符串；某一方没有依据就写 `null`。
 
-**每条必须写 `kind`**（分类决定交给谁；只有 `conflict` 计入控制台红色「不一致」、交策划定夺）：
+**每条必须写 `kind`**（分类决定交给谁；`conflict` 和 `impl_issue` 是阻塞类，计入控制台红色「不一致」、挡定稿）：
 
 | kind | 什么时候用 | 交给谁 |
 |---|---|---|
-| `conflict` | 需求、配置、代码三方说法真的不同，或需求没定 / 工单在问「要不要」还没答复 | 策划 |
+| `doc_outdated` | 文档 / 工单早于实现最后一次相关改动（`git log` 看提交时间），说法被后面的迭代改掉了：**以实现为准**，只备注两边说法 | 无，不阻塞 |
+| `conflict` | 文档 / 工单比实现新（可能还没做完）、工单在问「要不要」还没答复、与原作不同又没说明要改 | 策划 |
+| `impl_issue` | 实现自身的问题：自相矛盾（两处写法不同、前后端不一致）、疑似测试残留 / 临时写法、配置填了代码又写死兜底 | 程序 |
 | `stale_doc` | 不一致的一方是 device-qa 自己的情报：基础说明书、`app_map`、老用例的口径被本版本改动作废了 | 工具自己（用例测通后随基础说明书合入更新） |
 | `config_unused` | 配置表里有、代码不读的列 / 组 / 行，或配置数据形态异常（长度对不上等），和需求无关 | 程序 |
 | `note` | 三方其实一致，只是配置表没有对应字段（常量写死在代码里），或只是补充背景 | 无，仅备注 |
 
 - 三方一致的不要写成 `conflict`；一致又没有值得记的背景，干脆不写。
-- 拿不准写 `conflict`（没写 `kind` 系统也按 `conflict` 算）。
+- 先后分不清的写 `note` 并附两边出处，不要默认写 `conflict`（没写 `kind` 的系统仍按 `conflict` 算，所以一定要写）。
+- 某条要改交给别人时加 `owner: "planner|dev|qa"`。
+- 阻塞类可以用「以实现为准」结案：`resolution.choice = "code"`，`note` 记「以实现为准」。
 
 ## 5. 版本需求情报（`versions/<版本>/<需求>.json`）
 

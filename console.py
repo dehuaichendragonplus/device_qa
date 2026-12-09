@@ -359,10 +359,11 @@ def intel_project(project):
             incons.append({"feature": b["name"], "title": b.get("title"), "item": it["value"], "kind": it["kind"], "resolved": it["resolved"]})
         for k in b.get("unconfirmed") or []:   # 只有期望类字段算待确认；操作类字段跑一遍就知道对不对
             v = fields.get(k) or {}
-            pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
+            pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref"),
+                            "review": P.review_of(v)})
         feats.append({"name": b["name"], "title": b.get("title"), "status": b.get("status"), "updated_in": b.get("updated_in"), "doc": (b.get("doc") or "")[:240],
                       "is_map": b["name"] == "app_map", "fields_total": len([k for k in fields if not k.endswith("_doc")]),
-                      "confirmed": len(b.get("confirmed") or []), "config": len(b.get("config") or []),
+                      "confirmed": len(b.get("confirmed") or []), "config": len(b.get("config") or []), "impl": len(b.get("impl") or []),
                       "unconfirmed": len(b.get("unconfirmed") or []), "reference": len(b.get("reference") or []),
                       "inconsistency_counts": b.get("inconsistency_counts") or {}, "tp_basis": b.get("test_point_basis") or {},
                       "coverage": tested, "probes": len(b.get("probes") or {}), "config_warnings": b.get("config_warnings") or [],
@@ -615,7 +616,7 @@ def version_detail(project, version):
                 tot["last"][v] = tot["last"].get(v, 0) + 1
         pend = list(b.get("unconfirmed") or [])   # 只算期望类字段
         inc = [{"kind": x["kind"], "item": x["value"], "resolved": x["resolved"]} for x in b.get("inconsistencies") or []]
-        conflicts = [x["item"] for x in inc if x["kind"] == "conflict" and not x["resolved"]]
+        conflicts = [x["item"] for x in inc if x["kind"] in P.BLOCKING_KINDS and not x["resolved"]]
         ikc = b.get("inconsistency_counts") or {}
         tot["pending"] += len(pend)
         tot["inconsistencies"] += len(conflicts)
@@ -628,7 +629,7 @@ def version_detail(project, version):
                     test_points=tps, pending=pend, inconsistencies=conflicts, inconsistency_items=inc,
                     inconsistency_counts=ikc, reference=ref, reference_verified=ran, brief_path=b.get("path"),
                     confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []),
-                    port=len(b.get("port") or []), is_version=(b.get("source") or {}).get("kind") == "version",
+                    port=len(b.get("port") or []), impl=len(b.get("impl") or []), is_version=(b.get("source") or {}).get("kind") == "version",
                     stage=b.get("stage"), open_items=P.open_items(b))
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
@@ -1059,6 +1060,7 @@ POST_ROUTES = {
     "/api/jira/sync": jira_sync,
     "/api/confirm/send": lambda b: _cf(CF.send, b.get("project"), b.get("version"), b.get("keys") or None),
     "/api/confirm/apply": lambda b: _cf(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),
+    "/api/confirm/accept_impl": lambda b: _cf(CF.accept_impl, b.get("project"), b.get("version"), b.get("codes"), b.get("by")),
     "/api/regress": regress_create,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},

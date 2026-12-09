@@ -92,7 +92,7 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
         for it in b.get("inconsistencies") or []:
             if it["resolved"]:
                 continue
-            if it["kind"] == "conflict":
+            if it["kind"] in P.BLOCKING_KINDS:
                 notes["inconsistencies"].append((f, it["value"]))
             else:
                 notes["routed"].append((f, it["kind"], it["value"]))
