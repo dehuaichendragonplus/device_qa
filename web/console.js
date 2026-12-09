@@ -1844,7 +1844,7 @@ function cfApplyChecked(){
 function versionEdit(create){
   DR.next = null;
   const v = create ? {version: "", title: "", status: "planning", release_date: "", doc: ""} : VT.data.version;
-  const reqs = create ? [] : VT.data.requirements.map(q => ({name: q.name, title: q.title || "", jira: q.jira || "", owner: q.owner || "", note: q.note || ""}));
+  const reqs = create ? [] : VT.data.requirements.map(q => ({name: q.name, title: q.title || "", jira: q.jira || "", owner: q.owner || "", note: q.note || "", ...(q.doc ? {doc: q.doc} : {})}));   // doc 编辑窗不显示，但保存时要带上，否则会被清掉
   VT.edit = {create, reqs};
   openDrawer(create ? "新建版本" : `编辑版本清单 · ${v.version}`, `
     <div class="field" style="grid-template-columns:90px 1fr"><div>版本号</div><input type="text" id="veVer" class="mono" value="${esc(v.version)}" ${create ? "" : "disabled"} placeholder="如 1.5.0">
