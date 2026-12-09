@@ -191,7 +191,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、生成通用 MCP 配置（install / mcp-config，`--register` 可选注册到 claude / codex）；拉取工具与配置仓库（update）；看版本（status） |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
-| `skills/feature-brief-draft/` | 生成功能说明书草稿的 skill；`subagent-brief.md` 是批量生成时子代理共用规则模板 |
+| `skills/feature-brief-draft/` | 生成测试情报的 skill：`schema.md` 字段格式、`version-intel-workflow.md` 版本情报收集流程、`example-*.json` 虚构样例；`subagent-brief.md` 是批量生成时子代理共用规则模板 |
 | `skills/skills.json` | skill 版本清单（名字、版本、文件列表）；发版时发布到 `skills` 分支，Unity 编辑器面板按它安装 / 更新 skill。加文件或改 skill 要同步改这里，发布脚本会校验 |
 | `docs/` | 通用手册（环境配置、桥协议、执行器、排障、红线、MCP 设计、新项目接入、测试情报生成） |
 | `tests/` | 离线测试与夹具（虚构项目 demo） |

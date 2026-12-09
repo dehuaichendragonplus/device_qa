@@ -461,6 +461,8 @@ def instructions(j):
                 "全部写完调 qa_job(op='finish', summary=…) 说明每个需求改了哪些操作信息、发现了哪些不一致。"]
     if j["kind"] == "brief":
         return [f"这是「生成需求情报」任务：项目 {j['project']} 版本 {j.get('version')}，逐个需求写需求情报（格式同功能说明书）。",
+                f"先读 skill 目录 {os.path.join(HERE, 'skills', 'feature-brief-draft')} 里的 schema.md（全部字段格式，不要翻代码倒推）和 version-intel-workflow.md"
+                "（先查 Jira 工单、策划案、上个发版点以来的代码和配置表改动，列出「需求 → 改动」对照表，再写情报）。",
                 f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
                 "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
                 "已有情报的需求（groups[].base 不为空）：以 feature_brief(project, 需求, version) 返回的情报为底，只改本版本变化的部分；本版本删掉的玩法对应的老用例 id 写进 removes。",

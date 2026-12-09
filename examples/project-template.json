@@ -39,6 +39,17 @@
     "doc": "UI 框架规则：清场（settle）时怎么枚举界面、哪些算弹窗、哪些不能关、怎么关。语法见桥 UiRules.cs 文件头，完整样例见 tests/fixtures/profiles/demo.json。没配 ui 段时 qa_settle 不可用，其余工具不受影响。"
   },
 
+  "intel_sources": {
+    "doc": "生成版本测试情报时去哪查需求和改动，给 feature-brief-draft skill 读（version-intel-workflow.md §6），全部选填，代码不依赖",
+    "jira_project": "",
+    "jira_version_field": "fixVersion",
+    "jira_version_format": "{version}",
+    "release_tag": "",
+    "req_docs": [],
+    "config_sources": [],
+    "code_roots": []
+  },
+
   "feature_scan": {
     "doc": "功能说明书生成器 feature_scan.py 的扫描路径（相对项目根）",
     "gm_glob": "",

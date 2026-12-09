@@ -2,7 +2,7 @@
 
 > 用法见 device-qa `docs/11-测试情报生成指南.md` §4.6。主会话把下面 `<…>` 填成本项目的值，存成一份文件（例如会话的临时目录里），
 > 每个子代理的提示词只写："先完整读 <这份文件> 并严格照做。你负责：<功能名 —— 中文名（表、GM 分类、代码目录线索）>……"。
-> 本模板只放通用规则；项目专属的路径、事实库、禁词由主会话填进去。
+> `<skill 目录>` 是项目里装好的 skill（`<项目仓库>/.claude/skills/feature-brief-draft`）或 device-qa 的 `skills/feature-brief-draft`。本模板只放通用规则；项目专属的路径、事实库、禁词由主会话填进去。
 
 ---
 
@@ -11,11 +11,12 @@ QA 用 device-qa MCP 在真机上测 <项目>，**QA 侧只有配置表**（`<�
 我们（有源码）给每个功能写一份说明书，让测试 AI 不看源码也知道：怎么进去、怎么造状态、怎么看内部数值、该测哪些点、期望从哪张表哪个字段来。
 
 ## 必读
-1. `<device-qa>/skills/feature-brief-draft/SKILL.md`（铁律与步骤）
-2. `<device-qa>/docs/11-测试情报生成指南.md` §1、§4.3~§4.5；`docs/09` §14.6（test_points 格式与判据三级）
-3. 样例：`<一份已写好的说明书路径，没有就用 device-qa/examples/feature-sample.json>`
-4. 项目配置（已有探针 / UI 规则写法）：`<项目仓库>/Tools/device_qa/profiles/<项目>.json`
-5. 项目约定与事实资料：`<项目 CLAUDE.md、事实库 / 技术文档路径>`（先查已有事实，再挖源码）
+1. `<skill 目录>/SKILL.md`（铁律与步骤）
+2. `<skill 目录>/schema.md`（**全部字段格式**，以它为准，不要翻代码倒推）；按版本生成的再读 `<skill 目录>/version-intel-workflow.md`
+3. `<device-qa>/docs/11-测试情报生成指南.md` §1、§4.3~§4.5（写法要点，可选）
+4. 样例：`<一份已写好的说明书路径，没有就用 skill 目录里的 example-base.json / example-version.json>`
+5. 项目配置（已有探针 / UI 规则写法、`intel_sources`）：`<项目仓库>/Tools/device_qa/profiles/<项目>.json`
+6. 项目约定与事实资料：`<项目 CLAUDE.md、事实库 / 技术文档路径>`（先查已有事实，再挖源码）
 
 ## 机械扫描（先跑）
 ```bash

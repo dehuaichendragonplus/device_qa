@@ -1730,5 +1730,45 @@ class TestWireless(unittest.TestCase):
                 os.environ["DEVICE_QA_DISCOVER_PORT"] = orig_env_port
 
 
+class TestSkillExamples(unittest.TestCase):
+    """skill 里的 schema 样例必须能被现行代码加载，清单里登记的文件都要存在（防止 skill 文档和代码格式漂移）。"""
+
+    def test_manifest_files_exist(self):
+        with open(os.path.join(ROOT, "skills", "skills.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        for e in m["skills"]:
+            for rel in e["files"]:
+                self.assertTrue(os.path.isfile(os.path.join(ROOT, "skills", e["name"], rel)), f"{e['name']}/{rel}")
+
+    def test_examples_load_and_rewrite_merges(self):
+        import basemerge
+        import profile as P
+        k = os.path.join(ROOT, "skills", "feature-brief-draft")
+        d = tempfile.mkdtemp(dir=TMP)
+        vd = os.path.join(d, "features", "demo", "versions", "1.1.0")
+        os.makedirs(vd)
+        import shutil
+        shutil.copy(os.path.join(k, "example-base.json"), os.path.join(d, "features", "demo", "daily_chest.json"))
+        shutil.copy(os.path.join(k, "example-version.json"), os.path.join(vd, "daily_chest.json"))
+        shutil.copy(os.path.join(k, "example-version-manifest.json"), os.path.join(vd, "version.json"))
+        os.environ["DEVICE_QA_PROFILES"] = os.pathsep.join([d, FIXTURE_PROFILES])
+        try:
+            self.assertEqual(P.load_feature("demo", "daily_chest")["source"]["kind"], "base")
+            v = P.load_feature("demo", "daily_chest", "1.1.0")
+            self.assertEqual(v["source"]["kind"], "version")
+            self.assertEqual(v["test_point_basis"]["config"], 1)
+            self.assertEqual(P.load_version("demo", "1.1.0")["requirements"][0]["brief"], "version")
+            with open(os.path.join(vd, "daily_chest.json"), encoding="utf-8") as f:
+                ver = json.load(f)
+            with open(os.path.join(d, "features", "demo", "daily_chest.json"), encoding="utf-8") as f:
+                base = json.load(f)
+            out, diffs, _ = basemerge._merge_one(base, ver, "1.1.0", "daily_chest")
+            ids = [t["id"] for t in out["test_points"]]
+            self.assertNotIn("chest_claim_once", ids)   # schema.md §4.1：「由 需求/用例 改写」会替换老用例
+            self.assertIn("chest110_claim_times", ids)
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+
 if __name__ == "__main__":
     unittest.main()

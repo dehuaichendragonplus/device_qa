@@ -449,7 +449,7 @@ MCP 协议本身带发现机制：客户端连上后调用 `tools/list`，拿到
 | `unconfirmed` / `plain` / `explore` | 其余 | 只写观察，测试点标「探索」 |
 
    【我方决策】配置表本身就是策划交付物，"表现与配置表一致"可以直接判；但"字段是什么意思"（例如 `DifficultToNum` 是否按难度加点）仍可能猜错，所以 config 级结论措辞是"与配置一致"，不是"符合需求"。代码里的写法依旧不能当期望（14.5）。
-3. **结构化测试点 `test_points`**，AI 照着逐条执行：
+3. **结构化测试点 `test_points`**，AI 照着逐条执行（下面是设计时的格式；现行完整格式以 `skills/feature-brief-draft/schema.md` 为准，两处不一致时改这里）：
 
 ```jsonc
 "test_points": [{

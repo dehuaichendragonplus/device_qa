@@ -1,0 +1,173 @@
+{
+  "name": "daily_chest",
+  "title": "每日宝箱（虚构示例）",
+  "project": "demo",
+  "status": "draft",
+  "updated": "2026-01-20",
+  "doc": "1.1.0：每天可领次数由写死 1 次改为读 tbdailychest.ClaimTimes；老用例 chest_claim_once 改写为 chest110_claim_times（note 里写了“由 daily_chest/chest_claim_once 改写”，合入时自动替换）。本版本没删玩法，removes 为空。其余沿用基础说明书。由 AI 从需求 / 配置表 / 源码整理，待策划确认。",
+  "docs": {
+    "value": [
+      "DEMO-101",
+      "docs/策划/1.1.0/每日宝箱改版.md#2"
+    ],
+    "source": "requirement",
+    "confirmed_by": ""
+  },
+  "entry": {
+    "value": {
+      "ui": "UIRoot/Canvas/Main/DailyChestButton",
+      "note": "节点路径请真机 ui_tree 核对"
+    },
+    "source": "code",
+    "confirmed_by": ""
+  },
+  "open_condition": {
+    "value": "通过第 10 关后开启",
+    "source": "requirement",
+    "confirmed_by": "策划某某",
+    "ref": "需求文档 §2.1"
+  },
+  "rules": {
+    "value": "每天 0 点（服务器时间）刷新，每天可领 ClaimTimes 次",
+    "source": "config",
+    "confirmed_by": "",
+    "ref": "tbdailychest.ClaimTimes"
+  },
+  "rewards": {
+    "value": null,
+    "source": "code",
+    "confirmed_by": "",
+    "impl_note": "代码里按 tbdailychest.json 的 RewardId 发奖，请策划确认奖励表"
+  },
+  "config_tables": [
+    {
+      "table": "tbdailychest",
+      "key_fields": {
+        "UnlockLevel": "开启关卡（待确认）",
+        "RewardId": "奖励 id（待确认）",
+        "ClaimTimes": "每天可领次数（1.1.0 新增，含义待确认）"
+      }
+    }
+  ],
+  "setup": {
+    "value": [
+      {
+        "gm": [
+          "Progress",
+          "SetLevel"
+        ],
+        "why": "把关卡调到 10 关以上开窗"
+      },
+      {
+        "time_shift_days": 1,
+        "why": "验证跨天刷新"
+      }
+    ],
+    "source": "device",
+    "confirmed_by": ""
+  },
+  "probes": {
+    "chest_claimed_today": {
+      "reflect": "MyGame.DailyChest.Instance.ClaimedToday"
+    },
+    "chest_claim_count": {
+      "reflect": "MyGame.DailyChest.Instance.ClaimCountToday"
+    }
+  },
+  "observe_logs": [
+    "DailyChest claim ok"
+  ],
+  "known_limits": [
+    "奖励若含广告翻倍，真机上广告可能不出，记为环境限制"
+  ],
+  "touches": {
+    "tables": [
+      "tbdailychest"
+    ],
+    "ui": [
+      "UIRoot/Canvas/DailyChestPanel/ClaimButton"
+    ],
+    "members": [
+      "DailyChest.Claim",
+      "DailyChest.ClaimCountToday"
+    ],
+    "keywords": [
+      "ClaimTimes",
+      "每天可领次数"
+    ]
+  },
+  "removes": [],
+  "test_points": [
+    {
+      "id": "chest110_claim_times",
+      "title": "每天可领次数按配置表",
+      "kind": "config_check",
+      "steps": [
+        "点入口",
+        "连续点领取直到按钮不可点",
+        "qa_settle"
+      ],
+      "observe": {
+        "probe": "chest_claim_count",
+        "ui": "UIRoot/Canvas/DailyChestPanel/ClaimButton"
+      },
+      "expect": {
+        "from_config": {
+          "table": "tbdailychest",
+          "where": {
+            "Id": 1
+          },
+          "field": "ClaimTimes"
+        },
+        "relation": "当天领满 ClaimTimes 次后领取按钮不可点，领取次数 = ClaimTimes"
+      },
+      "ref": "tbdailychest.ClaimTimes",
+      "note": "由 daily_chest/chest_claim_once 改写：1.1.0 起可领次数不再写死 1 次，改读 ClaimTimes",
+      "confirmed_by": ""
+    },
+    {
+      "id": "chest110_reset_next_day",
+      "title": "跨天后领取次数清零",
+      "kind": "flow",
+      "setup": [
+        {
+          "time_shift_days": 1,
+          "why": "跨天"
+        }
+      ],
+      "steps": [
+        "领满当天次数",
+        "qa_time 前进 1 天",
+        "重进主界面",
+        "qa_settle"
+      ],
+      "observe": {
+        "probe": "chest_claim_count"
+      },
+      "expect": {
+        "value": "跨天后已领次数为 0，可以再领"
+      },
+      "ref": "需求文档 §2.2",
+      "note": "刷新看服务器时间还是设备时钟见 known_limits / inconsistencies",
+      "confirmed_by": ""
+    }
+  ],
+  "inconsistencies": [
+    {
+      "item": "每天可领次数",
+      "requirement": {
+        "value": "每天 2 次",
+        "ref": "DEMO-101"
+      },
+      "config": {
+        "value": "ClaimTimes = 3",
+        "ref": "tbdailychest.ClaimTimes (Id=1)"
+      },
+      "code": {
+        "value": "读 ClaimTimes",
+        "ref": "Assets/Scripts/DailyChest.cs:88"
+      },
+      "note": "只列事实，待策划定夺"
+    }
+  ]
+}
