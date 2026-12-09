@@ -194,6 +194,7 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `release_scan.py` | 发版扫描：APK / IPA 里找桥；`--device` 查真机 27183 监听 |
 | `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
 | `brief_report.py` | 功能说明书总览与待确认清单（Markdown，交策划 / QA 确认；[docs/11](docs/11-测试情报生成指南.md)） |
+| `confirm.py` | 版本的待策划确认闭环：编号清单 → 复制 / 发 Jira 评论给策划 → 解析按编号的答复 → 回写情报（控制台版本页「待策划确认 →」；[docs/11](docs/11-测试情报生成指南.md) §4.8） |
 | `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
 | `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、生成通用 MCP 配置（install / mcp-config，`--register` 可选注册到 claude / codex）；拉取工具与配置仓库（update）；看版本（status） |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |

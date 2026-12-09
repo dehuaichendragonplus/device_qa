@@ -581,8 +581,8 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertNotIn("inconsistencies", b["unconfirmed"] + b["reference"])
         self.assertEqual(b["fields"]["setup"]["kind"], "reference")
         # 没写 kind、写错的、字符串都按 conflict
-        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "stale_doc": 1, "config_unused": 1, "note": 1})
-        self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "value": "一句话"})
+        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "stale_doc": 1, "config_unused": 1, "note": 1, "resolved": 0})
+        self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "value": "一句话", "resolved": False})
         import console as C
         d = C.intel_project("demo")
         self.assertEqual([x["field"] for x in d["pending"] if x["feature"] == "kinds"], ["rules"])
@@ -598,6 +598,89 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertIn("| 4（另 3 条已分流） |", md)
         self.assertIn("## 4. 已分流的不一致", md)
         self.assertIn("[说明书过期] `kinds` b", md)
+
+    def test_confirm_loop(self):
+        """待策划确认：稳定编号 → 确认单文本 → 发 Jira（按工单合并）→ 解析答复 → 回写（字段确认 / 改为，不一致定夺）→ 不再计数。"""
+        import profile as P
+        import confirm as CF
+        import jiraflow as JF
+        vd = os.path.join(self.dir, "features", "demo", "versions", "9.9.0")
+        os.makedirs(vd, exist_ok=True)
+        with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "9.9.0", "status": "testing", "requirements": [
+                {"name": "cf_a", "title": "甲", "jira": "DEMO-1 / DEMO-2", "owner": "策划 张三；程序 李四"},
+                {"name": "cf_b", "title": "乙"}]}, f, ensure_ascii=False)
+        with open(os.path.join(vd, "cf_a.json"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"name": "cf_a", "title": "甲",
+                                "rules": {"value": "每天 2 次", "source": "requirement", "ref": "DEMO-1"},
+                                "open_condition": {"value": "第 10 关", "source": "code"},
+                                "setup": {"value": [], "source": "code"},
+                                "inconsistencies": [{"item": "次数", "requirement": "2 次", "config": "3 次", "code": "读表", "kind": "conflict"},
+                                                    {"item": "老说明书", "kind": "stale_doc"}, "一句话冲突"]},
+                               ensure_ascii=False, indent=2) + "\n")
+        with open(os.path.join(vd, "cf_b.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "cf_b", "rewards": {"value": "100 金币", "source": "requirement"}}, f, ensure_ascii=False)
+        d = CF.items("demo", "9.9.0")
+        a = next(r for r in d["requirements"] if r["name"] == "cf_a")
+        self.assertEqual((a["jira"], a["planner"]), ("DEMO-1", "张三"))
+        self.assertEqual([(x["code"], x["type"]) for x in a["items"]],
+                         [("Q1", "field"), ("Q2", "field"), ("Q3", "conflict"), ("Q4", "conflict")])
+        self.assertEqual(d["total"], 5)
+        self.assertEqual([x["code"] for x in CF.items("demo", "9.9.0")["requirements"][0]["items"]], ["Q1", "Q2", "Q3", "Q4"])   # 编号稳定
+        t = CF.text("demo", "9.9.0", "DEMO-1", "jira")
+        self.assertEqual((t["count"], t["requirements"]), (4, ["cf_a"]))
+        self.assertIn("* *Q3 不一致：次数*", t["text"])
+        self.assertIn("** 配置：3 次", t["text"])
+        self.assertIn("期望字段「规则」", CF.text("demo", "9.9.0")["text"])
+        # 发 Jira：没工单的需求不发；记下发送时间
+        sent, posted = [], []
+        orig = (JF.comment, JF.comments, JF._req)
+        JF.comment = lambda k, body: (posted.append((k, body)), {"id": "c1"})[1]
+        JF._req = lambda *a, **k: []
+        try:
+            r = CF.send("demo", "9.9.0")
+            self.assertEqual([(x["jira"], x["count"]) for x in r["sent"]], [("DEMO-1", 4)])
+            self.assertTrue(posted[0][1].startswith(CF.MARK))
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+            JF.comments = lambda k: [{"id": "c1", "author": "dqa", "author_name": "dqa", "created": now, "body": posted[0][1]},
+                                     {"id": "c2", "author": "zs", "author_name": "张三", "created": now,
+                                      "body": "Q1 确认\nQ2：改为 第 12 关\n【Q3】以配置为准，表是对的\nQ4 嗯嗯\nQ9 确认"}]
+            p = CF.pull("demo", "9.9.0")
+        finally:
+            JF.comment, JF.comments, JF._req = orig
+        ans = {x["code"]: x for x in p["answers"]}
+        self.assertEqual(set(ans), {"Q1", "Q2", "Q3", "Q4"})                               # Q9 不在清单里，自己的评论不解析
+        self.assertEqual((ans["Q1"]["action"], ans["Q1"]["by"]), ("confirm", "张三"))
+        self.assertEqual((ans["Q2"]["action"], ans["Q2"]["value"]), ("change", "第 12 关"))
+        self.assertEqual((ans["Q3"]["choice"], ans["Q3"]["note"]), ("config", "表是对的"))
+        self.assertEqual(ans["Q4"]["action"], "unclear")
+        # 回写
+        r = CF.apply("demo", "9.9.0", [ans["Q1"], ans["Q2"], ans["Q3"], ans["Q4"]])
+        self.assertEqual([x["code"] for x in r["applied"]], ["Q1", "Q2", "Q3"])
+        self.assertEqual([x["code"] for x in r["skipped"]], ["Q4"])
+        b = P.load_feature("demo", "cf_a", "9.9.0")
+        self.assertEqual((b["fields"]["rules"]["basis"], b["fields"]["rules"]["confirmed_by"]), ("confirmed", "张三"))
+        oc = b["fields"]["open_condition"]
+        self.assertEqual((oc["value"], oc["previous_value"], oc["source"], oc["basis"]), ("第 12 关", "第 10 关", "requirement", "confirmed"))
+        self.assertEqual(b["unconfirmed"], [])
+        self.assertEqual(b["inconsistency_counts"]["conflict"], 1)                         # 只剩那句字符串冲突
+        self.assertEqual(b["inconsistency_counts"]["resolved"], 1)
+        with open(os.path.join(vd, "cf_a.json"), encoding="utf-8") as f:
+            raw = f.read()
+        self.assertIn('"choice": "config"', raw)
+        self.assertIn('  "setup": {\n    "value": [],\n    "source": "code"\n  },', raw)          # 没改的部分保留原格式
+        # 手动回写：字符串形式的不一致被包成对象；缺确认人报错；已处理的跳过
+        with self.assertRaises(CF.ConfirmError):
+            CF.apply("demo", "9.9.0", [{"code": "Q4", "action": "choose", "choice": "other"}])
+        r = CF.apply("demo", "9.9.0", [{"code": "Q4", "action": "choose", "choice": "other", "note": "下版本再说"},
+                                       {"code": "Q1", "action": "confirm"}], by="QA乙")
+        self.assertEqual(([x["code"] for x in r["applied"]], [x["code"] for x in r["skipped"]]), (["Q4"], ["Q1"]))
+        d = CF.items("demo", "9.9.0")
+        self.assertEqual(d["total"], 1)                                                    # 只剩 cf_b 的奖励
+        a = next(r for r in d["requirements"] if r["name"] == "cf_a")
+        self.assertEqual(len(a["resolved"]), 2)
+        self.assertEqual({x["key"] for x in a["confirmed"]}, {"rules", "open_condition"})
 
     def test_brief_report(self):
         import brief_report

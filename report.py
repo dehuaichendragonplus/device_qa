@@ -90,6 +90,8 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
         except Exception:  # noqa: BLE001
             continue
         for it in b.get("inconsistencies") or []:
+            if it["resolved"]:
+                continue
             if it["kind"] == "conflict":
                 notes["inconsistencies"].append((f, it["value"]))
             else:

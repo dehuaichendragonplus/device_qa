@@ -647,7 +647,7 @@ const PAGE = {
   versions: [() => ({version: VT.version, sel: [...VT.sel], open: [...VT.open]}), s => Object.assign(VT, {version: s.version, sel: new Set(s.sel || []), open: new Set(s.open || [])})],
   intel: [() => ({tab: IN.tab, q: IN.q, only: IN.only}), s => Object.assign(IN, s)],
 };
-const DR_FNS = {jcOpen: a => jcOpen(...a), vtMerge: () => vtMerge(), vtCase: a => vtCase(...a), showReport: a => showReport(...a), showAgent: a => showAgent(...a),
+const DR_FNS = {jcOpen: a => jcOpen(...a), vtMerge: () => vtMerge(), vtConfirm: () => vtConfirm(), vtCase: a => vtCase(...a), showReport: a => showReport(...a), showAgent: a => showAgent(...a),
   ledgerDetail: (a, o) => o.vt ? ledgerDetail(a[0], VT.rows) : ledgerDetail(a[0])};
 const NAV = {view: null, restoring: false};
 function saveNav(){

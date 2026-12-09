@@ -766,7 +766,7 @@ function basisBar(b, h=10){
 }
 function renderIntel(){
   const d = IN.data, t = d.totals;
-  const incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict").forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
+  const incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict" && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1);
   const penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1);
   const nConf = Object.values(incBy).reduce((a, x) => a + x, 0), nOther = d.inconsistencies.length - nConf;
   const covRate = t.test_points ? t.tested / t.test_points : null;
@@ -783,7 +783,7 @@ function renderIntel(){
 }
 function renderIntelTab(incBy, penBy){
   const d = IN.data;
-  if(!incBy){ incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict").forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
+  if(!incBy){ incBy = {}; d.inconsistencies.filter(x => incKindOf(x) === "conflict" && !x.resolved).forEach(x => incBy[x.feature] = (incBy[x.feature] || 0) + 1); penBy = {}; d.pending.forEach(x => penBy[x.feature] = (penBy[x.feature] || 0) + 1); }
   const tabs = [["features", `功能一览（${d.features.filter(f => !f.is_map).length}）`], ["pending", `待确认清单（${d.pending.length}）`], ["incons", `不一致清单（${d.inconsistencies.filter(x => incKindOf(x) === "conflict").length}${d.inconsistencies.some(x => incKindOf(x) !== "conflict") ? ` + 已分流 ${d.inconsistencies.filter(x => incKindOf(x) !== "conflict").length}` : ""}）`], ["map", "导航地图"]];
   $("#inTabs").innerHTML = tabs.map(([k, n]) => `<button class="${k === IN.tab ? "on" : ""}" onclick="IN.tab='${k}';renderIntelTab()">${n}</button>`).join("");
   $("#inTools").innerHTML = IN.tab === "map" ? "" : `<input type="text" id="inQ" class="grow" placeholder="搜索功能名、标题、字段、内容…" value="${esc(IN.q)}" oninput="IN.q=this.value;renderIntelTab()">` +
@@ -1416,6 +1416,7 @@ function vtMoreMenu(anchor){
   const items = [];
   if(missing.length) items.push({label: `批量生成缺失情报（${missing.length}）`, onclick: () => vtBatchBriefJob(missing)});
   if(refresh.length) items.push({label: `刷新沿用情报（${refresh.length}）`, title: "本版本没改动、沿用老情报的需求：按最新代码刷新入口 / UI 路径 / GM / 探针", onclick: () => vtRefreshJob(refresh)});
+  items.push({label: "待策划确认（发给策划 / 回写）", onclick: () => vtConfirm()});
   if(d.requirements.some(q => q.brief === "version")) items.push({label: "基础情报更新进度", onclick: () => vtMerge()});
   if(items.length) items.push("-");
   items.push({label: "编辑版本清单", onclick: () => versionEdit()});
@@ -1462,7 +1463,7 @@ function renderVersion(){
     <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 探索 ${t.basis.explore || 0}</div></div>
     <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
     <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
-    <div class="kpi"><div class="l">待策划确认</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => k !== "conflict").reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
+    <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划、回写确认"><div class="l">待策划确认 →</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && k !== "conflict").reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
   $("#vtSelAll").checked = !!(nsel && nsel === all.length);
   $("#vtSelInfo").innerHTML = `已选 <b>${nsel}</b> / ${all.length} 个用例${nsel ? `（${d.requirements.filter(q => q.test_points.some(x => VT.sel.has(vtKey(q.name, x.id)))).length} 个需求）` : ""}`;
   $("#vtBtnQueue").disabled = !nsel;
@@ -1498,8 +1499,8 @@ function vtReqCard(q){
           <span class="hint" style="white-space:nowrap">已测 ${tested} / ${tps.length}${last.fail ? ` · <b style="color:var(--v-fail)">失败 ${last.fail}</b>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</span>
           <span style="flex:1;min-width:100px;max-width:260px">${stackBar(last, tps.length, 8)}</span>
           <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0} · 探索 ${basis.explore || 0}</span>
-          ${q.pending.length ? `<span class="pill warn" style="font-size:11px" title="待策划确认的期望字段：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
-          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px" title="${esc((q.inconsistency_items || []).filter(x => x.kind === "conflict").map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
+          ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待策划确认的期望字段：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
+          ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => x.kind === "conflict").map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
           ${incOtherPill(q.inconsistency_counts, true)}
         </div>`}
       </div>
@@ -1629,6 +1630,124 @@ async function vtMerge(){
     ${todo.map(card).join("")}
     ${skip.length ? `<div class="hint">不更新：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
     <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
+}
+
+/* ---------- 待策划确认：查看 → 发给策划（复制 / Jira 评论）→ 拉答复 → 回写情报（confirm.py） */
+const CF = {data: null, answers: null};
+const cfBy = () => ($("#cfBy")?.value || localStorage.getItem("dqa.confirmer") || "").trim();
+async function vtConfirm(){
+  DR.next = {fn: "vtConfirm", args: []};
+  const r = await GET(`/api/confirm?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
+  CF.data = r;
+  const reqs = r.requirements.filter(q => q.items.length || q.resolved.length || q.confirmed.length);
+  const groups = {}; r.requirements.filter(q => q.items.length && q.jira).forEach(q => (groups[q.jira] = groups[q.jira] || []).push(q));
+  const noJira = r.requirements.filter(q => q.items.length && !q.jira);
+  const sentTip = k => r.sent[k] ? `已发送 ${fmtT(r.sent[k].t)}` : "未发送";
+  const fieldRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
+      <td><div><b>期望字段「${esc(FIELD_NAMES[x.key] || x.key)}」</b><span class="subid">　${esc(x.key)}</span></div>
+        <div class="wrapcell">${x.value == null || x.value === "" ? '<span class="hint">（需求没写，请策划给出）</span>' : renderVal(x.value)}</div>
+        ${x.ref ? `<div class="hint">出处：${linkify(x.ref)}</div>` : ""}${x.impl_note ? `<div class="hint wrapcell">代码里：${esc(typeof x.impl_note === "string" ? x.impl_note : JSON.stringify(x.impl_note))}</div>` : ""}</td>
+      <td style="width:260px"><div class="row" style="margin:0;gap:6px"><button class="primary" onclick="cfApply([{code:${jsq(x.code)},action:'confirm'}])">确认</button>
+        <input type="text" id="cfv_${x.code}" placeholder="写错了？填正确写法" style="flex:1;min-width:0"><button onclick="cfChange(${jsq(x.code)})">改为</button></div></td></tr>`;
+  const sides = x => [["需求", x.requirement], ["配置", x.config], ["代码", x.code_side]].filter(([, v]) => v).map(([l, v]) => `<div class="hint wrapcell"><b>${l}</b>：${esc(v)}</div>`).join("");
+  const incRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
+      <td><div><b>不一致：${esc(typeof x.item === "string" ? x.item : JSON.stringify(x.item))}</b></div>${sides(x)}</td>
+      <td style="width:260px"><div class="row" style="margin:0;gap:6px"><select id="cfc_${x.code}">${Object.entries(r.choices).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
+        <input type="text" id="cfn_${x.code}" placeholder="说明（可选）" style="flex:1;min-width:0"><button class="primary" onclick="cfChoose(${jsq(x.code)})">定夺</button></div></td></tr>`;
+  const done = q => q.resolved.length || q.confirmed.length ? `<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">已确认 / 已定夺 ${q.resolved.length + q.confirmed.length} 项</summary>
+      ${q.confirmed.map(c => `<div class="hint">✓ 字段「${esc(FIELD_NAMES[c.key] || c.key)}」　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}
+      ${q.resolved.map(c => `<div class="hint">✓ ${esc(typeof c.item === "string" ? c.item : JSON.stringify(c.item))}：${esc(r.choices[c.choice] || c.choice)}${c.note ? "（" + esc(c.note) + "）" : ""}　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}</details>` : "";
+  const card = q => `<div class="card" style="margin-bottom:10px"><h2>${esc(q.title || q.name)}<span class="subid">　${esc(q.name)}</span>
+      ${q.items.length ? `<span class="pill warn">待确认 ${q.items.length}</span>` : `<span class="pill ok">已全部确认</span>`}
+      ${q.jira ? `<span class="pill gray">${jiraA(q.jira)} · ${sentTip(q.jira)}</span>` : `<span class="pill gray">没填 Jira 工单</span>`}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}</h2>
+      ${q.items.length ? `<table>${q.items.map(x => x.type === "field" ? fieldRow(q, x) : incRow(q, x)).join("")}</table>` : ""}${done(q)}</div>`;
+  openDrawer(`待策划确认：${VT.project} ${VT.version}`, `
+    <div class="row" style="margin:0 0 8px;flex-wrap:wrap;gap:8px">
+      <span class="pill ${r.total ? "warn" : "ok"}">待确认 ${r.total} 项</span>
+      <label class="hint">确认人 <input type="text" id="cfBy" value="${esc(localStorage.getItem("dqa.confirmer") || "")}" placeholder="策划姓名" style="width:110px" onchange="localStorage.setItem('dqa.confirmer', this.value.trim())"></label>
+      <span style="flex:1"></span>
+      <button onclick="cfCopy()" ${r.total ? "" : "disabled"}>复制给策划</button>
+      ${Object.keys(groups).length ? `<button onclick="cfSend()">发到 Jira（${Object.keys(groups).map(esc).join("、")}）</button>` : ""}
+      ${Object.keys(r.sent).length ? `<button class="primary" onclick="cfPull()">拉取策划答复</button>` : ""}
+      ${helpBtn("三种用法：① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，确认人填策划姓名；② 发到 Jira：同一工单下的需求合成一条评论（尽量 @ 版本清单里的策划），策划按编号回复「Q1 确认」「Q2 改为 …」「Q5 配置」，回来点「拉取策划答复」核对后一键回写；③ 复制给策划：贴到飞书 / 微信，策划按同样格式回复后，把回复贴进下面的「粘贴答复」。回写写进情报文件（字段填 confirmed_by，不一致记 resolution），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
+    </div>
+    ${noJira.length && r.total ? `<div class="hint" style="margin:0 0 8px">没填 Jira 工单的需求（${noJira.map(q => esc(q.title || q.name)).join("、")}）发不了 Jira，用「复制给策划」。</div>` : ""}
+    <details style="margin:0 0 10px"><summary class="hint" style="cursor:pointer">粘贴答复（飞书 / 微信里策划按编号回的话）</summary>
+      <textarea id="cfPaste" rows="4" style="width:100%;margin-top:6px" placeholder="Q1 确认&#10;Q2 改为 每天 3 次&#10;Q5 配置 表是对的"></textarea>
+      <div class="row" style="margin:6px 0 0"><button onclick="cfParsePaste()">解析</button></div></details>
+    <div id="cfAnswers"></div>
+    ${reqs.map(card).join("") || `<div class="empty">这个版本没有待策划确认的项</div>`}
+    <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
+  if(CF.answers) cfRenderAnswers();
+}
+async function cfApply(answers){
+  const by = cfBy();
+  if(answers.some(a => !a.by) && !by){ toast("先在顶部填确认人（策划姓名）", "bad"); $("#cfBy")?.focus(); return; }
+  const r = await POST("/api/confirm/apply", {project: VT.project, version: VT.version, answers, by}); if(!r.ok) return;
+  const n = r.applied.length, sk = r.skipped;
+  toast(`已回写 ${n} 项` + (sk.length ? `<br>未回写 ${sk.length} 项：${sk.map(x => esc(x.code + " " + x.reason)).join("；")}` : ""), sk.length ? "bad" : "ok", sk.length ? 9000 : 4000);
+  if(CF.answers) CF.answers = CF.answers.filter(a => !r.applied.some(x => x.code === a.code));
+  await vtConfirm(); loadVersion();
+}
+function cfChange(code){ const v = $("#cfv_" + code).value.trim(); if(!v){ toast("先填正确写法", "bad"); return; } cfApply([{code, action: "change", value: v}]); }
+function cfChoose(code){ cfApply([{code, action: "choose", choice: $("#cfc_" + code).value, note: $("#cfn_" + code).value.trim()}]); }
+async function cfCopy(){
+  const r = await GET(`/api/confirm/text?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
+  await navigator.clipboard.writeText(r.text); toast(`已复制 ${r.count} 项确认单，贴给策划；策划按编号回复后贴回「粘贴答复」`, "ok", 6000);
+}
+async function cfSend(){
+  const g = {}; CF.data.requirements.filter(q => q.items.length && q.jira).forEach(q => g[q.jira] = (g[q.jira] || 0) + q.items.length);
+  const again = Object.keys(g).filter(k => CF.data.sent[k]);
+  if(!confirm(`在 Jira 发评论：\n${Object.entries(g).map(([k, n]) => `${k}：${n} 项`).join("\n")}` + (again.length ? `\n\n${again.join("、")} 之前已发过，会再发一条（编号不变）。` : "") + "\n\n确定发送？")) return;
+  const r = await POST("/api/confirm/send", {project: VT.project, version: VT.version}); if(!r.ok) return;
+  toast("已发送：" + r.sent.map(x => `${esc(x.jira)} ${x.count} 项${x.mentioned ? "（@" + esc(x.mentioned) + "）" : ""}`).join("；"), "ok", 6000);
+  vtConfirm();
+}
+async function cfPull(){
+  const r = await GET(`/api/confirm/pull?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
+  if(r.errors.length) toast(esc(r.errors.join("；")), "bad", 8000);
+  CF.answers = r.answers;
+  if(!r.answers.length) toast("还没有策划按编号回复", "", 4000);
+  cfRenderAnswers();
+}
+function cfParsePaste(){
+  const txt = $("#cfPaste").value, kinds = {}, where = {};
+  CF.data.requirements.forEach(q => q.items.forEach(x => { kinds[x.code] = x.type; where[x.code] = [q, x]; }));
+  const out = [];
+  txt.split(/\n/).forEach(line => {
+    const m = line.match(/^\s*[-*•·]?\s*[\[【(（]?\s*[Qq]\s*(\d+)\s*[\]】)）]?\s*[:：、，,.。\-—]*\s*(.*)$/); if(!m) return;
+    const code = "Q" + m[1], rest = m[2].trim(), k = kinds[code]; if(!k || !rest) return;
+    let a;
+    if(k === "field"){
+      const y = rest.match(/^(确认|对|没问题|无误|正确|是|同意|ok|okay|yes|√|✓|✔)(?:[\s，,。.!！]|$)/i), c = rest.match(/^(?:改为|改成|应为|应该是|修改为|更正为|以此为准)\s*[:：]?\s*(.+)$/);
+      a = y ? {action: "confirm"} : c ? {action: "change", value: c[1].trim()} : {action: "unclear", note: rest};
+    } else {
+      const s = rest.match(/^以?\s*(需求|配置|代码|其他|其它)\s*(?:为准)?\s*[:：，,。.]?\s*(.*)$/);
+      a = s ? {action: "choose", choice: {需求: "requirement", 配置: "config", 代码: "code", 其他: "other", 其它: "other"}[s[1]], note: s[2].trim() || null} : {action: "unclear", note: rest};
+    }
+    const [q, x] = where[code];
+    out.push({code, ...a, feature: q.name, title: q.title, item: x.key || x.item, open: true, by: ""});
+  });
+  if(!out.length){ toast("没认出按编号写的答复（格式：Q1 确认 / Q2 改为 … / Q5 配置）", "bad"); return; }
+  CF.answers = out; cfRenderAnswers();
+}
+function cfRenderAnswers(){
+  const box = $("#cfAnswers"); if(!box) return;
+  const A = CF.answers || []; if(!A.length){ box.innerHTML = ""; return; }
+  const ACT = {confirm: "确认", change: "改为", choose: "定夺", unclear: "没看懂"};
+  box.innerHTML = `<div class="card" style="margin-bottom:10px;border-color:var(--accent)"><h2>策划答复 ${A.length} 条<span class="hint">　勾选后回写；「没看懂」的请在下面手动处理</span></h2>
+    <table><tr><th></th><th>编号</th><th>需求 / 项</th><th>答复</th><th>答复人</th></tr>${A.map((a, i) => {
+      const ok = a.open && a.action !== "unclear";
+      const what = a.action === "change" ? `改为：${esc(a.value)}` : a.action === "choose" ? `${esc(CF.data.choices[a.choice] || a.choice)}${a.note ? "（" + esc(a.note) + "）" : ""}` : a.action === "unclear" ? `<span style="color:var(--warn)">${esc(a.note || "")}</span>` : `确认${a.note ? "（" + esc(a.note) + "）" : ""}`;
+      return `<tr><td><input type="checkbox" data-cfa="${i}" ${ok ? "checked" : "disabled"}></td><td class="mono"><b>${esc(a.code)}</b></td>
+        <td>${esc(a.title || a.feature || "")}<div class="subid">${esc(typeof a.item === "string" ? (FIELD_NAMES[a.item] || a.item) : JSON.stringify(a.item || ""))}</div>${a.open ? "" : '<div class="hint">已处理过</div>'}</td>
+        <td><span class="pill ${ok ? "" : "gray"}">${ACT[a.action]}</span> ${what}</td><td class="hint">${esc(a.by || "（用顶部确认人）")}${a.at ? "<br>" + esc(a.at) : ""}${a.jira ? "<br>" + jiraA(a.jira) : ""}</td></tr>`; }).join("")}</table>
+    <div class="row" style="margin:8px 0 0"><button class="primary" onclick="cfApplyChecked()">回写勾选的答复</button><button onclick="CF.answers=null;cfRenderAnswers()">清空</button></div></div>`;
+}
+function cfApplyChecked(){
+  const pick = $$("#cfAnswers [data-cfa]").filter(el => el.checked).map(el => CF.answers[+el.dataset.cfa]);
+  if(!pick.length){ toast("没有勾选", "bad"); return; }
+  cfApply(pick.map(a => ({code: a.code, action: a.action, value: a.value, choice: a.choice, note: a.note, by: a.by || ""})));
 }
 
 /* ---------- 版本清单编辑（策划） */

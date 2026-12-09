@@ -61,7 +61,7 @@ def main(argv=None):
     i = 0
     for n, b in briefs.items():
         for x in b["inconsistencies"]:
-            if x["kind"] != "conflict":
+            if x["kind"] != "conflict" or x["resolved"]:
                 continue
             e = x["value"]
             i += 1
@@ -89,7 +89,7 @@ def main(argv=None):
                 note = t.get("note") or ""
                 out.append(f"- ☐ `{t.get('id')}` {_s(t.get('title') or '', 80)}" + (f" — {_s(note, 160)}" if note else ""))
             out.append("")
-    routed = [(n, x) for n, b in briefs.items() for x in b["inconsistencies"] if x["kind"] != "conflict"]
+    routed = [(n, x) for n, b in briefs.items() for x in b["inconsistencies"] if x["kind"] != "conflict" and not x["resolved"]]
     if routed:
         out += ["## 4. 已分流的不一致（不需策划处理）", ""]
         for n, x in routed:

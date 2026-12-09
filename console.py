@@ -37,6 +37,7 @@ import wireless as W  # noqa: E402
 import jobs as J  # noqa: E402
 import report as RP  # noqa: E402
 import basemerge as BM  # noqa: E402
+import confirm as CF  # noqa: E402
 import jiraflow as JF  # noqa: E402
 import updater as U  # noqa: E402
 
@@ -355,7 +356,7 @@ def intel_project(project):
                 tested["last"][v] = tested["last"].get(v, 0) + 1
         fields = b.get("fields") or {}
         for it in b.get("inconsistencies") or []:
-            incons.append({"feature": b["name"], "title": b.get("title"), "item": it["value"], "kind": it["kind"]})
+            incons.append({"feature": b["name"], "title": b.get("title"), "item": it["value"], "kind": it["kind"], "resolved": it["resolved"]})
         for k in b.get("unconfirmed") or []:   # 只有期望类字段算待确认；操作类字段跑一遍就知道对不对
             v = fields.get(k) or {}
             pending.append({"feature": b["name"], "title": b.get("title"), "field": k, "source": v.get("source"), "ref": v.get("ref")})
@@ -613,8 +614,8 @@ def version_detail(project, version):
                 v = c["last"]["verdict"]
                 tot["last"][v] = tot["last"].get(v, 0) + 1
         pend = list(b.get("unconfirmed") or [])   # 只算期望类字段
-        inc = [{"kind": x["kind"], "item": x["value"]} for x in b.get("inconsistencies") or []]
-        conflicts = [x["item"] for x in inc if x["kind"] == "conflict"]
+        inc = [{"kind": x["kind"], "item": x["value"], "resolved": x["resolved"]} for x in b.get("inconsistencies") or []]
+        conflicts = [x["item"] for x in inc if x["kind"] == "conflict" and not x["resolved"]]
         ikc = b.get("inconsistency_counts") or {}
         tot["pending"] += len(pend)
         tot["inconsistencies"] += len(conflicts)
@@ -756,6 +757,17 @@ def _jf(fn, *a, **kw):
     try:
         return fn(*a, **kw)
     except (JF.JiraError, J.JobError, ValueError) as e:
+        raise ApiError(str(e))
+
+
+def _cf(fn, project, version, *a):
+    """策划确认闭环（confirm.py）。"""
+    _need(project, "项目名"); _need(version, "版本号")
+    try:
+        return fn(project, version, *a)
+    except FileNotFoundError as e:
+        raise ApiError(str(e), 404)
+    except (CF.ConfirmError, JF.JiraError, ValueError) as e:
         raise ApiError(str(e))
 
 
@@ -957,6 +969,9 @@ GET_ROUTES = {
     "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
     "/api/version/base": lambda q: base_progress(_q1(q, "project"), _q1(q, "version")),
+    "/api/confirm": lambda q: _cf(CF.items, _q1(q, "project"), _q1(q, "version")),
+    "/api/confirm/text": lambda q: _cf(CF.text, _q1(q, "project"), _q1(q, "version"), _q1(q, "jira") or None, _q1(q, "fmt") or "markdown"),
+    "/api/confirm/pull": lambda q: _cf(CF.pull, _q1(q, "project"), _q1(q, "version")),
     "/api/boot": boot_info,
     "/api/jira": lambda q: jira_status(),
     "/api/ledger/item": lambda q: ledger_item(_need(_q1(q, "uid"), "台账编号")),
@@ -1039,6 +1054,8 @@ POST_ROUTES = {
     "/api/jira": jira_save,
     "/api/jira/file": lambda b: _jf(JF.file_issue, _need(b.get("uid"), "台账编号"), b.get("role") or None, b.get("summary") or None, b.get("description") or None),
     "/api/jira/sync": jira_sync,
+    "/api/confirm/send": lambda b: _cf(CF.send, b.get("project"), b.get("version"), b.get("keys") or None),
+    "/api/confirm/apply": lambda b: _cf(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),
     "/api/regress": regress_create,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},

@@ -342,10 +342,20 @@ def inconsistency_list(fields_or_raw):
     return [x for x in (v if isinstance(v, list) else [v]) if x]
 
 
+def inconsistency_resolved(item):
+    """策划已定夺（confirm.py 回写的 resolution.choice）的不一致不再计数，原文保留备查。"""
+    return isinstance(item, dict) and isinstance(item.get("resolution"), dict) and bool(item["resolution"].get("choice"))
+
+
 def inconsistency_counts(items):
+    """各分类未定夺的条数，另加 resolved（已定夺）。items 是原文列表。"""
     out = {k: 0 for k in INCONSISTENCY_KINDS}
+    out["resolved"] = 0
     for it in items:
-        out[inconsistency_kind(it)] += 1
+        if inconsistency_resolved(it):
+            out["resolved"] += 1
+        else:
+            out[inconsistency_kind(it)] += 1
     return out
 
 
@@ -678,7 +688,7 @@ def load_feature(project, name, version=None):
                 elif kind == "expect" and not k.endswith("_doc"):
                     by_basis["unconfirmed" if basis == "plain" else basis].append(k)
             incs = inconsistency_list(fields)
-            incs = [{"kind": inconsistency_kind(x), "value": x} for x in incs]   # value 是原文（对象或字符串）
+            incs = [{"kind": inconsistency_kind(x), "value": x, "resolved": inconsistency_resolved(x)} for x in incs]   # value 是原文（对象或字符串）
             points = []
             for tp in raw.get("test_points") or []:
                 if isinstance(tp, dict) and not tp.get("deprecated"):
@@ -688,7 +698,7 @@ def load_feature(project, name, version=None):
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
                     "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
-                    "reference": reference, "inconsistencies": incs, "inconsistency_counts": inconsistency_counts(incs),
+                    "reference": reference, "inconsistencies": incs, "inconsistency_counts": inconsistency_counts([x["value"] for x in incs]),
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
                     "touches": raw.get("touches") or {},
                     "config_warnings": warnings, "rule": FEATURE_RULE,
