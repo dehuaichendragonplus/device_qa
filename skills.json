@@ -1,0 +1,10 @@
+{
+  "skills": [
+    {
+      "name": "feature-brief-draft",
+      "version": "1.0.0",
+      "description": "给功能 / 活动生成或补全真机测试用的功能说明书草稿（feature_brief），并做需求 / 配置 / 实现三方静态核对",
+      "files": ["SKILL.md", "subagent-brief.md"]
+    }
+  ]
+}
