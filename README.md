@@ -28,6 +28,16 @@ https://github.com/dehuaichendragonplus/device_qa.git#upm
 - 启动：`RuntimeInitializeOnLoadMethod(BeforeSceneLoad)` 自建 `DontDestroyOnLoad` 物体，不用改游戏代码。端口可用环境变量 `AI_AUTOTEST_PORT` 改，截图目录 `AI_AUTOTEST_OUT`（默认 `persistentDataPath/AutoTestShots`）。
 - `exec` 命令会加载执行器推来的 DLL，等于远程代码执行，**只能进开发包**。
 
+## 编辑器面板：一键更新与桥设置
+
+菜单 **Tools → device-qa → 桥与 Skill**：
+
+- **桥包**：显示已装版本、引用方式（跟 `#upm` / 钉 `#upm-vX.Y.Z` / 旧写法）和 GitHub 上最新发布版，点「更新到 X」重新解析 git 依赖（钉版本的换成新标签，旧 `?path=` 写法迁到 `#upm`）。更新后提交 `Packages/packages-lock.json`。
+- **Claude Code Skill**：device-qa 配套的 skill（如 `feature-brief-draft`）从 `skills` 分支按版本安装 / 更新到 `<仓库根>/.claude/skills/`（目录可改）；装的版本记在 skill 目录的 `.deviceqa-skill.json`。用 `ln -s` 链到本地 device-qa 的 skill 不动它。skill 里的命令仍要用本机的 device-qa 仓库。
+- **桥设置**（1.10 起）：启用桥、监听方式（所有网卡 = USB 转发 + WiFi 直连 / 仅 127.0.0.1）、局域网发现、TCP 端口、发现端口。保存到 `ProjectSettings/DeviceQaBridge.json`（提交进仓库，团队共用），编辑器 Play Mode 直接生效；出 **Development** 包时临时放进 `Assets/DeviceQaGenerated/Resources/` 打进包，出包后删掉，Release 包不带。优先级：环境变量 `AI_AUTOTEST_*` > 项目设置 > 默认值。
+- **运行状态**：Play Mode 下桥是否在监听、本机可用的 WiFi 直连序列号（`lan:<IP>:<端口>`，可复制）。
+- **更新源**：默认 `https://raw.githubusercontent.com/dehuaichendragonplus/device_qa`，访问不了 GitHub 时换成镜像；可开「启动时检查」，每天最多一次，有更新在 Console 提示。面板的本机设置在 `UserSettings/DeviceQaPanel.json`（不进仓库）。
+
 ## 每个项目要做的：写一个 IGameAdapter
 
 在项目自己的 asmdef 里（如 `Assets/Scripts/AutoTest.MyGame/Game.AutoTest.MyGame.asmdef`，references **只引用 `Game.AutoTest`**，同样带 `UNITY_EDITOR || DEVELOPMENT_BUILD` 约束）实现 `AutoTest.IGameAdapter`，桥启动时用反射找到第一个实现并实例化；找不到也能跑，只是 `state` 里没有 stage / 快照。
@@ -59,10 +69,11 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 包版本（`package.json`，标签 `bridge-vX.Y.Z`）的补丁号只改文档、样例等非运行时内容，不改 `Version`。
 
-发版：改 `package.json` 的 `version` 并提交 → 推 `bridge-vX.Y.Z` 标签（必须与 `version` 一致）→ GitHub Actions（`.github/workflows/publish-upm.yml`）自动把包拆到 `upm` 分支并打 `upm-vX.Y.Z` 标签，项目在 Package Manager 里即可看到 Update。Actions 不可用时在仓库根目录手动跑 `unity/publish_upm.sh`（`--dry-run` 先看）。
+发版：改 `package.json` 的 `version` 并提交 → 推 `bridge-vX.Y.Z` 标签（必须与 `version` 一致）→ GitHub Actions（`.github/workflows/publish-upm.yml`）自动把包拆到 `upm` 分支并打 `upm-vX.Y.Z` 标签，同时把 `skills/` 发布到 `skills` 分支，项目在 Package Manager 或编辑器面板里即可更新。只更新 skill：改 `skills/skills.json` 里对应 skill 的 `version` 并提交，推 `skills-vX` 标签（任意不重复的名字）。Actions 不可用时在仓库根目录手动跑 `unity/publish_upm.sh`（`--dry-run` 先看，`--skills-only` 只发 skill）。
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|
+| 1.10.0 | 1.10 | 编辑器面板（Tools → device-qa）：桥包 / skill 一键更新、桥设置；项目级桥设置 `ProjectSettings/DeviceQaBridge.json`（启用 / 监听 / 发现 / 端口），`ping` 带 `config`，feature `bridge_config` |
 | 1.9.0 | 1.9 | 默认监听 `0.0.0.0:27183`（仍兼容本机回环转发），新增 UDP `27184` 同 WiFi 自动发现（`lan_discover`）与截图回传（`file_b64`） |
 | 1.8.2 | 1.8 | 新增出包门禁 `Editor/ReleaseGuard.cs`：非 Development 包里出现 `Game.AutoTest*` 程序集时让出包失败；运行时代码不变 |
 | 1.8.1 | 1.8 | 新增 Samples~ 适配器骨架；运行时代码与 1.8.0 相同 |

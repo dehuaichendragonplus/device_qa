@@ -22,7 +22,7 @@ namespace AutoTest
 {
     public sealed class AutoTestBridge : MonoBehaviour
     {
-        public const string Version = "1.9";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
+        public const string Version = "1.10";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
                                                // 1.3：click_xy 同时给游戏的 AutoTestInput.QueueTap 排一次按下（3D / 世界坐标输入，见 WorldTap）
                                                // 1.4：storage（存档读写）/ reflect（成员访问链表达式）/ freeze·unfreeze / hide·show / world_point；screenshot 改为帧末抓屏自己写文件
                                                // 1.5：probe / ui（规则引擎清场）/ time（钉住时间偏移）/ bi（SDK 待发队列旁路）/ bus（事件总线旁听）/ perf / exec（档 2 片段）；
@@ -31,11 +31,20 @@ namespace AutoTest
                                                // 1.7：ping 带 app_id（Application.identifier，执行器按包名防串线）；gm_list 列出 SRDebugger 全部 GM 项
                                                // 1.8：storage 去掉内置的 SDK 识别，存档注册表 / 落盘 / 打码改由执行器下发（storage 的 config、probe 的 storage_config），feature storage_config
                                                // 1.9：默认监听 0.0.0.0（兼容回环转发 + 局域网 WiFi 直连）、UDP 27184 自动发现、file_b64 回传截图
+                                               // 1.10：项目级桥设置（BridgeConfig：启用 / 监听方式 / 发现 / 端口，编辑器面板写 ProjectSettings/DeviceQaBridge.json），ping 带 config
         public const int DefaultPort = 27183;
         public const int DefaultDiscoverPort = 27184;
         public const int LogCapacity = 500;
 
         private static AutoTestBridge s_instance;
+        private static BridgeConfig s_config;
+
+        /// <summary>编辑器面板经反射读的运行状态。</summary>
+        public static bool IsRunning => s_instance != null && s_instance._running;
+        public static int ListenPort => s_instance != null ? s_instance._port : 0;
+        public static bool ListenLoopbackOnly => s_config != null && s_config.LoopbackOnly;
+        public static bool DiscoveryRunning => s_instance != null && s_instance._udp != null;
+        public static BridgeConfig Config => s_config ?? (s_config = BridgeConfig.Load());
         public static AutoTestBridge Instance => s_instance;
 
         private TcpListener _listener;
@@ -96,6 +105,12 @@ namespace AutoTest
         {
             if (!(Debug.isDebugBuild || Application.isEditor)) return;
             if (s_instance != null) return;
+            s_config = BridgeConfig.Load();
+            if (!s_config.Enabled)
+            {
+                Debug.Log("[AutoTestBridge] 已在项目桥设置中关闭（" + s_config.Source + "），不启动");
+                return;
+            }
             var go = new GameObject("AutoTestBridge");
             DontDestroyOnLoad(go);
             go.AddComponent<AutoTestBridge>();
@@ -106,10 +121,9 @@ namespace AutoTest
             if (!(Debug.isDebugBuild || Application.isEditor)) { Destroy(gameObject); return; }
             if (s_instance != null && s_instance != this) { Destroy(gameObject); return; }
             s_instance = this;
-            var envPort = Environment.GetEnvironmentVariable("AI_AUTOTEST_PORT");
-            if (!string.IsNullOrEmpty(envPort) && int.TryParse(envPort, out var p)) _port = p;
-            var envDisc = Environment.GetEnvironmentVariable("AI_AUTOTEST_DISCOVER_PORT");
-            if (!string.IsNullOrEmpty(envDisc) && int.TryParse(envDisc, out var dp)) _discoverPort = dp;
+            var cfg = Config;
+            _port = cfg.Port;
+            _discoverPort = cfg.DiscoverPort;
             _outDir = Environment.GetEnvironmentVariable("AI_AUTOTEST_OUT");
             if (string.IsNullOrEmpty(_outDir)) _outDir = Path.Combine(Application.persistentDataPath, "AutoTestShots");
             Application.runInBackground = true;   // 失焦也要走帧，否则宿主下的命令没人处理
@@ -126,7 +140,8 @@ namespace AutoTest
             _isEditor = Application.isEditor;
             _screenStr = Screen.width + "x" + Screen.height;
             StartListener();
-            Debug.Log("[AutoTestBridge] v" + Version + " listening :" + _port + " (discover udp :" + _discoverPort + ") adapter=" + (_adapter != null ? _adapter.Name : "(none: " + _adapterError + ")") + " out=" + _outDir);
+            Debug.Log("[AutoTestBridge] v" + Version + " listening " + (cfg.LoopbackOnly ? "127.0.0.1" : "") + ":" + _port
+                + (_udp != null ? " (discover udp :" + _discoverPort + ")" : " (discover off)") + " config=" + cfg.Source + " adapter=" + (_adapter != null ? _adapter.Name : "(none: " + _adapterError + ")") + " out=" + _outDir);
         }
 
         private void OnDestroy()
@@ -166,8 +181,8 @@ namespace AutoTest
 
         private void StartListener()
         {
-            var listenMode = Environment.GetEnvironmentVariable("AI_AUTOTEST_LISTEN");
-            var ip = string.Equals(listenMode, "loopback", StringComparison.OrdinalIgnoreCase) ? IPAddress.Loopback : IPAddress.Any;
+            var cfg = Config;
+            var ip = cfg.LoopbackOnly ? IPAddress.Loopback : IPAddress.Any;
             try
             {
                 _listener = new TcpListener(ip, _port);
@@ -181,8 +196,7 @@ namespace AutoTest
             _running = true;
             _acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "AutoTestBridge.Accept" };
             _acceptThread.Start();
-            if (!string.Equals(listenMode, "loopback", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(Environment.GetEnvironmentVariable("AI_AUTOTEST_DISCOVER"), "0", StringComparison.Ordinal))
+            if (!cfg.LoopbackOnly && cfg.Discover)
                 StartDiscovery();
         }
 
@@ -330,7 +344,7 @@ namespace AutoTest
             BiQueueTap.Tick();
         }
 
-        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config", "file_b64", "lan_discover" };
+        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config", "file_b64", "lan_discover", "bridge_config" };
 
         private void Update()
         {
@@ -426,6 +440,7 @@ namespace AutoTest
                         ["run_in_background"] = Application.runInBackground, ["editor"] = Application.isEditor,
                         ["capabilities"] = Capabilities(),
                         ["features"] = new List<object>(Features), ["scripting_backend"] = ScriptingBackend(),
+                        ["config"] = new Dictionary<string, object> { ["source"] = Config.Source, ["listen"] = Config.LoopbackOnly ? "loopback" : "any", ["discover"] = _udp != null, ["port"] = _port, ["discover_port"] = _discoverPort },
                     };
                 case "state":
                 {
