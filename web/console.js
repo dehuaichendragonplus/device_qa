@@ -683,10 +683,18 @@ function jcRow(c, test, j, selCol){
   return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div></td>
     <td>${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
-      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
+      <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>${jcMergedPill(x)}` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
     <td style="white-space:nowrap" onclick="event.stopPropagation()">${test && x?.problem && !it.jira ? `<a href="javascript:void 0" onclick="jiraDraft(${jsq(x.uid)})">提 Jira</a>　` : ""}${x ? `<a href="javascript:void 0" onclick="jcOpen(${jsq(x.uid)})" title="侧栏查看用例详情、Jira 提单历史与回归记录">详情</a>` : ""}</td></tr>
     ${open ? `<tr><td colspan="${cols}" style="background:var(--line2)">${jcDetail(x.uid, test)}</td></tr>` : ""}`;
+}
+// 合并单：同一张 Jira 单下的其他问题（全部回归通过才关单，任一未通过就重开）
+function jcMergedPill(x){
+  const key = x?.issue?.jira; if(!key) return "";
+  const sib = (JC.r?.issues || []).filter(y => y.issue?.jira === key && !["invalid", "dup"].includes(y.issue?.status));
+  if(sib.length < 2 && !(x.issue.merged > 1)) return "";
+  const n = Math.max(sib.length, x.issue.merged || 0), ok = sib.filter(y => y.issue?.status === "verified").length;
+  return ` <span class="pill gray" title="这张单合并了 ${n} 个问题：${esc(sib.map(y => y.title || y.id).join("、"))}。同单问题全部回归通过才关闭工单，任一未通过就重开">合并单 ${ok}/${n} 通过</span>`;
 }
 // 一个问题的回归任务历史：每个回归任务（含还没出结论的）+ 该任务对这条问题的回归结论与对 Jira 的操作
 function jcRegs(x){

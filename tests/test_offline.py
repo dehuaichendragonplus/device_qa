@@ -1285,6 +1285,63 @@ class TestJiraMerge(unittest.TestCase):
             self.assertEqual([(u, kw["jira"], kw["status"], kw["role"]) for u, kw in set_calls], [("s/a", "FAKE-9", "filed", "dev"), ("s/b", "FAKE-9", "filed", "dev")])
 
 
+class TestJiraMergeRegress(unittest.TestCase):
+    """合并单回归：同单问题逐个回归，全部通过才关单；任一未通过就重开，已重开过不重复流转；同步一张单只查一次。"""
+
+    def test_merged_regress_and_sync(self):
+        import jiraflow as JF
+        from unittest import mock
+        iss = {u: {"jira": "FAKE-7", "status": "fixed", "merged": 3} for u in ("s/a", "s/b", "s/c")}
+        iss["s/x"] = {"jira": "FAKE-8", "status": "fixed"}
+        def issue_set(uid, status=None, by="", regress=None, **kw):
+            it = iss.setdefault(uid, {})
+            if status: it["status"] = status
+            if regress: it["regress"] = it.get("regress", []) + [regress]
+            it.update({k: v for k, v in kw.items() if v is not None})
+            return it
+        job = {"id": "jr", "kind": "regress", "project": "demo",
+               "items": [{"feature": "f", "id": k, "uid": f"s/{k}", "jira": "FAKE-8" if k == "x" else "FAKE-7"} for k in "abcx"]}
+        ledger = []
+        def rec(k, v, t):
+            ledger.append({"uid": f"r/{k}{t}", "job_id": "jr", "feature": "f", "id": k, "verdict": v, "t": t, "title": k.upper(), "project": "demo"})
+        comments, flows = [], []
+        jobs_stub = type("J", (), {"list_jobs": staticmethod(lambda limit=1000: [job])})
+        with mock.patch.object(JF.R, "issues", lambda: iss), mock.patch.object(JF.R, "issue_set", issue_set), \
+             mock.patch.object(JF.R, "ledger", lambda: ledger), mock.patch.object(JF, "project_conf", lambda p: {"close": "关闭", "reopen": "重新打开", "closed": [], "resolved": ["已解决"]}), \
+             mock.patch.object(JF, "comment", lambda k, t: comments.append((k, t))), mock.patch.object(JF, "transition", lambda k, n: (flows.append((k, n)), n)[1]), \
+             mock.patch.object(JF, "attach", lambda k, p: []), mock.patch.object(JF, "bundle", lambda r, tag="": ("/x.zip", [])), mock.patch.object(JF, "_images", lambda r, n=5: []):
+            self.assertEqual(JF.siblings("FAKE-7"), ["s/a", "s/b", "s/c"])
+            rec("x", "pass", 1); rec("a", "pass", 1)
+            JF.apply_regressions(jobs_stub)
+            self.assertEqual(flows, [("FAKE-8", "关闭")])                         # 普通单照旧：通过即关
+            self.assertEqual(iss["s/a"]["status"], "verified")                  # 合并单：a 过了但 b、c 没过，不关
+            self.assertIn("还有 2 个问题没回归通过", [t for k, t in comments if k == "FAKE-7"][0])
+            rec("b", "fail", 2); rec("c", "fail", 2)
+            JF.apply_regressions(jobs_stub)
+            self.assertEqual(flows[1:], [("FAKE-7", "重新打开")])                 # b 未过 → 重开；c 也未过，但单已重开，不重复流转
+            self.assertEqual((iss["s/b"]["status"], iss["s/c"]["status"]), ("reopened", "reopened"))
+            self.assertIn("不再流转", iss["s/c"]["regress"][-1]["action"])
+            JF.apply_regressions(jobs_stub)                                     # 幂等
+            self.assertEqual(len(flows), 2)
+            # 开发再次解决 → 同步：一张单只查一次，重开的两个都回到待回归
+            got = []
+            with mock.patch.object(JF, "configured", lambda p=None: True), mock.patch.object(JF, "fix_notes", lambda k: []), \
+                 mock.patch.object(JF, "issue", lambda k: (got.append(k), {"fields": {"status": {"name": "已解决"}}})[1]):
+                out = JF.sync()
+            self.assertEqual((got, out["resolved"], out["checked"]), (["FAKE-7"], ["FAKE-7"], 1))
+            self.assertEqual((iss["s/b"]["status"], iss["s/c"]["status"], iss["s/a"]["status"]), ("fixed", "fixed", "verified"))
+            rec("b", "pass", 3); rec("c", "pass", 3)
+            JF.apply_regressions(jobs_stub)
+            self.assertEqual(flows[2:], [("FAKE-7", "关闭")])                      # 最后一个通过才关单，只流转一次
+            self.assertIn("已全部回归通过", comments[-1][1])
+            # 建回归任务时带上同单的其他问题
+            iss["s/b"]["status"] = "fixed"
+            ledger += [{"uid": u, "project": "demo", "feature": "f", "id": u[-1], "title": u[-1].upper(), "issue": iss[u]} for u in ("s/a", "s/b", "s/c")]
+            with mock.patch.object(JF, "configured", lambda p=None: False):
+                items = JF.regress_items("demo", uids=["s/b"])
+            self.assertEqual([m["uid"] for m in items[0]["merged"]], ["s/a", "s/c"])
+
+
 class TestPlatformVersionGate(unittest.TestCase):
     """测试版本必须等于手机上装的包版本；任务可限定平台；进度与报告可分平台看。"""
 

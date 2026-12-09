@@ -514,6 +514,12 @@ def file_merged(uids, summary=None, description=None, by="控制台"):
             "count": len(rows), "issues": issues}
 
 
+def siblings(key, issues=None):
+    """同一张 Jira 单下的全部问题 uid（合并提单时一张单对应多个问题；不是问题 / 重复的不算）。"""
+    issues = R.issues() if issues is None else issues
+    return [u for u, it in issues.items() if it.get("jira") == key and it.get("status") not in ("invalid", "dup")]
+
+
 # ---------------------------------------------------------------- 同步状态
 def sync(project=None):
     """查已提单 / 已重开 / 待回归的问题对应的工单：进了「已解决」的改成「已解决待回归」；
@@ -522,6 +528,13 @@ def sync(project=None):
     if not configured():
         return {**out, "skipped": "还没配置 Jira"}
     rows = {r["uid"]: r for r in R.ledger()}
+    got, notes_cache, seen = {}, {}, set()   # 合并单：一张单只查一次，单下每个问题各自更新状态
+
+    def notes_of(key):
+        if key not in notes_cache:
+            notes_cache[key] = fix_notes(key)
+        return notes_cache[key]
+
     for uid, it in R.issues().items():
         if not it.get("jira") or it.get("status") not in ("filed", "reopened", "fixed"):
             continue
@@ -529,22 +542,29 @@ def sync(project=None):
         if project and row.get("project") != project:
             continue
         try:
-            f = (issue(it["jira"]).get("fields") or {})
+            if it["jira"] not in got:
+                got[it["jira"]] = issue(it["jira"]).get("fields") or {}
+            f = got[it["jira"]]
         except JiraError as e:
-            out["errors"].append(f"{it['jira']}：{e}")
+            if it["jira"] not in seen:
+                out["errors"].append(f"{it['jira']}：{e}")
+            seen.add(it["jira"])
             continue
-        out["checked"] += 1
+        if it["jira"] not in seen:
+            out["checked"] += 1
+        seen.add(it["jira"])
         st = (f.get("status") or {}).get("name") or ""
         fv = [v.get("name") for v in f.get("fixVersions") or [] if v.get("name")]
         extra = {"jira_status": st, "fix_versions": fv, "resolved_at": f.get("resolutiondate") or ""}
         conf = project_conf(row.get("project"))
         if st in conf["closed"]:   # Jira 上直接关闭：算闭环，不再回归
             R.issue_set(uid, status="closed", by="Jira 同步", **extra)
-            out.setdefault("closed", []).append(it["jira"])
+            if it["jira"] not in out.setdefault("closed", []):
+                out["closed"].append(it["jira"])
             continue
         if it.get("status") == "fixed":   # 已解决待回归：只刷新修复方的回复，回归前可能又补了说明
             try:
-                ns = fix_notes(it["jira"])
+                ns = notes_of(it["jira"])
                 if ns != (it.get("fix_notes") or []):
                     R.issue_set(uid, by="Jira 同步", fix_notes=ns)
             except JiraError as e:
@@ -554,11 +574,12 @@ def sync(project=None):
             continue
         if st in conf["resolved"]:
             try:   # 修复方的回复（修复说明、怎么验证、影响范围）给回归测试用
-                extra["fix_notes"] = fix_notes(it["jira"])
+                extra["fix_notes"] = notes_of(it["jira"])
             except JiraError as e:
                 out["errors"].append(f"{it['jira']} 取评论失败：{e}")
             R.issue_set(uid, status="fixed", by="Jira 同步", **extra)
-            out["resolved"].append(it["jira"])
+            if it["jira"] not in out["resolved"]:
+                out["resolved"].append(it["jira"])
         elif st != it.get("jira_status"):
             R.issue_set(uid, by="Jira 同步", **extra)
     return out
@@ -579,8 +600,9 @@ def version_ok(app_version, fix_versions):
 
 def regress_items(project, job_id=None, uids=None):
     """要回归的问题：已解决待回归（给了 uids 时只取这些），给了 job_id 时只取来自这个任务的。"""
-    out = []
-    for r in R.ledger():
+    out, ledger, issues, notes_cache = [], R.ledger(), R.issues(), {}
+    by_uid = {x["uid"]: x for x in ledger}
+    for r in ledger:
         it = r.get("issue") or {}
         if r.get("project") != project or not it.get("jira"):
             continue
@@ -593,13 +615,18 @@ def regress_items(project, job_id=None, uids=None):
             continue
         notes = it.get("fix_notes") or []
         if configured(project):
-            try:   # 建回归任务时再取一次，拿到最新的回复
-                notes = fix_notes(it["jira"])
+            try:   # 建回归任务时再取一次，拿到最新的回复（合并单只取一次）
+                if it["jira"] not in notes_cache:
+                    notes_cache[it["jira"]] = fix_notes(it["jira"])
+                notes = notes_cache[it["jira"]]
                 if notes != (it.get("fix_notes") or []):
                     R.issue_set(r["uid"], by="Jira 同步", fix_notes=notes)
             except JiraError:
                 pass
-        out.append({"feature": r.get("feature") or "", "id": r.get("id"), "title": r.get("title"), "uid": r["uid"], "jira": it["jira"],
+        sib = [u for u in siblings(it["jira"], issues) if u != r["uid"]]
+        merged = [{"uid": u, "title": (by_uid.get(u) or {}).get("title"), "feature": (by_uid.get(u) or {}).get("feature"), "id": (by_uid.get(u) or {}).get("id"),
+                   "status": (issues.get(u) or {}).get("status")} for u in sib]
+        out.append({"feature": r.get("feature") or "", "id": r.get("id"), "title": r.get("title"), "uid": r["uid"], "jira": it["jira"], "merged": merged or None,
                     "fix_versions": it.get("fix_versions") or [], "resolved_at": it.get("resolved_at") or "",
                     "fix_notes": [{k: c.get(k) for k in ("author", "author_name", "created", "body")} for c in notes],
                     "original": {k: r.get(k) for k in ("verdict", "expected", "actual", "steps", "evidence", "app_version", "basis")}})
@@ -633,6 +660,10 @@ def apply_regressions(jobs_mod=None):
                    "session_id": r.get("session_id")}
             ver = " ".join(x for x in (r.get("app_version"), f"({r['app_code']})" if r.get("app_code") else "") if x) or "—"
             where = f"设备 {r.get('model') or ''} {r.get('serial') or ''}，包版本 {ver}，测试会话 {r.get('session_id')}，回归任务 {j['id']}"
+            # 合并单：一张单下有多个问题，逐个回归。全部回归通过才关闭；任一未通过就重开（已因别的问题重开过就不再流转）
+            sib = siblings(item["jira"])
+            others = [u for u in sib if u != uid]
+            tag = f"（合并单，共 {len(sib)} 个问题）" if others else ""
             # 回复修复方：@ 写修复说明的人，带上回归 AI 按修复说明逐条验证的结果（qa_record 的 note）
             notes = (R.issues().get(uid) or {}).get("fix_notes") or item.get("fix_notes") or []
             authors = list(dict.fromkeys(c.get("author") for c in notes if c.get("author")))
@@ -644,18 +675,30 @@ def apply_regressions(jobs_mod=None):
                     R.issue_set(uid, by="回归", regress=rec)
                     out["noted"].append(item["jira"])
                 elif v == "pass":
-                    comment(item["jira"], f"【device-qa 回归通过】{at}{r.get('title') or r.get('id')}\n实际：{r.get('actual') or '与期望一致'}{reply}\n{where}")
-                    tn = transition(item["jira"], conf["close"])
-                    rec["action"] = f"评论 + 流转「{tn}」"
-                    R.issue_set(uid, status="verified", by="回归", regress=rec)
-                    out["closed"].append(item["jira"])
+                    iss = R.issues()
+                    pending = [u for u in others if (iss.get(u) or {}).get("status") != "verified"]
+                    left = f"\n本单还有 {len(pending)} 个问题没回归通过，暂不关闭" if pending else (f"\n本单 {len(sib)} 个问题已全部回归通过" if others else "")
+                    comment(item["jira"], f"【device-qa 回归通过】{tag}{at}{r.get('title') or r.get('id')}\n实际：{r.get('actual') or '与期望一致'}{reply}{left}\n{where}")
+                    if pending:
+                        rec["action"] = f"评论（合并单还有 {len(pending)} 个问题没回归通过，暂不关闭）"
+                        R.issue_set(uid, status="verified", by="回归", regress=rec)
+                        out["noted"].append(item["jira"])
+                    else:
+                        tn = transition(item["jira"], conf["close"])
+                        rec["action"] = f"评论 + 流转「{tn}」" + ("（合并单全部回归通过）" if others else "")
+                        R.issue_set(uid, status="verified", by="回归", regress=rec)
+                        out["closed"].append(item["jira"])
                 elif v in ("fail", "mismatch"):
                     steps = "\n".join(f"# {s}" for s in r.get("steps") or [])
-                    comment(item["jira"], f"【device-qa 回归未通过】{at}{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
+                    comment(item["jira"], f"【device-qa 回归未通过】{tag}{at}{r.get('title') or r.get('id')}\n期望：{r.get('expected') or '—'}\n"
                                           f"实际：{r.get('actual') or '—'}{reply}\n{('复现步骤：' + chr(10) + steps + chr(10)) if steps else ''}{where}\n本次回归的完整测试数据见附件 dqa_regress_*.zip")
                     att = attach(item["jira"], _images(r) + [bundle(r, tag="regress")[0]])
-                    tn = transition(item["jira"], conf["reopen"])
-                    rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 个附件，含回归数据包）' if att else ''} + 流转「{tn}」"
+                    iss = R.issues()
+                    if any((iss.get(u) or {}).get("status") == "reopened" for u in others):   # 合并单已因别的问题重开：不再重复流转
+                        flow = "（合并单已因其他问题重开，不再流转）"
+                    else:
+                        flow = f" + 流转「{transition(item['jira'], conf['reopen'])}」"
+                    rec["action"] = f"评论{'（附 ' + str(len(att)) + ' 个附件，含回归数据包）' if att else ''}{flow}"
                     R.issue_set(uid, status="reopened", by="回归", regress=rec)
                     out["reopened"].append(item["jira"])
                 else:

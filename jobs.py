@@ -142,7 +142,7 @@ def _resolve_items(project, version, items, kind):
         for it in items:
             if not it.get("uid") or not it.get("jira") or not it.get("id"):
                 raise JobError("回归项要有台账编号 uid、Jira 单号和用例 id")
-            out.append({k: it.get(k) for k in ("feature", "id", "title", "uid", "jira", "fix_versions", "resolved_at", "fix_notes", "original")})
+            out.append({k: it.get(k) for k in ("feature", "id", "title", "uid", "jira", "fix_versions", "resolved_at", "fix_notes", "original", "merged")})
         return out
     for it in items:
         feat = P.check_name("需求名", (it or {}).get("feature") or "")
@@ -544,6 +544,8 @@ def _regress_instructions(j):
             "控制台会把它连同结论评论到 Jira 并 @ 写修复说明的人。",
             "每个问题记一次 qa_record：id、feature 用 items 里的原值（job_id 自动带上）；修好了 verdict=pass，仍有问题 fail / mismatch（actual 写现在的现象、带截图证据、steps 写复现步骤），"
             "环境不满足 blocked。结论记下后控制台自动回写 Jira：通过 → 评论并关闭；未通过 → 评论并重新打开。你不要自己操作 Jira。",
+            "合并单：items[].merged 不为空表示这张 Jira 单是多个问题合并提的（merged 列出同单的其他问题）。每个问题仍各记一次 qa_record，"
+            "fix_notes 是整张单的修复说明，只回应和本问题相关的部分；控制台在同单问题全部回归通过后才关闭工单，任一未通过就重开。",
             "全部做完：session_close，再 qa_job(op='finish', summary=每个单号的回归结论)。"]
 
 
