@@ -1,0 +1,25 @@
+# 推送 bridge-vX.Y.Z 标签时，把 Unity 桥包发布到 upm 分支（包在根目录）并打 upm-vX.Y.Z 标签。
+# 项目引用 https://github.com/dehuaichendragonplus/device_qa.git#upm，即可在 Package Manager 里点 Update 升级。
+name: 发布 Unity 桥包 (UPM)
+
+on:
+  push:
+    tags: ['bridge-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 配置 git 身份
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: 拆分并推送 upm 分支
+        run: unity/publish_upm.sh

@@ -1,16 +1,27 @@
 # device-qa AutoTest Bridge（Unity 包）
 
-游戏内的自动化桥。装进开发包后在手机上监听 `127.0.0.1:27183`，Mac 上的 device-qa（同仓库根目录的 MCP 服务 / Python 客户端）经 USB 端口转发连上来。协议见 [`docs/04`](../../docs/04-桥说明与协议参考.md)。
+游戏内的自动化桥。装进开发包后在手机上监听 `127.0.0.1:27183`，Mac 上的 device-qa（同仓库根目录的 MCP 服务 / Python 客户端）经 USB 端口转发连上来。协议见 [`docs/04`](https://github.com/dehuaichendragonplus/device_qa/blob/main/docs/04-桥说明与协议参考.md)。
 
 ## 安装
 
 > Release 包不带桥：桥和适配器的 asmdef 只在 `UNITY_EDITOR || DEVELOPMENT_BUILD` 下编译；包里的 `Editor/ReleaseGuard.cs` 在非 Development 出包时复查编出来的 DLL，出现 `Game.AutoTest*` 就让出包失败（适配器 asmdef 请命名为 `Game.AutoTest.<项目>`）。
 
-在项目的 `Packages/manifest.json` 里加（`#` 后面固定到一个版本标签或提交，别跟着 main 漂）：
+**推荐：跟随 `upm` 分支，在 Package Manager 里一键升级。** Window → Package Manager → 左上角 `+` → *Add package from git URL…*，填：
+
+```
+https://github.com/dehuaichendragonplus/device_qa.git#upm
+```
+
+等价于在 `Packages/manifest.json` 的 `dependencies` 里加：
 
 ```json
-"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#<标签或提交>"
+"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git#upm"
 ```
+
+- `upm` 分支只包含本包（包在根目录），只在发版（推 `bridge-vX.Y.Z` 标签）时由 GitHub Actions 更新，不会跟着 main 上的未发布改动漂。
+- 升级：Package Manager → 选中本包 → 右下角 **Update**，即拉取 `upm` 最新发布版；实际用的提交记在 `Packages/packages-lock.json`，提交它就能让打包机和同事用同一版。
+- 需要钉死版本（如封版期间）时把 `#upm` 换成 `#upm-vX.Y.Z`；之后再改回 `#upm` 或换新标签即可升级。
+- 包不用拷进工程：不要再放 `Assets/Scripts/AutoTest/` 或 `Packages/` 下的本地副本（有的话删掉，否则类型重复）。只有打包机访问不了 GitHub 时才退回本地包。
 
 - 程序集 `Game.AutoTest` 带 `defineConstraints: UNITY_EDITOR || DEVELOPMENT_BUILD`，**Release 包里整个程序集不存在**；`Awake` 再查一次 `Debug.isDebugBuild`。发版前用 `release_scan.py` 扫包确认。
 - 只依赖 UnityEngine + UnityEngine.UI，不引用任何游戏 / SDK 程序集。SRDebugger、DOTween、Spine、Newtonsoft.Json、Google.Protobuf、HybridCLR 都按名字反射，项目里有才用，没有就对应功能返回 `unsupported`。
@@ -21,7 +32,7 @@
 
 在项目自己的 asmdef 里（如 `Assets/Scripts/AutoTest.MyGame/Game.AutoTest.MyGame.asmdef`，references **只引用 `Game.AutoTest`**，同样带 `UNITY_EDITOR || DEVELOPMENT_BUILD` 约束）实现 `AutoTest.IGameAdapter`，桥启动时用反射找到第一个实现并实例化；找不到也能跑，只是 `state` 里没有 stage / 快照。
 
-起步可以直接用骨架：Package Manager → 本包 → Samples →「IGameAdapter 骨架」→ Import（源文件在 `Samples~/AdapterTemplate/`），改名后按注释填反射路径。完整接入步骤见仓库 [docs/10 新项目接入准备指南](../../docs/10-新项目接入准备指南.md)。
+起步可以直接用骨架：Package Manager → 本包 → Samples →「IGameAdapter 骨架」→ Import（源文件在 `Samples~/AdapterTemplate/`），改名后按注释填反射路径。完整接入步骤见仓库 [docs/10 新项目接入准备指南](https://github.com/dehuaichendragonplus/device_qa/blob/main/docs/10-新项目接入准备指南.md)。
 
 **游戏类型一律经 `AutoTest.Reflect` 按全名取**（`Reflect.FindType("MyGame.GameManager")`、`GetStatic` / `Get` / `Call` / `CallGeneric` / `EnumValue`），不要在 adapter 的 asmdef 里引用游戏程序集：用 HybridCLR 的项目里游戏逻辑程序集是热更的，AOT 侧硬引用会让出包时的 UnityLinker 失败（编辑器里却能编译能跑）。
 
@@ -46,7 +57,9 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 `AutoTestBridge.Version` 与 `ping.bridge` 一致；执行器按 `ping.features` 判能力，不按版本号。各版本加了什么见 `Runtime/AutoTestBridge.cs` 文件头。
 
-包版本（`package.json`，标签 `bridge-vX.Y.Z`）的补丁号只改文档、样例等非运行时内容，不改 `Version`：
+包版本（`package.json`，标签 `bridge-vX.Y.Z`）的补丁号只改文档、样例等非运行时内容，不改 `Version`。
+
+发版：改 `package.json` 的 `version` 并提交 → 推 `bridge-vX.Y.Z` 标签（必须与 `version` 一致）→ GitHub Actions（`.github/workflows/publish-upm.yml`）自动把包拆到 `upm` 分支并打 `upm-vX.Y.Z` 标签，项目在 Package Manager 里即可看到 Update。Actions 不可用时在仓库根目录手动跑 `unity/publish_upm.sh`（`--dry-run` 先看）。
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|

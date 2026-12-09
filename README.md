@@ -80,10 +80,10 @@ python3 ~/device-qa/console.py                            # 可视化控制台�
 
 > 完整的准备清单（开工前评估、要收集的信息、出包、验收、常见坑）见 [`docs/10`](docs/10-新项目接入准备指南.md)；下面是最短路径。
 
-**游戏侧**：在 `Packages/manifest.json` 加桥包（`#` 后固定到标签或提交），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
+**游戏侧**：在 Package Manager 用 git URL 加桥包（跟 `#upm` 分支，之后在 Package Manager 里点 Update 升级），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
 
 ```json
-"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git?path=unity/com.deviceqa.autotest-bridge#bridge-v1.8.2"
+"com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git#upm"
 ```
 
 **电脑侧（macOS / Windows）**：要有 `adb`（Android，放进 PATH）和 Python 3。Windows 下命令里的 `python3` 换成 `py` 或 Python 的完整路径。

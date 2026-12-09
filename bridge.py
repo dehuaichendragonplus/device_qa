@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""真机自动化客户端：经 USB 端口转发连游戏内 AutoTestBridge（协议 v1，桥代码随公司 AI 自动测试流水线进各项目的 Assets/Scripts/AutoTest/）。
+"""真机自动化客户端：经 USB 端口转发连游戏内 AutoTestBridge（协议 v1，桥代码是 UPM 包 com.deviceqa.autotest-bridge，项目按 git URL …/device_qa.git#upm 引用）。
 
 协议：一行一个 JSON，{"id":n,"cmd":"...","args":{...}} → {"id":n,"ok":true,"data":{...}} / {"ok":false,"code":..,"error":..}。
 桥 1.4 新增 storage / reflect / freeze / hide / world_point；连 1.3 包时这些命令返回 unknown_cmd。
