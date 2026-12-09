@@ -26,9 +26,9 @@ python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "
 读配置表：直接 json.load 产物文件。GM 代码在 `<GM 代码位置>`；GM 调用写 `["分类", "成员名"]`，属性带值写第三项。
 
 ## 铁律（违反即返工）
-- 期望值（开启条件、数值、奖励、规则）**只能来自配置表或需求文档**；代码里的写法只写进 `impl_note` / 测试点 `note`，对应字段 `value: null, source: "code"`，测试点 `kind: "explore"`。
+- 期望值（开启条件、数值、奖励、规则）**只能来自配置表或需求文档**；**移植功能**本项目没依据的先回原作核实（原作：`<原作项目 / 仓库路径 / 分支，没有就删掉>`），核实到写 `source: "port"`、`ref` 写原作出处，用例 `expect.from_port`；代码里的写法只写进 `impl_note` / 测试点 `note`，对应字段 `value: null, source: "code"`，测试点 `kind: "explore"`。
 - **代码可以作为"怎么操作 / 怎么观察"的来源**：入口、界面节点名、GM 序列、探针反射表达式、日志关键字、埋点调用点。
-- `confirmed_by` 一律空字符串，`status` 一律 `"draft"`，`updated` 写 `<今天日期>`。
+- `confirmed_by` 一律空字符串，`status` 一律 `"draft"`，版本情报写 `stage: "draft"`（定稿由单独的定稿任务做），`updated` 写 `<今天日期>`。
 - 按字段名猜的含义写"（含义待策划确认）"。
 - 需求 / 配置 / 代码三方不一致只报事实、不判对错，写进 `inconsistencies` 数组（每条：项、需求值+出处、配置值+出处、代码值+出处，外加 `kind`：conflict / stale_doc / config_unused / note，见 schema.md §4.3）。
 - 不写项目禁词：`<竞品名 / 内部代号等，没有就删掉这条>`。
@@ -55,7 +55,7 @@ python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "
   ```
 - 最终回报（简洁）：
   1. 每个功能一行：文件名、test_points 按 basis 分布、probes 数量
-  2. 待策划确认的关键期望项
+  2. **待确认项（放最前面、逐条列）**：需求、字段或不一致项、各方说法与出处、该谁确认；回原作核实了哪些单列
   3. 三方不一致清单
   4. **新核实的源码事实**：每条带"证据路径:行号 + 证据等级（读码确证 / 推断）"，由主会话回填事实资料
   5. 没把握、没写的部分

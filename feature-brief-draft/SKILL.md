@@ -19,8 +19,10 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
 1. **期望值只能来自需求文档或配置表，不能从实现代码推。** 开启条件、规则、奖励、数值这类字段：
    - 需求文档写了 → `source: "requirement"`，`ref` 写文档路径 + 章节；
    - 配置表有 → `source: "config"`，`ref` 写表名 + 字段 / 行；
+   - **移植功能**（照搬自另一个项目 / 游戏的原作）本项目没依据的 → 先回原作核实（`version-intel-workflow.md` §1.5），核实到 → `source: "port"`，`ref` 写原作出处；
    - 只有代码里有 → `value: null`，`source: "code"`，代码的写法写进 `impl_note`（"代码里的实现是……，请确认是否符合需求"）。
 2. **`confirmed_by` 永远留空。** 只有人（策划 / QA）能填。AI 不得替人确认，也不得把 `status` 改成 draft 以外的值。
+5. **先汇报待确认、清零后再定稿。** 收集阶段写出的版本情报是草稿（`stage: "draft"`），回报时把待确认项逐条列在最前面；待确认项全部解决（策划确认 / 定夺、或原作核实）后，才按结论出最终版情报和测试用例（`stage: "final"`）。AI 不得在还有待确认项时写 `stage: "final"`。
 3. 字段含义只是按字段名猜的，要在 `impl_note` 或 value 里写"（待确认）"，不要写成定论。
 4. 三方不一致**只报事实，不判哪边对**。
 
@@ -52,12 +54,12 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    写完 `qa_job(op="finish")`，summary 里写明收进了哪些受影响用例。
    **本版本没改动的需求**不要重写：版本测试会自动沿用最近的情报。控制台「按最新代码刷新」任务（kind=refresh）只刷新「怎么操作」——入口 / UI 节点路径、setup 的 GM 成员、probes、用例 steps / observe 里的路径和 GM——期望字段（value / source / ref / confirmed_by）和用例 expect / id 一律不动，写成本版本情报并带 `carried_from`、`refreshed`；代码和期望对不上只写进 `inconsistencies`。
    **更新基础说明书**跟着测试自动做：执行测试的 AI 把某个用例记为通过，或探索用例的观察结果与情报一致（`qa_record` 带 `matches_intel=true`，观察核对，不算确认）时，这个用例随即更新进基础说明书；需求的用例全部核对完后规则字段也一并更新（规则见 device-qa `basemerge.py`，控制台版本页「基础情报更新进度」可预览）。写情报的 AI 不直接改基础说明书。
-7. **交付**：按版本生成的，回报按 `version-intel-workflow.md` §4 的结构写。用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单，交策划 / QA。告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
+7. **交付**：按版本生成的，回报按 `version-intel-workflow.md` §4 的结构写——**待确认项放最前面、逐条列，写清该谁确认**；移植功能回原作核实了哪些单列一节。待确认清零后走 §5 定稿（控制台「定稿」按钮 / `qa_job` kind=finalize）。用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单，交策划 / QA。告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
 
 ## 字段格式
 
 完整格式、判据规则、版本字段、自检命令都在 `schema.md`。要点：
 
-- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed；`source=config` 且有 `ref` → config；否则 unconfirmed；直接写值 → plain。测试点：`expect.from_config` 有表和字段 → config，否则 explore。
+- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed；`source=config` 且有 `ref` → config；`source=port` 且有 `ref` → port（原作核实）；否则 unconfirmed；直接写值 → plain。测试点：`expect.from_config` 有表和字段 → config；`from_port` 有 ref → port；`from_field` / `from_resolution` 跟随它指向的字段 / 定夺；否则 explore。
 - GM 一律写 C# 成员名（`member`），不写面板上的显示名。
 - 项目另备一份 `app_map.json`（全局导航），新会话先读它。

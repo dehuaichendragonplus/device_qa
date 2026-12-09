@@ -3,6 +3,7 @@
   "title": "每日宝箱（虚构示例）",
   "project": "demo",
   "status": "draft",
+  "stage": "draft",
   "updated": "2026-01-20",
   "doc": "1.1.0：每天可领次数由写死 1 次改为读 tbdailychest.ClaimTimes；老用例 chest_claim_once 改写为 chest110_claim_times（note 里写了“由 daily_chest/chest_claim_once 改写”，合入时自动替换）。本版本没删玩法，removes 为空。其余沿用基础说明书。由 AI 从需求 / 配置表 / 源码整理，待策划确认。",
   "docs": {

@@ -27,10 +27,10 @@ features/<项目>/
 
 | 写法 | 示例 | basis |
 |---|---|---|
-| 对象形式（推荐） | `{"value": …, "source": "requirement\|config\|code\|device", "confirmed_by": "", "ref": "依据", "impl_note": "代码里的写法（只作参考）"}` | `confirmed_by` 非空 → `confirmed`；否则 `source=config` 且有 `ref` → `config`；否则 → `unconfirmed` |
+| 对象形式（推荐） | `{"value": …, "source": "requirement\|config\|port\|code\|device", "confirmed_by": "", "ref": "依据", "impl_note": "代码里的写法（只作参考）"}` | `confirmed_by` 非空 → `confirmed`；否则 `source=config` 且有 `ref` → `config`；否则 `source=port` 且有 `ref` → `port`；否则 → `unconfirmed` |
 | 直接写值 | `"known_limits": ["…"]` | `plain`（按未确认对待） |
 
-- `source` 填 `requirement`（需求文档 / 工单，`ref` 写文档路径和章节，或工单号）、`config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`code`（只有代码依据，此时 `value: null`，代码的写法写进 `impl_note`）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。
+- `source` 填 `requirement`（需求文档 / 工单，`ref` 写文档路径和章节，或工单号）、`config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`port`（**移植功能**回原作核实过，`ref` 写 `"<原作> <仓库路径:行 / 表.字段@行 / 情报 功能.字段>"`，`value` 写原作的值，见 `version-intel-workflow.md` §1.5；本项目需求 / 配置有依据时不用它）、`code`（只有代码依据，此时 `value: null`，代码的写法写进 `impl_note`）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。
 - **期望类字段**（开启条件、规则、数值、奖励、购买）的 `source` 不能是 `code` 却带着 value。
 - 字段分两类，决定控制台「待确认」数：**操作类**（`docs`、`entry`、`setup`、`config_tables`、`observe_logs`、`known_limits`、`bi`，以及名字以 `_note` / `_ui` / `_doc` 结尾的、`source=device` 的）讲“怎么进、怎么造数、去哪看”，跑一遍用例就知道对不对，**不计入待确认**；其余字段都按**期望类**，没有 `confirmed_by` 就计入待策划确认。所以别把操作信息写成新的自定义字段名，也别把期望写进操作类字段。
 - `confirmed_by` 生成情报的 AI **永远留空**，只能由策划或 QA 填。
@@ -85,7 +85,14 @@ features/<项目>/
 }
 ```
 
-- 判据：`confirmed_by` 非空 → `confirmed`；`expect.from_config` 写了表和字段 → `config`；其余 → `explore`。
+- 判据（按顺序取第一个满足的）：
+  - `confirmed_by` 非空 → `confirmed`；
+  - `expect.from_config` 写了表和字段 → `config`；
+  - `expect.from_port: {"ref": "<原作出处>"}`（移植功能回原作核实过） → `port`，判「与原作一致 / 不一致」；
+  - `expect.from_resolution: "<不一致的 item>"`，且那条不一致已被策划定夺（有 `resolution`） → `confirmed`；
+  - `expect.from_field: "<本说明书的期望字段名>"`，且那个字段已是 `confirmed` / `port` / `config` → 跟它一级；
+  - 其余 → `explore`。
+- 期望还在等确认的用例（草稿阶段）照样写，用 `from_field` / `from_resolution` 指明它依赖哪个待确认项：策划确认或定夺后判据自动升级。
 - `<...>` 是执行时现算的占位（先读探针或配置表），不要把表里的具体数抄进期望。
 - 只有代码依据的点：`kind: "explore"`，`expect` 留空，代码的写法写进 `note`。
 - 版本情报里由老用例改写来的：`note` 以“由 <原需求>/<原用例 id> 改写：<为什么受影响>”开头。**这句话系统会解析**（`basemerge.py` 的 `REWRITE_RE`）：测通后合入基础说明书时，同一需求的老用例会被新用例替换，别的需求的老用例会被标为废弃。所以格式必须一字不差：`由 需求名/用例id 改写`，需求名和用例 id 写英文名，不写中文标题；被改写的老用例**不要**再写进 `removes`。
@@ -142,9 +149,11 @@ features/<项目>/
 | `removes` | AI | 本版本删掉的玩法对应的老用例 id 列表（被改写的用例不用列，见 §4.1 改写规则）；这个需求的用例全部测通后，系统会把这些用例在基础说明书里标为废弃 |
 | `carried_from` | 刷新任务 | 本版本没改动、只是按最新代码刷新的情报，写取自哪个版本（或 `"base"`），同时写 `refreshed: "YYYY-MM-DD"` |
 | `generated_by_job` / `generated_for` | 生成任务 | **只写在顺带补出来的基础说明书里**：任务 id 和版本号 |
+| `stage` | 生成 / 定稿任务 | `"draft"`：收集阶段写的草稿，还有待确认项（生成任务一律写这个）；`"final"`：待确认项清零后由定稿任务写（`version-intel-workflow.md` §5）。草稿阶段的需求默认不能建执行测试任务 |
+| `finalized` | 定稿任务 | 定稿日期 `YYYY-MM-DD` |
 
 写法：以 `feature_brief(project, 需求, version)` 返回的那份情报为底稿，整份复制后只改本版本变化的规则、配置和用例。没改的字段原样保留，`confirmed_by` 不动。
-`touches`、`carried_from`、`refreshed`、`version`、`removes` 不会合入基础说明书。
+`touches`、`carried_from`、`refreshed`、`version`、`removes`、`stage`、`finalized` 不会合入基础说明书。
 
 ## 6. 版本清单（`versions/<版本>/version.json`）
 
