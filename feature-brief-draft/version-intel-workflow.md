@@ -20,7 +20,7 @@
 
 ### 1.1 Jira 工单
 
-- Jira 项目 key：先看 profile 的 `intel_sources.jira_project`；没配就看 device-qa 设置里的 `jira_projects.<项目>.key`；都没有就问用户。
+- Jira 项目 key：先看 profile 的 `intel_sources.jira_project`（同时读 `jira_note`、`requirements_doc`，项目有特殊查法写在那里）；没配就看 device-qa 设置里的 `jira_projects.<项目>.key`；都没有就问用户。
 - 先按版本查（用 jira MCP 的 `jira_search`）：
   ```
   project = <KEY> AND fixVersion = "<版本>" ORDER BY key
@@ -120,4 +120,8 @@ git diff --stat <上个发版点>..HEAD -- <config_tables 产物目录> <源表�
 }
 ```
 
-全部是选填，只是给 AI 读的说明，device-qa 的代码不依赖它们。
+另外两类写法：
+- 需求不在 Jira 时（比如写在版本规划表里），加 `requirements_doc` 写清需求在哪、怎么按版本找；Jira 没建版本的，`jira_version_field` 留空，在 `jira_note` 写实际的查法（按创建时间、标题里的需求名、label）。
+- 任何一项需要补充说明的，加一个同名的 `<字段>_note`。
+
+全部是选填，只是给 AI 读的说明，device-qa 的代码不依赖它们。读到 `_note` / `requirements_doc` 时按里面写的查法走，优先于 §1 的默认查法。
