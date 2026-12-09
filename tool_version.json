@@ -1,7 +1,16 @@
 {
-    "version": "0.8.0",
+    "version": "0.8.1",
     "date": "2026-12-09",
     "changelog": [
+        {
+            "version": "0.8.1",
+            "date": "2026-12-09",
+            "notes": [
+                "新命令 qa_setup.py sync-config：把项目仓库的配置表产物同步进配置仓库快照，记录来源提交（config_tables.source.json），--commit 只提交快照文件",
+                "配置表快照过期检测：本机找得到项目仓库时，config_table 发现快照与项目仓库产物不一致会警告并改读项目仓库；qa_record 记 basis=config 的结论时同样提醒，避免把快照过期误判成「需求 / 配置不一致」",
+                "新设置 project_repos：各项目仓库的本机路径（不配则用快照来源记录、配置仓库 projects.json）"
+            ]
+        },
         {
             "version": "0.8.0",
             "date": "2026-12-09",

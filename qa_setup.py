@@ -14,6 +14,11 @@
     python3 qa_setup.py skills <项目仓库或 .claude/skills 目录> [--name 名字 …]
         把本工具 skills/ 下登记在 skills.json 的 skill 复制安装到项目的 .claude/skills/（已是最新的跳过，
         链接到本工具的不动），写 .deviceqa-skill.json——与 Unity 编辑器面板 Tools → device-qa 的格式一致，之后两边都能更新。
+    python3 qa_setup.py sync-config <项目 …|--all> [--repo 项目仓库] [--profile-repo 配置仓库] [--check] [--commit]
+        程序机器用：把项目仓库工作区 config_tables 目录的 *.json 镜像到配置仓库 <项目>/ 下同一相对路径，
+        写来源记录 <项目>/config_tables.source.json（项目仓库路径、项目提交、表所在子模块提交、同步时间）。
+        --check 只比对、不写；--commit 同步后在配置仓库只提交快照文件（不带别的改动）。项目仓库路径不给时
+        依次取设置 project_repos、来源记录、配置仓库 projects.json。见 configsync.py。
 
 配置仓库的约定：每个项目一个一级子目录，里面有 .device-qa-root 标记和 profiles/（见 profile.py）。
 默认目录下的仓库会被自动发现，不需要再设 DEVICE_QA_PROFILES。
@@ -30,6 +35,7 @@ sys.path.insert(0, TOOL_DIR)
 import profile as P  # noqa: E402
 import compat as C  # noqa: E402
 import updater as U  # noqa: E402
+import configsync as CS  # noqa: E402
 
 MCP_NAME = "device-qa"
 
@@ -229,6 +235,14 @@ def cmd_status(a):
                 print(f"  {proj}：配置表导出自 {v.get('ref')} {str(v.get('commit'))[:10]}（{v.get('commit_time')}）")
         if i.get("stale"):
             print("  ⚠ " + i["stale"])
+        for d in P.repo_profile_dirs(r):
+            proj = os.path.basename(os.path.dirname(d))
+            try:
+                c = CS.check(proj, P.load(os.path.join(d, proj + ".json")))
+            except Exception:  # noqa: BLE001
+                continue
+            if c and c.get("stale"):
+                print(f"  ⚠ {proj}：配置表快照与本机项目仓库有 {len(c['tables'])} 张表不同，运行 {CS.sync_hint(proj)}")
     if not P.profile_repos():
         print("配置仓库：无")
     e = mcp_entry()
@@ -304,6 +318,61 @@ def cmd_skills(a):
         print(f"✓ {name}：{msg}")
 
 
+def cmd_sync_config(a):
+    projects = list(a.project or [])
+    if a.all:
+        repos = [os.path.abspath(os.path.expanduser(a.profile_repo))] if a.profile_repo else P.profile_repos()
+        for r in repos:
+            projects += [os.path.basename(os.path.dirname(d)) for d in P.repo_profile_dirs(r)]
+        projects = list(dict.fromkeys(projects))
+    if not projects:
+        raise SystemExit("给出项目名（可多个）或 --all")
+    if a.repo and len(projects) != 1:
+        raise SystemExit("--repo 只能和一个项目一起用")
+    bad, committed = False, []
+    for proj in projects:
+        try:
+            r = CS.sync(proj, a.repo, a.profile_repo, dry_run=a.check)
+        except Exception as e:  # noqa: BLE001
+            bad = True
+            print(f"✗ {proj}：{e}")
+            continue
+        d = r["diff"]
+        state = "一致" if not r["changed_files"] else f"内容不同 {len(d['changed'])}、新增 {len(d['missing'])}、删除 {len(d['extra'])}"
+        verb = "比对" if a.check else ("已同步" if r["changed_files"] else "无需同步")
+        dirty = f"，⚠ 表目录有 {r['tables_dirty']} 个未提交改动（快照带上了工作区内容）" if r.get("tables_dirty") else ""
+        if r.get("tables_pinned_commit"):
+            dirty += (f"，⚠ {r['tables_repo']} 工作区在 {str(r.get('tables_commit'))[:10]}，主仓记录的子模块指针是 "
+                      f"{r['tables_pinned_commit'][:10]}（快照取的是工作区）")
+        print(f"✓ {proj}：{verb}（{state}）← {r['project_repo']} {str(r.get('project_commit'))[:10]}，"
+              f"表 {r.get('tables_repo', '.')}@{str(r.get('tables_commit'))[:10]}，{r['files']} 个文件{dirty}")
+        for k, label in (("changed", "改"), ("missing", "增"), ("extra", "删")):
+            for f in d[k][:20]:
+                print(f"    {label} {f}")
+            if len(d[k]) > 20:
+                print(f"    …另有 {len(d[k]) - 20} 个")
+        if a.check and r["changed_files"]:
+            bad = True
+        if a.commit and not a.check:
+            root, paths = CS.snapshot_paths(proj, a.profile_repo)
+            P._git(root, "add", "-A", "--", *paths)
+            if P._git(root, "diff", "--cached", "--quiet", "--", *paths) is None:   # 有暂存的改动（--quiet 有差异时返回 1）
+                msg = (f"chore({proj}): 配置表快照同步到 {r.get('tables_repo', '.')} {str(r.get('tables_commit'))[:8]}"
+                       f"（{state}）\n\n来源：{r['project_repo']} @ {str(r.get('project_commit'))[:10]}，由 qa_setup.py sync-config 生成")
+                out = subprocess.run(["git", "-C", root, "commit", "-q", "-m", msg, "--", *paths], capture_output=True, **C.TEXT)
+                if out.returncode:
+                    bad = True
+                    print(f"  ✗ 提交失败：{out.stderr.strip()}")
+                else:
+                    committed.append(root)
+                    print(f"  ✓ 已在 {root} 提交（只含快照文件），记得推送")
+            else:
+                print("  · 快照文件没有变化，不用提交")
+    if not a.check and not a.commit:
+        print("同步完记得在配置仓库提交推送快照（或加 --commit 只提交快照文件）")
+    sys.exit(1 if bad else 0)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -323,8 +392,15 @@ def main(argv=None):
     k.add_argument("target", help="项目仓库根目录，或直接给 .claude/skills 目录")
     k.add_argument("--name", action="append", help="只装这个 skill（可重复），默认全部")
     k.add_argument("--force", action="store_true", help="已是最新也重装")
+    sc = sub.add_parser("sync-config", help="把项目仓库的配置表产物同步进配置仓库快照，并记录来源提交")
+    sc.add_argument("project", nargs="*", help="项目名（配置仓库里的目录名），可多个")
+    sc.add_argument("--repo", help="项目仓库路径（只同步一个项目时用；不给按设置 project_repos → 来源记录 → projects.json 找）")
+    sc.add_argument("--profile-repo", help="配置仓库路径（默认按自动发现顺序找第一个含该项目的）")
+    sc.add_argument("--all", action="store_true", help="配置仓库里的全部项目")
+    sc.add_argument("--check", action="store_true", help="只比对、不写（有差异时退出码 1）")
+    sc.add_argument("--commit", action="store_true", help="同步后在配置仓库只提交快照文件")
     a = ap.parse_args(argv)
-    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills,
+    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills, "sync-config": cmd_sync_config,
      "mcp-config": lambda _: print(mcp_howto())}[a.cmd](a)
 
 

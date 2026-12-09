@@ -33,6 +33,7 @@ import record as R  # noqa: E402
 import impact as I  # noqa: E402
 import jobs as J  # noqa: E402
 import basemerge as BM  # noqa: E402
+import configsync as CS  # noqa: E402
 
 import updater as U  # noqa: E402
 
@@ -766,12 +767,15 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
             raise S.QAError("bad_args", str(e))
     if not evidence and getattr(s, "last_image", None):
         evidence = [s.last_image]
+    cfg_warn = _config_basis_warning(getattr(s, "project", None), basis)
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
            "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
            "job_id": job_id, "test_version": (job or {}).get("version"),
            "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
+    if cfg_warn:
+        rec["config_warning"] = cfg_warn
     s.__dict__.setdefault("_results", []).append(rec)
     R.result(s, rec)
     latest = {}
@@ -797,6 +801,9 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
                                          + ("；这个需求的用例已全部核对完，规则字段也已更新" if bm["complete"] else ""))
             except Exception as e:  # noqa: BLE001
                 out["base_intel"] = f"更新基础说明书失败（不影响结论）：{e}"
+    if cfg_warn:
+        out["config_warning"] = cfg_warn + ("结论是 mismatch / fail 的，先同步快照再用 config_table 重读表值复核，确认后用同一个 id 重记。"
+                                            if verdict in ("mismatch", "fail") else "")
     return out
 
 
@@ -920,19 +927,24 @@ def t_feature_brief(project, name, version=None):
 
 @tool("config_table", "读配置表", "只读查项目的配置表产物（项目配置 config_tables 目录下的 JSON，也就是 QA 手上的配置表）。"
       "不带 table：列出全部表名和行数；带 table：返回字段名和按 where 过滤后的行（where 是 {字段: 值}，按字符串相等比较；"
-      "fields 只取部分字段）。feature_brief 里 basis=config 的期望值要用它读出实际表值再比，不要凭说明书里抄的数。",
+      "fields 只取部分字段）。feature_brief 里 basis=config 的期望值要用它读出实际表值再比，不要凭说明书里抄的数。"
+      "配置从配置仓库加载时读的是表快照：本机找得到项目仓库且快照与项目仓库产物不一致时，返回 snapshot_warning，"
+      "默认（source=auto）改读项目仓库产物（read_from=project）；此时不要把快照里的旧值当期望判「需求 / 配置不一致」。",
       {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase；对象型文件写 表.节，如 battlepass.rules"),
        "where": d({"type": "object"}, "过滤条件 {字段: 值}"), "fields": {"type": "array", "items": STR, "description": "只返回这些字段"},
-       "limit": d(INT, "最多返回行数，默认 50，最大 500")},
+       "limit": d(INT, "最多返回行数，默认 50，最大 500"),
+       "source": {"type": "string", "enum": ["auto", "snapshot", "project"],
+                  "description": "读哪份：auto（默认）快照过期且本机有项目仓库时读项目仓库，否则读快照；snapshot 只读快照；project 只读本机项目仓库"}},
       ["project"], session=False, read_only=True, idempotent=True)
-def t_config_table(project, table=None, where=None, fields=None, limit=50):
+def t_config_table(project, table=None, where=None, fields=None, limit=50, source="auto"):
     prof = P.load(project)
     base = P.config_base(prof)
     if not base:
         raise ValueError(f"项目 {project} 的配置没写 config_tables（配置表产物目录）")
+    base, meta = _config_source(project, prof, base, table, source or "auto")
     if not table:
         return {"project": project, "dir": base, "tables": P.config_tables(base),
-                "note": "表按文件名查（可在子目录里）；带 sections 的是对象型文件，用 表.节 读其中一个列表"}
+                "note": "表按文件名查（可在子目录里）；带 sections 的是对象型文件，用 表.节 读其中一个列表", **meta}
     rows = P.config_rows(base, table)
     names = []
     for r in rows:
@@ -945,7 +957,52 @@ def t_config_table(project, table=None, where=None, fields=None, limit=50):
     if fields:
         sel = [{k: r.get(k) for k in fields} for r in sel]
     return {"table": table, "fields": names, "total": len(rows), "matched": len(sel), "rows": sel[:limit],
-            "truncated": len(sel) > limit}
+            "truncated": len(sel) > limit, **meta}
+
+
+def _config_source(project, prof, base, table, source):
+    """配置表快照过期检测（configsync.check）：决定读快照还是本机项目仓库，返回 (目录, 附加到结果里的说明)。"""
+    if source not in ("auto", "snapshot", "project"):
+        raise ValueError("source 只能是 auto / snapshot / project")
+    try:
+        chk = CS.check(project, prof)
+    except Exception as e:  # noqa: BLE001
+        chk = {"comparable": False, "note": f"核对快照是否过期失败：{e}"}
+    if chk is None:                      # 项目仓库里直接读，没有快照
+        if source == "snapshot":
+            raise ValueError(f"项目 {project} 的配置不是从配置仓库加载的，没有快照可读")
+        return base, {}
+    if not chk.get("comparable"):
+        if source == "project":
+            raise ValueError(f"本机找不到项目 {project} 的仓库：" + chk.get("note", ""))
+        return base, {"read_from": "snapshot", "snapshot_note": chk.get("note")}
+    meta = {"snapshot_source": {k: (chk.get("source") or {}).get(k) for k in ("synced_at", "tables_commit", "project_commit")} if chk.get("source") else None}
+    stale_here = chk["stale"] and (not table or table.partition(".")[0] in chk["tables"])
+    use_project = source == "project" or (source == "auto" and stale_here)
+    if chk["stale"]:
+        meta["snapshot_warning"] = chk["warning"]
+        meta["stale_tables"] = chk["tables"]
+        if table:
+            meta["table_stale"] = table.partition(".")[0] in chk["tables"]
+    if chk.get("source_behind"):
+        meta["source_behind"] = chk["source_behind"]
+    meta["read_from"] = "project" if use_project else "snapshot"
+    if use_project:
+        meta["read_dir"] = chk["project_dir"]
+        meta["read_note"] = "本次读的是本机项目仓库的产物（不是快照），可直接拿来算期望"
+        return chk["project_dir"], {k: v for k, v in meta.items() if v is not None}
+    return base, {k: v for k, v in meta.items() if v is not None}
+
+
+def _config_basis_warning(project, basis):
+    """qa_record 记 basis=config 的结论时：快照过期就给警告，避免把快照过期判成「需求 / 配置不一致」。"""
+    if not project or not str(basis or "").strip().lower().startswith("config"):
+        return None
+    try:
+        chk = CS.check(project)
+    except Exception:  # noqa: BLE001
+        return None
+    return chk.get("warning") if chk and chk.get("stale") else None
 
 
 # ---------------------------------------------------------------- prompts（§13.3）

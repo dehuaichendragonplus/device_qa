@@ -981,6 +981,141 @@ class TestProfileRepoInstall(unittest.TestCase):
         self.assertNotIn("hint", r)                                  # 刚提交过、没有上游 → 不算过期
 
 
+class TestConfigSnapshot(unittest.TestCase):
+    """配置仓库里的配置表快照：sync-config 从项目仓库同步并记来源；快照过期时 config_table 改读项目仓库并警告，qa_record 记 config 结论时警告。"""
+
+    def git(self, repo, *a):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env, text=True).stdout.strip()
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def setUp(self):
+        import profile as P
+        import configsync as CS
+        import qa_setup
+        self.P, self.CS, self.Q = P, CS, qa_setup
+        self.env = {k: os.environ.get(k) for k in ("DEVICE_QA_PROFILES", "DEVICE_QA_PROFILE_REPOS", "DEVICE_QA_PROJECT_REPOS", "DQP_SNAP_REPO")}
+        rel = "Res/Configs/data"
+        # 项目仓库：表在子模块式的独立 git 仓库 Res 里
+        self.proj = tempfile.mkdtemp(prefix="dq_snapproj_", dir=TMP)
+        self.git(self.proj, "init", "-q", "-b", "main")
+        res = os.path.join(self.proj, "Res")
+        os.makedirs(res)
+        self.git(res, "init", "-q", "-b", "main")
+        self.write(os.path.join(self.proj, rel, "tbitem.json"), [{"Id": 1, "Price": 10}])
+        self.write(os.path.join(self.proj, rel, "Sub", "tbshop.json"), [{"Id": 7, "Cost": 99}])
+        self.git(res, "add", "-A")
+        self.git(res, "commit", "-q", "-m", "tables v1")
+        # 配置仓库：snap/ 带标记、profiles、一份快照；projects.json 指向项目仓库
+        self.repo = tempfile.mkdtemp(prefix="dq_snaprepo_", dir=TMP)
+        self.git(self.repo, "init", "-q", "-b", "main")
+        open(os.path.join(self.repo, ".keep"), "w").close()
+        os.makedirs(os.path.join(self.repo, "snap", "profiles", "features", "snap"))
+        open(os.path.join(self.repo, "snap", P.ROOT_MARKER), "w").close()
+        self.write(os.path.join(self.repo, "snap", "profiles", "snap.json"), {"package": "com.example.snap", "config_tables": rel})
+        self.write(os.path.join(self.repo, "snap", rel, "tbitem.json"), [{"Id": 1, "Price": 5}])      # 旧值
+        self.write(os.path.join(self.repo, "snap", rel, "tbold.json"), [{"Id": 1}])                   # 项目里已删
+        self.write(os.path.join(self.repo, "projects.json"), {"projects": [{"name": "snap", "repo": self.proj}]})
+        self.write(os.path.join(self.repo, "VERSION.json"), {"snap": {"ref": "origin/main"}})
+        self.write(os.path.join(self.repo, "snap", "profiles", "features", "snap", "f.json"), {"name": "f"})
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-q", "-m", "init")
+        os.environ["DEVICE_QA_PROFILES"] = os.pathsep.join([os.path.join(self.repo, "snap", "profiles"), FIXTURE_PROFILES])
+        os.environ["DEVICE_QA_PROFILE_REPOS"] = self.repo
+        for k in ("DEVICE_QA_PROJECT_REPOS", "DQP_SNAP_REPO"):
+            os.environ.pop(k, None)
+        self.rel = rel
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def call(self, name, args):
+        import mcp_server as M
+        r = M.call_tool(name, args)
+        self.assertFalse(r.get("isError"), r)
+        return json.loads(r["content"][0]["text"])
+
+    def test_stale_snapshot_detected_and_project_preferred(self):
+        CS = self.CS
+        c = CS.check("snap")
+        self.assertTrue(c["comparable"] and c["stale"])
+        self.assertEqual(c["diff"], {"changed": ["tbitem.json"], "missing": ["Sub/tbshop.json"], "extra": ["tbold.json"]})
+        self.assertIn("sync-config snap", c["warning"])
+        r = self.call("config_table", {"project": "snap", "table": "tbitem"})
+        self.assertEqual((r["read_from"], r["rows"][0]["Price"], r["table_stale"]), ("project", 10, True))   # 默认改读项目仓库
+        self.assertIn("快照已过期", r["snapshot_warning"])
+        r = self.call("config_table", {"project": "snap", "table": "tbitem", "source": "snapshot"})
+        self.assertEqual((r["read_from"], r["rows"][0]["Price"]), ("snapshot", 5))                         # 显式读快照仍带警告
+        self.assertIn("snapshot_warning", r)
+        # 找不到项目仓库（QA 机器）→ 读快照，只说明无法核对
+        with open(os.path.join(self.repo, "projects.json"), "w", encoding="utf-8") as f:
+            json.dump({"projects": []}, f)
+        r = self.call("config_table", {"project": "snap", "table": "tbitem"})
+        self.assertEqual((r["read_from"], r["rows"][0]["Price"]), ("snapshot", 5))
+        self.assertIn("找不到项目仓库", r["snapshot_note"])
+        os.environ["DEVICE_QA_PROJECT_REPOS"] = json.dumps({"snap": self.proj})                          # 设置里配了本机路径
+        self.assertTrue(CS.check("snap")["stale"])
+
+    def test_sync_config_command(self):
+        CS, Q = self.CS, self.Q
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+            Q.main(["sync-config", "snap", "--check"])
+        self.assertEqual(cm.exception.code, 1, buf.getvalue())                       # --check 有差异 → 1，不写
+        self.assertTrue(CS.check("snap")["stale"])
+        # 配置仓库里别人改的说明书不能被一起提交
+        self.write(os.path.join(self.repo, "snap", "profiles", "features", "snap", "f.json"), {"name": "f2"})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as cm:
+            Q.main(["sync-config", "snap", "--commit"])
+        self.assertEqual(cm.exception.code, 0, buf.getvalue())
+        self.assertFalse(CS.check("snap")["stale"])
+        snap = os.path.join(self.repo, "snap", self.rel)
+        self.assertFalse(os.path.exists(os.path.join(snap, "tbold.json")))          # 项目里删掉的表快照里也删
+        self.assertTrue(os.path.isfile(os.path.join(snap, "Sub", "tbshop.json")))
+        src = CS.read_source(os.path.join(self.repo, "snap"))
+        self.assertEqual(src["project_repo"], os.path.abspath(self.proj))
+        self.assertEqual(src["tables_commit"], self.git(os.path.join(self.proj, "Res"), "rev-parse", "HEAD"))
+        self.assertEqual((src["tables_repo"], src["files"], src["tables_dirty"]), ("Res", 2, 0))
+        with open(os.path.join(self.repo, "VERSION.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["snap"]["tables"], 2)
+        changed = self.git(self.repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+        self.assertIn("snap/config_tables.source.json", changed)
+        self.assertNotIn("snap/profiles/features/snap/f.json", changed)
+        self.assertIn("snap/profiles/features/snap/f.json", self.git(self.repo, "status", "--porcelain"))   # 别人的改动原样留着
+        r = self.call("config_table", {"project": "snap", "table": "tbitem"})
+        self.assertEqual((r["read_from"], r["rows"][0]["Price"]), ("snapshot", 10))
+        self.assertNotIn("snapshot_warning", r)
+        self.assertEqual(r["snapshot_source"]["tables_commit"], src["tables_commit"])
+        # 项目又改了表 → 来源提交落后 + 过期
+        self.write(os.path.join(self.proj, self.rel, "tbitem.json"), [{"Id": 1, "Price": 12}])
+        self.git(os.path.join(self.proj, "Res"), "commit", "-qam", "v2")
+        c = CS.check("snap")
+        self.assertTrue(c["stale"])
+        self.assertIn("source_behind", c)
+        # 拒绝用空目录清空快照
+        empty = tempfile.mkdtemp(prefix="dq_empty_", dir=TMP)
+        os.makedirs(os.path.join(empty, self.rel))
+        with self.assertRaises(RuntimeError):
+            CS.sync("snap", empty)
+
+    def test_qa_record_warns_on_config_basis(self):
+        import mcp_server as M
+        self.assertIn("快照已过期", M._config_basis_warning("snap", "config:tbitem.1.Price"))
+        self.assertIsNone(M._config_basis_warning("snap", "confirmed:张三"))
+        self.assertIsNone(M._config_basis_warning("demo", "config:x"))          # 不是从配置仓库加载的项目不检测
+        self.CS.sync("snap")
+        self.assertIsNone(M._config_basis_warning("snap", "config:tbitem.1.Price"))
+
+
 class TestCompat(unittest.TestCase):
     def test_pid_alive_and_lock(self):
         import compat as C

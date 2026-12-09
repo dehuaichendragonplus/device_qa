@@ -18,6 +18,9 @@ SPEC = {
                       "多项目共用的配置仓库根目录（扫描其中带 .device-qa-root 的 <项目>/profiles）。$DEVICE_QA_HOME/profile-repos/ 下的仓库总会被扫描。", "立即"),
     "no_autodiscover": ("DEVICE_QA_NO_AUTODISCOVER", "bool", False, "不自动发现项目仓库里的配置",
                         "默认会读当前 git 仓库的 Tools/device_qa/profiles/；打开后只用上面配置的目录。", "立即"),
+    "project_repos": ("DEVICE_QA_PROJECT_REPOS", "json", {}, "项目仓库本机路径",
+                      "{项目: 本机项目仓库根目录}。配置从配置仓库加载时，config_table 用它核对配置表快照是否过期（过期时改读项目仓库产物并给出警告），"
+                      "qa_setup.py sync-config 也从这里同步快照。不配则依次用快照来源记录、配置仓库 projects.json 里的路径。", "立即"),
     "default_project": ("DEVICE_QA_PROJECT", "str", "", "默认项目", "命令行工具不带 --profile 时用的项目。", "立即"),
     "docs": ("DEVICE_QA_DOCS", "paths", [], "额外的手册目录", "项目专属的速查手册，guide(topic='doc:…') 能读到。", "新开的 MCP 进程"),
     "out_dir": ("DEVICE_QA_OUT", "path", "", "会话产物目录",
