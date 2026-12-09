@@ -1110,6 +1110,8 @@ POST_ROUTES = {
     "/api/version/stamp": lambda b: version_stamp(b.get("project"), b.get("version"), b.get("features") or []),
     "/api/jira": jira_save,
     "/api/jira/file": lambda b: _jf(JF.file_issue, _need(b.get("uid"), "台账编号"), b.get("role") or None, b.get("summary") or None, b.get("description") or None),
+    "/api/jira/merge/draft": lambda b: _jf(JF.draft_merged, b.get("uids") or []),
+    "/api/jira/merge/file": lambda b: _jf(JF.file_merged, b.get("uids") or [], b.get("summary") or None, b.get("description") or None),
     "/api/jira/sync": jira_sync,
     "/api/confirm/send": lambda b: _cf(CF.send, b.get("project"), b.get("version"), b.get("keys") or None),
     "/api/confirm/apply": lambda b: _cf(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),

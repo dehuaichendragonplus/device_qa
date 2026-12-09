@@ -431,6 +431,89 @@ def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
     return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err, "issue": it}
 
 
+# ---------------------------------------------------------------- 多个问题合并提一张单
+MERGE_MAX = 20
+
+
+def _merge_rows(uids):
+    """合并提单的校验：至少 2 条、同一项目、都没提过单、问题归属（岗位）相同。返回 (台账行列表, 岗位)。"""
+    uids = list(dict.fromkeys(u for u in uids or [] if u))
+    if len(uids) < 2:
+        raise JiraError("合并提单至少选 2 个问题")
+    if len(uids) > MERGE_MAX:
+        raise JiraError(f"一次最多合并 {MERGE_MAX} 个问题")
+    rows = [_row(u) for u in uids]
+    projects = {r.get("project") for r in rows}
+    if len(projects) > 1:
+        raise JiraError(f"只能合并同一个项目的问题：选中的来自 {sorted(projects)}")
+    filed = [f"{r.get('title') or r.get('id')}（{r['issue']['jira']}）" for r in rows if (r.get("issue") or {}).get("jira")]
+    if filed:
+        raise JiraError("这些问题已经提过单，不能再合并提：" + "、".join(filed))
+    roles = {}
+    for r in rows:
+        roles.setdefault(role_of(r), []).append(r.get("title") or r.get("id"))
+    if len(roles) > 1:
+        raise JiraError("只有问题归属相同的才能合并提一张单，选中的归属不同：" + "；".join(f"{R.ROLES.get(k, k)} {len(v)} 条" for k, v in roles.items())
+                        + "。先按归属分开选，或在问题详情里改归属")
+    return rows, next(iter(roles))
+
+
+def draft_merged(uids):
+    """合并提单预览：一张单写多个问题，每个问题一节（复用单条提单的描述），附件是各问题的截图与修复数据包。"""
+    rows, role = _merge_rows(uids)
+    conf = project_conf(rows[0].get("project"))
+    who = (conf["roles"] or {}).get(role) or ""
+    ds = [draft(r["uid"], role) for r in rows]
+    feats = list(dict.fromkeys(r.get("feature") or "" for r in rows if r.get("feature")))
+    titles = [r.get("title") or r.get("id") for r in rows]
+    summary = f"[{' / '.join(feats) or rows[0].get('project')}] {len(rows)} 个问题：" + "；".join(titles)
+    if len(summary) > 250:
+        summary = summary[:247] + "…"
+    lines = [f"*合并提单*：本单包含 {len(rows)} 个问题，问题归属均为「{R.ROLES[role]}」。每个问题一节，修复后请在评论里逐条说明；回归时逐条验证。", ""]
+    lines += [f"# {t}（{r.get('feature')} / {r.get('id')}，{VERD.get(r.get('verdict'), r.get('verdict'))}）" for t, r in zip(titles, rows)]
+    for i, (r, d) in enumerate(zip(rows, ds), 1):
+        body = d["description"].rsplit("\n_由 device-qa", 1)[0]
+        lines += ["", "----", f"h3. 问题 {i}：{titles[i - 1]}", body]
+    lines += ["", "_由 device-qa AI 真机测试合并提单_"]
+    desc = "\n".join(lines)
+    if len(desc) > 30000:   # Jira 描述上限 32767 字符：超了截断，完整内容在各问题的修复数据包里
+        desc = desc[:29800] + "\n\n……（描述过长已截断，完整内容见各问题的修复数据包附件）\n_由 device-qa AI 真机测试合并提单_"
+    imgs = [p for d in ds for p in d["attachment_paths"]][:20]
+    bundles = [d["bundle"] for d in ds]
+    return {"uids": [r["uid"] for r in rows], "project": rows[0].get("project"), "jira_project": conf["key"], "issue_type": conf["issue_type"],
+            "role": role, "assignee": who, "summary": summary, "description": desc,
+            "attachments": [os.path.basename(p) for p in imgs] + [b["name"] for b in bundles], "attachment_paths": imgs,
+            "bundles": bundles, "items": [{"uid": r["uid"], "title": t, "feature": r.get("feature"), "id": r.get("id"), "verdict": r.get("verdict")}
+                                          for r, t in zip(rows, titles)],
+            "configured": configured(rows[0].get("project")),
+            "missing": [] if who else [f"项目 {rows[0].get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
+
+
+def file_merged(uids, summary=None, description=None, by="控制台"):
+    """多个问题合并提一张单：建单后每个问题都登记成「已提单」并指向同一个单号（同步、回归照常按单号走）。"""
+    rows, _ = _merge_rows(uids)
+    _need(rows[0].get("project"))
+    d = draft_merged(uids)
+    conf = project_conf(d["project"])
+    fields = {"project": {"key": conf["key"]}, "issuetype": {"name": conf["issue_type"]}, "summary": summary or d["summary"],
+              "description": description or d["description"], "labels": conf["labels"]}
+    if d["assignee"]:
+        fields["assignee"] = {"name": d["assignee"]}
+    res = _req("POST", "/rest/api/2/issue", {"fields": fields})
+    key = res.get("key")
+    if not key:
+        raise JiraError(f"Jira 没返回单号：{res}")
+    att, att_err = [], None
+    try:
+        att = attach(key, d["attachment_paths"] + [b["path"] for b in d["bundles"]])
+    except JiraError as e:
+        att_err = f"工单已建，但附件上传失败：{e}"
+    issues = [R.issue_set(r["uid"], status="filed", jira=key, owner=d["assignee"] or None, by=by, role=d["role"], job_id=r.get("job_id"),
+                          assignee=d["assignee"] or None, jira_status="", merged=len(rows)) for r in rows]
+    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err,
+            "count": len(rows), "issues": issues}
+
+
 # ---------------------------------------------------------------- 同步状态
 def sync(project=None):
     """查已提单 / 已重开 / 待回归的问题对应的工单：进了「已解决」的改成「已解决待回归」；

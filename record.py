@@ -268,7 +268,7 @@ ROLE_GUIDE = ("owner_role 判定：dev 程序 = 功能逻辑错、崩溃 / 卡�
               "planner 策划 = 配置表的值和需求文档对不上、需求没定义或互相矛盾、数值明显不合理（mismatch 多半归策划确认）；"
               "art 美术 = 资源缺失 / 错图、显示错位、动效特效异常、文字超框；"
               "qa QA = 用例或情报本身写错、期望过时、测试环境 / 账号 / 设备问题（不提单给开发，修情报）。拿不准时选最可能的并在 owner_reason 写依据。")
-_ISSUE_KEYS = ("status", "jira", "owner", "note", "role", "job_id", "jira_status", "fix_versions", "resolved_at", "assignee", "fix_notes")
+_ISSUE_KEYS = ("status", "jira", "owner", "note", "role", "job_id", "jira_status", "fix_versions", "resolved_at", "assignee", "fix_notes", "merged")
 PROBLEM_VERDICTS = ("fail", "mismatch", "blocked")
 
 

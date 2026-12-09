@@ -1246,6 +1246,45 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertIsNone(M._config_basis_warning("snap", "config:tbitem.1.Price"))
 
 
+class TestJiraMerge(unittest.TestCase):
+    """多个问题合并提一张 Jira 单：只有归属相同、同一项目、都没提过单的才能合并。"""
+
+    def test_merge_rules_and_file(self):
+        import jiraflow as JF
+        from unittest import mock
+        rows = {"s/a": {"uid": "s/a", "project": "demo", "feature": "f1", "id": "a", "title": "A 坏了", "verdict": "fail", "owner_role": "dev", "job_id": "j1"},
+                "s/b": {"uid": "s/b", "project": "demo", "feature": "f2", "id": "b", "title": "B 坏了", "verdict": "blocked", "owner_role": "dev"},
+                "s/c": {"uid": "s/c", "project": "demo", "feature": "f1", "id": "c", "title": "C 不一致", "verdict": "mismatch", "owner_role": "planner"},
+                "s/d": {"uid": "s/d", "project": "demo", "id": "d", "title": "D", "verdict": "fail", "owner_role": "dev", "issue": {"jira": "X-1"}},
+                "t/e": {"uid": "t/e", "project": "other", "id": "e", "title": "E", "verdict": "fail", "owner_role": "dev"}}
+        conf = {"key": "FAKE", "issue_type": "缺陷", "labels": ["dqa"], "roles": {"dev": "zhang.dev"}}
+        def fake_draft(uid, role=None):
+            return {"description": f"*实际*：{rows[uid]['title']}\n_由 device-qa AI 真机测试提单_", "attachment_paths": [f"/x/{uid[-1]}.png"],
+                    "bundle": {"name": f"dqa_{uid[-1]}.zip", "path": f"/x/{uid[-1]}.zip", "size": 1024, "files": []}}
+        created, attached, set_calls = [], [], []
+        with mock.patch.object(JF, "_row", lambda u: rows[u]), mock.patch.object(JF, "draft", fake_draft), \
+             mock.patch.object(JF, "project_conf", lambda p: conf), mock.patch.object(JF, "configured", lambda p=None: True), \
+             mock.patch.object(JF, "_need", lambda p=None: None), \
+             mock.patch.object(JF, "_req", lambda m, path, body=None, **k: (created.append(body["fields"]), {"key": "FAKE-9"})[1]), \
+             mock.patch.object(JF, "attach", lambda key, paths: (attached.extend(paths), [os.path.basename(x) for x in paths])[1]), \
+             mock.patch.object(JF.R, "issue_set", lambda uid, **kw: (set_calls.append((uid, kw)), {"jira": kw.get("jira")})[1]), \
+             mock.patch.object(JF.SET, "get", lambda k, *a: "http://jira"):
+            for bad, msg in ((["s/a"], "至少"), (["s/a", "s/c"], "归属"), (["s/a", "s/d"], "已经提过单"), (["s/a", "t/e"], "同一个项目")):
+                with self.assertRaises(JF.JiraError) as cm:
+                    JF.draft_merged(bad)
+                self.assertIn(msg, str(cm.exception), bad)
+            d = JF.draft_merged(["s/a", "s/b", "s/a"])                         # 重复的去掉
+            self.assertEqual((d["uids"], d["role"], d["assignee"]), (["s/a", "s/b"], "dev", "zhang.dev"))
+            self.assertIn("2 个问题", d["summary"]); self.assertIn("A 坏了", d["summary"]); self.assertIn("f1 / f2", d["summary"])
+            self.assertIn("问题 1：A 坏了", d["description"]); self.assertIn("问题 2：B 坏了", d["description"])
+            self.assertEqual(d["description"].count("_由 device-qa"), 1)       # 各节的落款去掉，只留一个
+            r = JF.file_merged(["s/a", "s/b"], summary="合并标题")
+            self.assertEqual((r["key"], r["count"]), ("FAKE-9", 2))
+            self.assertEqual((created[0]["summary"], created[0]["assignee"]), ("合并标题", {"name": "zhang.dev"}))
+            self.assertEqual(sorted(os.path.basename(x) for x in attached), ["a.png", "a.zip", "b.png", "b.zip"])
+            self.assertEqual([(u, kw["jira"], kw["status"], kw["role"]) for u, kw in set_calls], [("s/a", "FAKE-9", "filed", "dev"), ("s/b", "FAKE-9", "filed", "dev")])
+
+
 class TestPlatformVersionGate(unittest.TestCase):
     """测试版本必须等于手机上装的包版本；任务可限定平台；进度与报告可分平台看。"""
 

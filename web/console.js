@@ -580,6 +580,27 @@ async function jiraFile(uid){
   toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，上传 ${r.attachments.length} 个附件（含修复数据包）` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
   closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route();
 }
+// 合并提 Jira：预览（标题 / 描述可改；归属由所选问题决定，不能改）→ 提交后每个问题都登记成已提单、指向同一单号
+async function jiraMergeDraft(){
+  DR.next = null;
+  const uids = [...JC.sel.keys()];
+  const d = await POST("/api/jira/merge/draft", {uids}); if(!d.ok) return;
+  openDrawer(`合并提 Jira（${d.items.length} 个问题）`, `${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
+    <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><div><b>${esc(ROLE[d.role] || d.role)}</b> <span class="hint">只有归属相同的问题才能合并；要改归属请在各问题详情里改</span></div>
+      <div>指派给</div><div>${d.assignee ? `<b>${esc(d.assignee)}</b>` : `<span style="color:var(--warn)">${esc(d.missing.join("；"))}</span>`}</div>
+      <div>Jira 项目</div><div>${esc(d.jira_project || "—")} · ${esc(d.issue_type)}</div>
+      <div>包含问题</div><div>${d.items.map((x, i) => `<div>${i + 1}. ${vpill(x.verdict)} ${esc(x.title)} <span class="hint mono">${esc(x.feature)} / ${esc(x.id)}</span></div>`).join("")}</div>
+      <div>标题</div><input type="text" id="jmSum" value="${esc(d.summary)}">
+      <div>描述</div><textarea id="jmDesc" rows="16" class="mono" style="font-size:12px">${esc(d.description)}</textarea>
+      <div>附件</div><div>${(d.attachment_paths || []).length ? `${evidenceHtml(d.attachment_paths).replace(/height:56px/g, "height:110px")}` : '<span class="hint">没有截图证据</span>'}
+        <div class="hint">修复数据包 ${d.bundles.length} 个：${esc(d.bundles.map(b => `${b.name}（${(b.size / 1024).toFixed(0)} KB）`).join("、"))}，提单时一起上传</div></div></div>
+    <div class="row" style="margin-top:10px"><button class="primary" ${d.configured ? "" : "disabled"} onclick="jiraMergeFile(${jsq(JSON.stringify(d.uids))})">提交到 Jira</button><button onclick="closeDrawer()">取消</button></div>`, true);
+}
+async function jiraMergeFile(uidsJson){
+  const r = await POST("/api/jira/merge/file", {uids: JSON.parse(uidsJson), summary: $("#jmSum").value, description: $("#jmDesc").value}); if(!r.ok) return;
+  toast(`已合并提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>（${r.count} 个问题）${r.attachments.length ? `，上传 ${r.attachments.length} 个附件` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
+  JC.sel.clear(); closeDrawer(); route();
+}
 async function jiraSync(project){
   const r = await POST("/api/jira/sync", {project}); if(!r.ok) return;
   const s = r.sync, g = r.regress;
@@ -595,7 +616,7 @@ async function regressStart(project, jobId){
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
 // 任务详情：测试用例（分类筛选；点一行展开详情，问题行可直接提 Jira / 处理；回归与 Jira 同步按钮在表头）
-const JC = {job: "", f: "all", open: new Set(), det: {}, r: null};
+const JC = {job: "", f: "all", open: new Set(), det: {}, r: null, sel: new Map()};   // sel：勾选要合并提 Jira 的问题 uid → 归属岗位
 function jcRows(r){
   const j = r.job, p = j.progress, by = {};
   (r.issues || []).forEach(x => by[`${x.feature}/${x.id}`] = x);
@@ -617,8 +638,10 @@ function jobCasesCard(r){
   const j = r.job, p = j.progress, rows = jcRows(r), test = ["test", "custom"].includes(j.kind), kids = r.children || [];
   // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
   JC.loose = new Set((r.loose_ends || []).filter(x => x.kind === "issue").map(x => `${x.feature}/${x.id}`));
-  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", open: new Set(), det: {}});
+  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", open: new Set(), det: {}, sel: new Map()});
   JC.r = r;
+  const fileable = test ? rows.filter(jcFileable) : [];
+  for(const u of [...JC.sel.keys()]) if(!fileable.some(c => c.x.uid === u)) JC.sel.delete(u);   // 已提单 / 不在了的去掉
   const fixed = rows.filter(c => c.x?.issue?.status === "fixed").length;
   const tabs = JCF.map(([k, t, fn, g]) => [k, t, rows.filter(fn).length, g]).filter(([k, , n]) => k === "all" || n);
   if(!tabs.some(([k]) => k === JC.f)) JC.f = "all";
@@ -630,11 +653,34 @@ function jobCasesCard(r){
     <div class="row" style="margin:10px 0 6px;flex-wrap:wrap;row-gap:6px">${[["verdict", "结论"], ["issue", "问题处理"]].map(([g, gl]) => { const ts = tabs.filter(t => t[3] === g);
         return ts.length ? `<span class="hint">${gl}</span><span class="seg">${ts.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>` : ""; }).join("")}
       ${kids.length ? `<span class="hint">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${["queued","running"].includes(k.status) ? `<b style="color:var(--warn)">${esc(JSTAT[k.status][0])}，没闭环</b>` : esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</span>` : ""}</div>
-    ${shown.length ? `<table><tr><th>用例</th><th>结论</th>${test ? "<th>归属</th><th>问题处理</th>" : ""}<th>时间</th><th></th></tr>${shown.map(c => jcRow(c, test, j)).join("")}</table>` : `<div class="hint">没有这一类的用例</div>`}</div>`;
+    ${fileable.length ? jcMergeBar(shown) : ""}
+    ${shown.length ? `<table><tr>${fileable.length ? `<th style="width:28px"></th>` : ""}<th>用例</th><th>结论</th>${test ? "<th>归属</th><th>问题处理</th>" : ""}<th>时间</th><th></th></tr>${shown.map(c => jcRow(c, test, j, fileable.length > 0)).join("")}</table>` : `<div class="hint">没有这一类的用例</div>`}</div>`;
 }
-function jcRow(c, test, j){
-  const x = c.x, it = x?.issue || {}, last = (it.regress || []).slice(-1)[0], open = x && JC.open.has(x.uid), cols = test ? 6 : 4;
-  return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}><td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div></td>
+// 合并提 Jira：勾选多个还没提单的问题合成一张单；只有问题归属相同的才能合并（先勾的定归属，归属不同的勾选框置灰）
+function jcFileable(c){ return !!(c.x?.problem && !c.x?.issue?.jira); }
+function jcSelRole(){ return JC.sel.size ? [...JC.sel.values()][0] : null; }
+function jcSel(uid, role, on){ if(on) JC.sel.set(uid, role); else JC.sel.delete(uid); jcRender(); }
+function jcSelShown(on){
+  const shown = jcRows(JC.r).filter(JCF.find(([k]) => k === JC.f)[2]).filter(jcFileable);
+  if(!on){ shown.forEach(c => JC.sel.delete(c.x.uid)); return jcRender(); }
+  const role = jcSelRole() || shown[0]?.x.role;
+  shown.filter(c => c.x.role === role).forEach(c => JC.sel.set(c.x.uid, c.x.role));
+  const skip = shown.filter(c => c.x.role !== role).length;
+  if(skip) toast(`只勾了归属为「${ROLE[role] || role}」的 ${shown.length - skip} 条；另 ${skip} 条归属不同，不能合并到同一张单`, "", 6000);
+  jcRender();
+}
+function jcMergeBar(shown){
+  const n = JC.sel.size, role = jcSelRole(), cand = shown.filter(jcFileable), same = cand.filter(c => !role || c.x.role === role);
+  const allOn = same.length && same.every(c => JC.sel.has(c.x.uid));
+  return `<div class="row" style="margin:0 0 6px;gap:10px"><label class="row" style="margin:0;gap:6px"><input type="checkbox" ${allOn ? "checked" : ""} onchange="jcSelShown(this.checked)">勾选本页未提单的问题</label>
+    <span class="hint">${n ? `已选 <b>${n}</b> 个 · 归属 ${esc(ROLE[role] || role)}` : "勾选多个归属相同、还没提单的问题，合并提一张 Jira 单"}</span>
+    ${n ? `<button class="primary" ${n >= 2 ? "" : "disabled"} title="${n >= 2 ? "" : "至少选 2 个"}" onclick="jiraMergeDraft()">合并提 Jira（${n}）</button><button onclick="JC.sel.clear();jcRender()">清空</button>` : ""}</div>`;
+}
+function jcRow(c, test, j, selCol){
+  const x = c.x, it = x?.issue || {}, last = (it.regress || []).slice(-1)[0], open = x && JC.open.has(x.uid), cols = (test ? 6 : 4) + (selCol ? 1 : 0);
+  const role = jcSelRole(), canSel = test && jcFileable(c), clash = canSel && role && x.role !== role && !JC.sel.has(x.uid);
+  const selTd = selCol ? `<td onclick="event.stopPropagation()">${canSel ? `<input type="checkbox" ${JC.sel.has(x.uid) ? "checked" : ""} ${clash ? `disabled title="归属是${esc(ROLE[x.role] || x.role)}，和已选的（${esc(ROLE[role] || role)}）不同，不能合并到同一张单"` : ""} onchange="jcSel(${jsq(x.uid)}, ${jsq(x.role || "dev")}, this.checked)">` : ""}</td>` : "";
+  return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div></td>
     <td>${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
       <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
