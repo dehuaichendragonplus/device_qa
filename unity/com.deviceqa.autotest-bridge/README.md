@@ -1,6 +1,6 @@
 # device-qa AutoTest Bridge（Unity 包）
 
-游戏内的自动化桥。装进开发包后在手机上监听 `127.0.0.1:27183`，Mac 上的 device-qa（同仓库根目录的 MCP 服务 / Python 客户端）经 USB 端口转发连上来。协议见 [`docs/04`](https://github.com/dehuaichendragonplus/device_qa/blob/main/docs/04-桥说明与协议参考.md)。
+游戏内的自动化桥。装进开发包后在手机上监听 `:27183`（同时通过 UDP `27184` 响应同 WiFi 自动发现），Mac 上的 device-qa（同仓库根目录的 MCP 服务 / Python 客户端）可经 USB 端口转发或同一 WiFi 直连上来。协议见 [`docs/04`](https://github.com/dehuaichendragonplus/device_qa/blob/main/docs/04-桥说明与协议参考.md)。
 
 ## 安装
 
@@ -63,6 +63,7 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|
+| 1.9.0 | 1.9 | 默认监听 `0.0.0.0:27183`（仍兼容本机回环转发），新增 UDP `27184` 同 WiFi 自动发现（`lan_discover`）与截图回传（`file_b64`） |
 | 1.8.2 | 1.8 | 新增出包门禁 `Editor/ReleaseGuard.cs`：非 Development 包里出现 `Game.AutoTest*` 程序集时让出包失败；运行时代码不变 |
 | 1.8.1 | 1.8 | 新增 Samples~ 适配器骨架；运行时代码与 1.8.0 相同 |
 | 1.8.0 | 1.8 | 存档注册表 / 脱敏改为配置驱动（`storage_config`） |
