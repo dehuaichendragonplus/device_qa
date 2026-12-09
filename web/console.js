@@ -1373,7 +1373,7 @@ const PLAT = {android: "Android", ios: "iOS"};
 // 分平台查看：同一版本在 Android / iOS 分别测；选了平台后进度、最近结论、报告只算该平台，新建的测试任务也限定在该平台的设备上
 function vtSetPlatform(p){ VT.platform = p; try { localStorage.setItem("dq.vtPlatform", p); } catch(e){} VT._devSig = ""; loadVersion(); }
 function vtPlatformSwitch(){
-  return `<span class="row" style="margin:0;gap:4px" title="分平台查看：进度、最近结论、测试报告只算该平台；新建的测试任务限定在该平台的设备上">${[["", "全部平台"], ["android", "Android"], ["ios", "iOS"]].map(([k, n]) => `<button class="${VT.platform === k ? "primary" : ""}" style="padding:2px 10px" onclick="vtSetPlatform(${jsq(k)})">${n}</button>`).join("")}</span>`;
+  return `<span class="seg" title="分平台查看：进度、最近结论、测试报告只算该平台；新建的测试任务限定在该平台的设备上">${[["", "全部平台"], ["android", "Android"], ["ios", "iOS"]].map(([k, n]) => `<button class="${VT.platform === k ? "on" : ""}" onclick="vtSetPlatform(${jsq(k)})">${n}</button>`).join("")}</span>`;
 }
 const vtKey = (f, id) => f + "\u0001" + id;
 
@@ -1462,13 +1462,13 @@ function renderVersion(){
       <div class="card" id="vtJobsBox" style="margin-top:12px"></div>`;
     if(VT.form){ $("#vtTest").checked = VT.form.test; $("#vtNote").value = VT.form.note; }
   }
-  $("#vtHeadBox").innerHTML = `<div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
-    <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「⋯ → 编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
-    <span style="flex:1"></span>${vtPlatformSwitch()}
+  $("#vtHeadBox").innerHTML = `<div class="head-bar"><div class="head-main"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
+    <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「⋯ → 编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}</div>
+    <div class="head-acts">${vtPlatformSwitch()}<span class="vsep"></span>
     <button onclick="vtCustom()" title="不按需求用例走：自己写测试目标，AI 自己拆检查项执行">自定义任务</button>
     <button class="primary" onclick="showReport({project:VT.project,version:VT.version,platform:VT.platform})">${VT.platform ? PLAT[VT.platform] + " " : ""}版本测试报告</button>
     <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">台账</a>
-    <span class="menu-wrap"><button onclick="vtMoreMenu(this)" title="版本管理与批量操作">⋯</button></span></div>
+    <span class="menu-wrap"><button onclick="vtMoreMenu(this)" title="版本管理与批量操作">⋯</button></span></div></div>
     ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}
     ${vtConfigLine(d)}`;
   $("#vtKpisBox").innerHTML = `

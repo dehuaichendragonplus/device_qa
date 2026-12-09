@@ -198,6 +198,17 @@ button{
 button:hover{border-color:var(--accent);background:var(--panel-hover)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 1px 2px rgba(37,99,235,.2)}
 button.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+/* 分段切换（平台等）：一组按钮拼成一个控件 */
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden;background:var(--panel);flex:none}
+.seg button{border:0;border-radius:0;background:transparent;padding:5px 12px;color:var(--text2);box-shadow:none}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button:hover{background:var(--panel-hover)}
+.seg button.on{background:var(--accent-weak);color:var(--accent);font-weight:600}
+/* 页头：左侧标题可折行，右侧操作区整组不拆行 */
+.head-bar{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap}
+.head-bar .head-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 360px;min-width:0}
+.head-bar .head-acts{display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap}
+.head-bar .vsep{width:1px;height:20px;background:var(--line);margin:0 2px}
 button.danger{color:var(--bad)}
 button.danger:hover{border-color:var(--bad);background:var(--bad-weak)}
 button.link{border:none;background:none;color:var(--accent);padding:0 4px}
