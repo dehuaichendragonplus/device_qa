@@ -1,12 +1,15 @@
 ---
 name: feature-brief-draft
-description: 给一个功能 / 活动生成或补全真机测试用的功能说明书草稿（feature_brief，<项目仓库>/Tools/device_qa/profiles/features/<项目>/<功能>.json），并做需求 / 配置 / 实现三方静态核对。触发：开发完一个新功能或活动（项目 CLAUDE.md 要求的必做项）；用户说"给 XX 补说明书 / 生成 feature_brief / 准备 AI 真机测试 XX"；AI 真机测试时 feature_list 里没有要测的功能。
+description: 给一个功能 / 活动生成或补全真机测试用的功能说明书草稿（feature_brief，<项目仓库>/Tools/device_qa/profiles/features/<项目>/<功能>.json），并做需求 / 配置 / 实现三方静态核对。触发：开发完一个新功能或活动（项目 CLAUDE.md 要求的必做项）；用户说"给 1.0.7 准备测试情报 / 收集版本情报 / 出测试用例"，或领到控制台「让 AI 生成情报」「按最新代码刷新情报」任务；用户说"给 XX 补说明书 / 生成 feature_brief / 准备 AI 真机测试 XX"；AI 真机测试时 feature_list 里没有要测的功能。
 ---
 
 # 功能说明书草稿生成（feature-brief-draft）
 
-设计依据：device-qa 仓库 `docs/09-MCP服务与多项目并发设计.md` §14（尤其 §14.5、§14.6）、§11 决策 #6 #7。
-给整个项目批量生成（全局导航 `app_map` + 全部功能 + 待确认清单）按 `docs/11-测试情报生成指南.md` 做；派子代理并行时用本目录的 `subagent-brief.md` 作共用规则模板。
+**动笔前先读本目录的 `schema.md`**：所有情报文件（基础说明书、版本需求情报、版本清单、`app_map`）的字段格式都在那里，配有虚构样例 `example-base.json`、`example-version.json`、`example-version-manifest.json`。不要去翻 device-qa 的代码或别的版本的情报来倒推格式；老情报只当写法参考，和 `schema.md` 冲突时以 `schema.md` 为准。
+
+**按版本生成情报时，先按本目录的 `version-intel-workflow.md` 收集和对齐**：查 Jira 工单、策划案、上个发版点以来的代码和配置表改动，列出“需求 → 改动”对照表，再写情报。项目专属的来源（Jira key、发版 tag 命名、策划案目录）读项目 profile 的 `intel_sources`，查到的新事实回填到那里，不要写进 skill。
+
+背景与设计依据：device-qa 仓库 `docs/09-MCP服务与多项目并发设计.md` §14、`docs/11-测试情报生成指南.md`。给整个项目批量生成（全局导航 `app_map` + 全部功能 + 待确认清单）按 `docs/11` 做；派子代理并行时用本目录的 `subagent-brief.md` 作共用规则模板。
 
 下文 `<device-qa>` 指 device-qa 仓库的本机路径（如 `~/device-qa`），`<项目>` 是项目 profile 名（项目仓库 `Tools/device_qa/profiles/<项目>.json`）。在项目仓库根目录下执行命令，扫描器会自动找到该仓库的 profile。
 产物给 device-qa MCP 的 `feature_list` / `feature_brief` 读，AI 测试时只把 `confirmed_by` 非空的字段当期望值。
@@ -29,41 +32,32 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    python3 <device-qa>/feature_scan.py --project <项目> --name <功能> --title "<标题>" --keywords "<关键词>" > /tmp/scan.json
    ```
    得到配置表（字段、行数、取值样例）、GM 项（分类、显示名、C# 成员名、类型）、BI 原表命中行与 BI 方案段落、相关源码文件。扫描路径在 profile 的 `feature_scan` 里配。
-3. **找需求**：问用户要策划案 / Jira 工单；在 `docs/` 里搜功能名。找不到就在 `docs` 字段写"需求文档：未找到（待策划补链接）"。
-4. **填字段**（格式见下）：
+3. **找需求**：按 `version-intel-workflow.md` §1.1、§1.2 查 Jira 工单和策划案（profile 的 `intel_sources` 里有 Jira key 和文档目录）；在 `docs/` 里搜功能名。还是找不到就问用户，并在 `docs` 字段写"需求文档：未找到（待策划补链接）"。
+4. **填字段**（完整格式见 `schema.md`）：
    - ✅ 可自动填：`entry`（读界面代码 / prefab，注明"节点路径请真机 ui_tree 核对"）、`config_tables`（每个关键字段写中文含义，猜的标待确认）、`setup`（从 GM 候选里挑造数步骤，每步写 why；真机跑通过的写 `source: device`）、`bi`（对照 BI 原表和方案，删掉误报）。
    - ❌ 期望类：`open_condition`、`rules` / `progress_rule`、`rewards`、`purchase` 等，按铁律 1 填。
    - `known_limits`：广告、内购、网络、分层这类外部依赖（参考 07 排障）。
    - ✅ `probes`：功能专属只读探针 `{名字: {"reflect": 表达式}}`，从代码找能读到功能内部状态（点数、档位、是否已领、剩余时间）的成员链；表达式写法同项目配置的 probes（桥的 reflect 语法），写不出就不写。
-   - ✅ `test_points`：结构化测试点（格式见 device-qa docs/09 §14.6）。每个配置表关键字段至少一条 `kind=config_check`，`expect.from_config` 写表 / where / 字段，`relation` 用一句话说清"表现应当怎样随这个值变化"；再补入口 / 主链路 `flow`、BI `bi`、到期 / 跨天等边界。期望只来自配置表或需求文档；只有代码依据的点写 `kind=explore`、`expect` 留空、在 `note` 写代码的实现。`confirmed_by` 一律留空。
+   - ✅ `test_points`：结构化测试点（格式见 `schema.md` §4.1）。每个配置表关键字段至少一条 `kind=config_check`，`expect.from_config` 写表 / where / 字段，`relation` 用一句话说清"表现应当怎样随这个值变化"；再补入口 / 主链路 `flow`、BI `bi`、到期 / 跨天等边界。期望只来自配置表或需求文档；只有代码依据的点写 `kind=explore`、`expect` 留空、在 `note` 写代码的实现。`confirmed_by` 一律留空。
 5. **三方静态核对**：读相关源码，逐条对比需求、配置表、代码（例如需求写 7 天、配置是 7、代码写死 5）。输出"需求 / 配置 / 实现不一致"清单，每条写三方各自的值和出处。
 6. **写文件**：项目仓库的 `Tools/device_qa/profiles/features/<项目>/<功能>.json`，`status: "draft"`。已有文件时只补空字段，不覆盖人已确认（`confirmed_by` 非空）的字段。
-   **按版本生成**（控制台「版本测试」里的「让 AI 生成情报」任务，或用户指明版本号）：写到 `features/<项目>/versions/<版本>/<需求>.json`（路径以 `qa_job` 返回的 `write_to` 为准）；以 `feature_brief(project, 需求, version)` 返回的那份情报为底（按「本版本 → 最近一个写过它的老版本 → 基础说明书」取，`source` 说明取自哪），只改这个版本变化的规则 / 配置 / 用例，并在 `doc` 里写明本版本改了什么；本版本删掉的玩法对应的老用例 id 写进 `removes: [id…]`（这个需求的用例全部测试通过后在基础说明书里标废弃，不物理删）。
+   **按版本生成**（控制台「版本测试」里的「让 AI 生成情报」任务，或用户指明版本号）：先走完 `version-intel-workflow.md` 的收集和对齐，再写到 `features/<项目>/versions/<版本>/<需求>.json`（路径以 `qa_job` 返回的 `write_to` 为准）；以 `feature_brief(project, 需求, version)` 返回的那份情报为底（按「本版本 → 最近一个写过它的老版本 → 基础说明书」取，`source` 说明取自哪），只改这个版本变化的规则 / 配置 / 用例，并在 `doc` 里写明本版本改了什么；本版本删掉的玩法对应的老用例 id 写进 `removes: [id…]`（这个需求的用例全部测试通过后在基础说明书里标废弃，不物理删）。
    **先补基础情报（必做）**：本需求改动或依赖的老功能（玩法、界面、系统、活动）还没有基础情报的（`feature_list` 里没有），先按本 skill 给它生成一份，写到 `features/<项目>/<功能>.json`（任务返回的 `base_dir`）。基础情报描述上一次发版时的样子：期望照样只取需求文档 / 配置表；读代码优先用上一个发版 tag 的版本，拿不到就用当前代码并在 `doc` 注明「按当前代码生成，可能已含本版本改动，待核对」；`status: draft`、`confirmed_by` 留空，加 `generated_by_job` / `generated_for`（任务 id / 版本号）。本需求本身是全新功能的不用补，它的用例测试通过后版本情报自动成为基础情报。补完再做下面的跨版本影响扫描。
    **跨版本影响（必做）**：本版本的改动可能让老功能的用例失效或要换期望，写版本情报时就要把它们收进本版本：
    1. 在需求情报里写 `touches`：`{"tables": [改动 / 新增的配置表], "ui": [改动的 UI 节点路径 Root/...], "members": [改动的「类型.成员」，如 Board.EndBoost], "keywords": [规则名、配置项名、实验名等]}`。配置表和 UI 路径会从 `config_tables` / 用例里自动取，`members` / `keywords` 只能靠你声明（探针只是读数，不算改动）。
    2. 调 `feature_list(project, version, impact=true)` 扫基础说明书和其他版本的情报，拿到命中的老用例和规则字段。
-   3. 逐条判断。真会受影响的老用例**按本版本规则改写后直接加进本版本这个需求的 `test_points`**：新 id（本需求前缀）、期望按本版本需求 / 配置重写、steps 补本版本需要的前置；`note` 写「由 <原需求>/<原用例 id> 改写：<为什么受影响>」。只是引用了同一样东西、行为不变的不收。
+   3. 逐条判断。真会受影响的老用例**按本版本规则改写后直接加进本版本这个需求的 `test_points`**：新 id（本需求前缀）、期望按本版本需求 / 配置重写、steps 补本版本需要的前置；`note` 写「由 <原需求>/<原用例 id> 改写：<为什么受影响>」（系统按这句话自动替换或废弃老用例，格式见 `schema.md` §4.1；被改写的老用例不要再写进 `removes`）。只是引用了同一样东西、行为不变的不收。
    4. 老情报里规则字段的说法和本版本冲突的，写进本需求的 `inconsistencies`（只列事实）。**不要改基础说明书和其他版本的情报**。
    QA 在控制台只看当前版本的情报和用例，不展示跨版本关系；AI 执行测试时拿到的就是本版本完整的情报和用例，所以受影响的用例必须已经在本版本里。
    写完 `qa_job(op="finish")`，summary 里写明收进了哪些受影响用例。
    **本版本没改动的需求**不要重写：版本测试会自动沿用最近的情报。控制台「按最新代码刷新」任务（kind=refresh）只刷新「怎么操作」——入口 / UI 节点路径、setup 的 GM 成员、probes、用例 steps / observe 里的路径和 GM——期望字段（value / source / ref / confirmed_by）和用例 expect / id 一律不动，写成本版本情报并带 `carried_from`、`refreshed`；代码和期望对不上只写进 `inconsistencies`。
    **更新基础说明书**跟着测试自动做：执行测试的 AI 把某个用例记为通过时，这个用例随即更新进基础说明书；需求的用例全部通过后规则字段也一并更新（规则见 device-qa `basemerge.py`，控制台版本页「基础情报更新进度」可预览）。写情报的 AI 不直接改基础说明书。
-7. **交付**：用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单，交策划 / QA。告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
+7. **交付**：按版本生成的，回报按 `version-intel-workflow.md` §4 的结构写。用 `python3 <device-qa>/brief_report.py --project <项目>` 生成总览与待确认清单，交策划 / QA。告诉用户——生成了哪些字段、哪些期望字段等策划确认（逐条列出）、不一致清单。草稿要人确认后才算数。
 
 ## 字段格式
 
-```jsonc
-{
-  "name": "economy_pass", "title": "通行证", "project": "demo", "status": "draft", "updated": "YYYY-MM-DD",
-  "open_condition": {"value": "关卡 ≥ UnlockLevel（15）", "source": "config", "confirmed_by": "", "ref": "tbbattlepassbase.json UnlockLevel"},
-  "progress_rule": {"value": null, "source": "code", "confirmed_by": "", "impl_note": "代码在 OnWon 加点……，请确认"},
-  "setup": {"value": [{"gm": ["[活动]通行证", "EconomyPassDeliver"], "why": "灌入一期"}], "source": "device", "confirmed_by": "", "ref": "…"},
-  "known_limits": ["…"]
-}
-```
+完整格式、判据规则、版本字段、自检命令都在 `schema.md`。要点：
 
-- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed；`source=config` 且有 `ref` → config（可判"与配置表一致 / 不一致"）；否则 unconfirmed；直接写值 → plain（按未确认对待）。测试点同理：`expect.from_config` 有表和字段 → config，否则 explore。
-- 项目另备一份 `app_map.json`（全局导航：界面清单与打开方式、大厅入口、GM 分类用途、常用探针、通用造数），新会话先读它。
-- GM 一律写 C# 成员名（`member`），不是面板显示名。
-- 样例：`<device-qa>/examples/feature-sample.json`（虚构）。
+- 带 `source` / `confirmed_by` 的对象形式会被服务标 `basis`：`confirmed_by` 非空 → confirmed；`source=config` 且有 `ref` → config；否则 unconfirmed；直接写值 → plain。测试点：`expect.from_config` 有表和字段 → config，否则 explore。
+- GM 一律写 C# 成员名（`member`），不写面板上的显示名。
+- 项目另备一份 `app_map.json`（全局导航），新会话先读它。

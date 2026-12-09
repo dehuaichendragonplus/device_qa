@@ -1,0 +1,179 @@
+# 测试情报字段格式（schema）
+
+> 写任何情报文件前先读本文件，不要去翻 device-qa 的代码或别的版本的情报来倒推格式。
+> 本文件与 device-qa 代码（`profile.py`、`impact.py`、`basemerge.py`、`jobs.py`）一致；格式改动时两边一起改。
+> 样例：本目录 `example-base.json`（基础说明书）、`example-version.json`（版本需求情报）、`example-version-manifest.json`（版本清单），全部是虚构的。
+
+## 1. 文件放哪
+
+都在项目仓库 `Tools/device_qa/profiles/features/<项目>/` 下：
+
+```
+features/<项目>/
+├── app_map.json                       # 全局导航（§7），新会话先读
+├── <功能>.json                        # 基础说明书：描述“上一次发版时”的功能（§3）
+└── versions/<版本>/
+    ├── version.json                   # 版本清单：本版本有哪些需求（§6）
+    └── <需求>.json                    # 本版本的需求情报（§5），格式同基础说明书再加几个版本字段
+```
+
+- 文件名 = `name` 字段，只能用字母、数字和 `_ . -`，不能以 `.` 开头；功能和需求一律用小写加下划线，如 `level_optimize`。
+- 按版本测试时，某个需求用哪份情报（`feature_brief(project, 需求, version)` 的 `source` 说明取自哪份）：
+  1. 本版本目录里的 `<需求>.json`（`kind=version`）；
+  2. 否则用比本版本早、最近一次写过它的版本情报（`kind=inherit`）；如果基础说明书已经合入了那个版本或更新的改动，就用基础说明书；
+  3. 否则用基础说明书（`kind=base`）；还没有就是“待生成”。
+
+## 2. 字段的两种写法与判据（basis）
+
+| 写法 | 示例 | basis |
+|---|---|---|
+| 对象形式（推荐） | `{"value": …, "source": "requirement\|config\|code\|device", "confirmed_by": "", "ref": "依据", "impl_note": "代码里的写法（只作参考）"}` | `confirmed_by` 非空 → `confirmed`；否则 `source=config` 且有 `ref` → `config`；否则 → `unconfirmed` |
+| 直接写值 | `"known_limits": ["…"]` | `plain`（按未确认对待） |
+
+- `source` 填 `requirement`（需求文档 / 工单，`ref` 写文档路径和章节，或工单号）、`config`（配置表，`ref` 写 `表名.字段`，要定位到行时再写 where）、`code`（只有代码依据，此时 `value: null`，代码的写法写进 `impl_note`）、`device`（真机跑通过，只能用于 setup / 入口这类“怎么操作”的字段）。
+- **期望类字段**（开启条件、规则、数值、奖励、购买）的 `source` 不能是 `code` 却带着 value。
+- `confirmed_by` 生成情报的 AI **永远留空**，只能由策划或 QA 填。
+
+## 3. 基础说明书顶层字段
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | str | ✔ | 与文件名相同 |
+| `title` | str | ✔ | 中文名 |
+| `project` | str | ✔ | 项目 profile 名 |
+| `status` | str | ✔ | AI 一律写 `"draft"` |
+| `updated` | str | ✔ | `YYYY-MM-DD` |
+| `doc` | str | ✔ | 一句话说明，加“由 AI 从配置表 / GM / 源码整理，待策划确认”；按当前代码补的基础情报要注明（见 SKILL.md） |
+| `docs` | 对象 / 列表 | ✔ | 需求文档、工单链接；找不到写“需求文档：未找到（待策划补链接）” |
+| `entry` | 对象 | ✔ | `{value: {ui: "节点路径", gm: […], note: "节点路径请真机 ui_tree 核对"}, source: "code"}` |
+| `in_level_ui` 等 | 对象 | | 其他界面节点，路径都以 `Root/…` 或项目实际的根节点开头 |
+| `open_condition` / `rules` / `progress_rule` / `rewards` / `purchase` … | 对象 | 按功能 | **期望类**：只按 §2 的规则从需求或配置表取；名字可以按功能改得更贴切 |
+| `config_tables` | 列表 | ✔ | `[{"table": "tbxxx", "key_fields": {"字段": "中文含义（待确认）"}}]`；多语言表的 key 是行 id，写进 `rows` 或测试点的 `where`，不要当字段 |
+| `setup` | 对象 | ✔ | `value: [{"gm": ["分类", "C# 成员名", "值?"], "why": "…"}, {"time_shift_days": 1, "why": "…"}]`；GM 一律写 C# 成员名，不写面板上的显示名 |
+| `probes` | 对象 | | `{"名字": {"reflect": "完整成员链"}}`，只读、没有副作用；写不出来就不写 |
+| `observe_logs` | 列表 | | 能证明行为发生的日志原文片段 |
+| `bi` | 对象 | | `value: [{"event": "…", "when": "…", "fields": {…}}]` |
+| `known_limits` | 列表 | ✔ | 广告、内购、网络、分层、只在内存里的 GM 状态、服务器时间还是本地时钟等 |
+| `inconsistencies` | 列表 | ✔ | §4.3 |
+| `test_points` | 列表 | ✔ | §4.1 |
+| `touches` | 对象 | 版本情报必填 | §4.2 |
+
+没有内容的必填字段写空数组，并在 `doc` 或对应字段的 `impl_note` 里写明原因。
+
+以下字段是**系统写的**，AI 不要写：`updated_in`、`history`（测试通过后合入基础说明书时由 `basemerge.py` 写入）、测试点的 `deprecated`。
+
+## 4. 特殊字段
+
+### 4.1 test_points
+
+```jsonc
+{
+  "id": "lvopt_star_threshold",        // 全局唯一；版本情报的新用例用本需求的前缀
+  "title": "三星分数线按配置表显示",
+  "kind": "config_check",               // config_check | flow | ui | bi | explore
+  "setup": [{"gm": ["[常用]关卡", "BeanLevelId", "<目标关卡>"], "why": "跳到目标关"}],
+  "steps": ["进关", "qa_settle"],
+  "observe": {"ui": "节点路径或名字", "probe": "探针名", "log": "日志片段", "bi": "事件名"},   // 至少写一项
+  "expect": {
+    "from_config": {"table": "tblevel", "where": {"Id": "<目标关卡>"}, "field": "Star3Score"},
+    "relation": "分数 ≥ Star3Score 时得三星"          // 一句话说清表现应如何随这个值变化
+  },                                     // 或 {"value": "…"}：需求文档写死的期望，要有 confirmed_by 才算判据
+  "ref": "tblevel.Star3Score",
+  "note": "比较方向（≥ 还是 >）待策划确认",
+  "confirmed_by": ""
+}
+```
+
+- 判据：`confirmed_by` 非空 → `confirmed`；`expect.from_config` 写了表和字段 → `config`；其余 → `explore`。
+- `<...>` 是执行时现算的占位（先读探针或配置表），不要把表里的具体数抄进期望。
+- 只有代码依据的点：`kind: "explore"`，`expect` 留空，代码的写法写进 `note`。
+- 版本情报里由老用例改写来的：`note` 以“由 <原需求>/<原用例 id> 改写：<为什么受影响>”开头。**这句话系统会解析**（`basemerge.py` 的 `REWRITE_RE`）：测通后合入基础说明书时，同一需求的老用例会被新用例替换，别的需求的老用例会被标为废弃。所以格式必须一字不差：`由 需求名/用例id 改写`，需求名和用例 id 写英文名，不写中文标题；被改写的老用例**不要**再写进 `removes`。
+
+### 4.2 touches（版本情报必填）
+
+```jsonc
+"touches": {
+  "tables":   ["tblevel"],                       // 本需求改动 / 新增的配置表（config_tables 和用例里的表会自动并进来，可以不重复写）
+  "ui":       ["Root/LevelPanel/StarBar"],       // 改动的 UI 节点路径（entry / in_level_ui / 用例里的路径自动并进来）
+  "members":  ["Board.EndBoost"],                // 改动的「类型.成员」：只能靠你声明，探针只是读数，不算改动
+  "keywords": ["三星分数线", "Star3Score"]        // 规则名、配置项名、实验名等
+}
+```
+
+`feature_list(project, version, impact=true)` 拿它扫基础说明书和其他版本的情报，找出可能受影响的老用例。
+
+### 4.3 inconsistencies
+
+```jsonc
+"inconsistencies": [{
+  "item": "三星分数线",
+  "requirement": {"value": "按关卡难度递增", "ref": "FOODF1-123"},
+  "config": {"value": "全部关卡都是 3000", "ref": "tblevel.Star3Score"},
+  "code": {"value": "读 Star3Score，没有按难度修正", "ref": "Assets/Scripts/Level/StarCalc.cs:42"},
+  "note": "只列事实，待策划定夺"
+}]
+```
+
+只列事实，不判断哪边对。每一方可以写成 `{value, ref}`，也可以写一句带出处的字符串；某一方没有依据就写 `null`。
+
+## 5. 版本需求情报（`versions/<版本>/<需求>.json`）
+
+格式和基础说明书相同，另外有这些字段：
+
+| 字段 | 谁写 | 说明 |
+|---|---|---|
+| `doc` | AI | **写明本版本改了什么**：“1.0.7：三星分数线改为读 tblevel.Star3Score；删除旧的步数奖励” |
+| `docs` | AI | 本版本的需求来源：工单号、策划案章节 |
+| `touches` | AI | 必填，§4.2 |
+| `removes` | AI | 本版本删掉的玩法对应的老用例 id 列表（被改写的用例不用列，见 §4.1 改写规则）；这个需求的用例全部测通后，系统会把这些用例在基础说明书里标为废弃 |
+| `carried_from` | 刷新任务 | 本版本没改动、只是按最新代码刷新的情报，写取自哪个版本（或 `"base"`），同时写 `refreshed: "YYYY-MM-DD"` |
+| `generated_by_job` / `generated_for` | 生成任务 | **只写在顺带补出来的基础说明书里**：任务 id 和版本号 |
+
+写法：以 `feature_brief(project, 需求, version)` 返回的那份情报为底稿，整份复制后只改本版本变化的规则、配置和用例。没改的字段原样保留，`confirmed_by` 不动。
+`touches`、`carried_from`、`refreshed`、`version`、`removes` 不会合入基础说明书。
+
+## 6. 版本清单（`versions/<版本>/version.json`）
+
+```jsonc
+{
+  "version": "1.0.7",
+  "title": "关卡优化 + 活动本地化",
+  "status": "developing",               // planning | developing | testing | tested | released
+  "release_date": "2026-12-20",
+  "doc": "本版本的背景、需求来源（Jira 版本链接 / 策划案路径）",
+  "requirements": [
+    {"name": "level_optimize", "title": "关卡优化", "jira": "FOODF1-123", "owner": "策划某某", "note": "范围：1~200 关星级线与步数", "doc": "策划案路径#章节"}
+  ]
+}
+```
+
+版本清单一般由 QA 在控制台建，AI 不负责新建。生成情报时发现清单里的需求和实际改动对不上（缺需求、需求名太笼统、实际没有改动），按 `version-intel-workflow.md` §4 列成待确认项，不要自己改清单。
+
+## 7. app_map.json
+
+| 字段 | 内容 |
+|---|---|
+| `screens` | 界面名（与 `ui_state` 返回的一致）、中文名、层（主界面 / 面板 / 弹窗）、怎么打开、怎么关 |
+| `hall_entries` | 主界面入口：节点路径 → 功能 → 出现条件引用的配置表字段 |
+| `gm_categories` | 每个 GM 分类的用途、常用成员名；**会退出进程或不可逆的项单独警告** |
+| `probes` | 通用只读探针（项目配置里没有的） |
+| `common_setup` | 常用造数：回到干净主界面、跳到第 N 关、加货币、完成引导、改时间跨天、新账号 |
+| `feature_index` | 功能名 → 中文名 → 说明书文件名（还没有说明书的也列上并标明） |
+| `config_table_index` | 配置表 → 用途 → 归属功能；代码没读的标“代码未引用” |
+| `test_points` | 全局冒烟 5~8 条 |
+
+字段同样用 `{value, source, confirmed_by, ref}` 形式。
+
+## 8. 写完自检
+
+```bash
+cd <项目仓库>
+# 基础说明书
+python3 -c "import sys;sys.path.insert(0,'<device-qa>');import profile as P;f=P.load_feature('<项目>','<功能>');print(f['source'],f['test_point_basis'],f['config_warnings'])"
+# 版本需求情报（多一个版本号参数）
+python3 -c "import sys;sys.path.insert(0,'<device-qa>');import profile as P;f=P.load_feature('<项目>','<需求>','<版本>');print(f['source'],f['test_point_basis'],f['config_warnings'])"
+```
+
+也可以直接调 MCP 的 `feature_brief(project, 名字, version)` 看同样的结果。
+
+`config_warnings` 必须为空；`source.kind` 应当是你预期的那一级（版本情报是 `version`）。
