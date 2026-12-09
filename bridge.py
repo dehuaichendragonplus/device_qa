@@ -318,6 +318,23 @@ class IOSDevice:
     def perf(self, package=None):
         return {"note": "iOS 系统侧性能未实现（可用 pymobiledevice3 developer dvt sysmon），以桥 perf 为准"}
 
+    def app_version(self, package=None):
+        """已装包的 CFBundleShortVersionString / CFBundleVersion（pymobiledevice3 apps query；读不到返回空字典）。【未实测】"""
+        bid = package or self.bundle_id
+        if not bid:
+            return {}
+        try:
+            data = json.loads(self._pmd("apps", "query", bid, check=False, timeout=60) or "{}")
+        except (ValueError, RuntimeError, subprocess.SubprocessError, OSError):
+            return {}
+        info = data.get(bid) if isinstance(data, dict) and isinstance(data.get(bid), dict) else data if isinstance(data, dict) else {}
+        v = {}
+        if info.get("CFBundleShortVersionString"):
+            v["name"] = str(info["CFBundleShortVersionString"])
+        if info.get("CFBundleVersion"):
+            v["code"] = str(info["CFBundleVersion"])
+        return v
+
 
 class LanDevice:
     """同一 WiFi 下局域网直连设备（不经过 adb / usbmux，直接连 Unity AutoTestBridge）：

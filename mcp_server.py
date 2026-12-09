@@ -71,6 +71,8 @@ HINTS = {
     "no_device": ("没有空闲设备。可能：没插 USB / WiFi 设备没连上（让用户在控制台「无线连接」里连，或命令行 wireless.py connect IP:端口）、手机上没点允许调试（unauthorized）、锁屏（locked）、都被占用。把 device_list 结果告诉用户。", ["device_list"]),
     "no_session": ("会话不存在或已关闭。先 session_open；本进程开着的会话见 session_list。", ["session_list", "session_open"]),
     "lease_lost": ("设备的占用已过期并被别的会话接管，设备状态可能被改过。重新 session_open，并核对当前状态后再继续。", ["device_list", "session_open"]),
+    "version_mismatch": ("测试任务要求的平台或包版本和这台设备对不上（测试版本必须等于手机上装的包版本）。换一台对的设备，或装对版本的包后重开会话；"
+                         "不要在这台设备上继续测这个任务。", ["device_list", "session_close", "session_open"]),
     "wrong_target": ("连到的不是该项目的游戏（适配器名 / 包名 / 前台应用对不上）。检查 serial 是否选对、前台是不是别的应用。", ["device_list", "app_control"]),
     "no_bridge": ("连不上游戏内的桥。可能：包里没有桥（要装带 AutoTestBridge 的包）、游戏卡在隐私同意 / 登录 / 强更弹窗、手机锁屏。把情况告诉用户。", ["device_list"]),
     "bridge_too_old": ("包里的桥缺本项目要求的能力，可能装成了别的分支的包。告诉用户换包。", ["device_list"]),
@@ -264,6 +266,10 @@ def t_project_list():
 def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready=True, test_account=False, lease_hours=S.LEASE_HOURS, note=""):
     s = S.Session(project, serial=serial, test_account=test_account, lease_hours=lease_hours, note=note)
     s.open(launch=launch, relaunch=relaunch, wait_ready=wait_ready)
+    err = _device_gate(s, _JOB.get("id"))
+    if err:   # 本进程领的测试任务要求的平台 / 包版本和这台设备对不上：不占着设备，直接关掉
+        s.close(restore=False)
+        raise S.QAError("version_mismatch", err, app_version=getattr(s, "app_version", None), platform=s.platform)
     with SESSIONS_LOCK:
         SESSIONS[s.id] = s
     if _JOB.get("id"):   # 本进程正在执行测试任务：会话登记到任务上，控制台从任务直接进监控
@@ -278,6 +284,19 @@ def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready
     r["next_step"] = ("先 ui_state 看当前在哪个界面（ui_stack / popups），再 shot_take 看画面；有弹窗挡着就 qa_settle。"
                       + ("" if s.test_account else " 本会话没声明 test_account，写操作会被拒。"))
     return r
+
+
+def _device_gate(s, job_id):
+    """测试任务对设备的要求（jobs.device_gate：指定平台、带版本的测试要求包版本一致）。没有任务或没问题返回 None。"""
+    if not job_id:
+        return None
+    try:
+        job = J.get(job_id)
+    except J.JobError:
+        return None
+    if job.get("status") not in J.ACTIVE:   # 任务已结束 / 取消：不再约束
+        return None
+    return J.device_gate(job, getattr(s, "platform", None), getattr(s, "app_version", None))
 
 
 @tool("session_close", "结束会话", "结束会话：逆序撤销本会话做过的可还原改动（冻结、隐藏、时间偏移、BI / 事件旁听）→ 断开 → 删转发 → 释放设备。"
@@ -766,6 +785,9 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
             job = J.get(job_id)
         except J.JobError as e:
             raise S.QAError("bad_args", str(e))
+    gate = _device_gate(s, job_id) if job else None
+    if gate:   # 平台 / 包版本对不上，结论站不住：不记
+        raise S.QAError("version_mismatch", gate + "。这台设备上测出的结论不记入任务")
     if not evidence and getattr(s, "last_image", None):
         evidence = [s.last_image]
     cfg_warn = _config_basis_warning(getattr(s, "project", None), basis)
@@ -874,9 +896,14 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                 return {"job": None, "note": "没有排队中的测试任务。让 QA 在控制台「版本测试」里选好内容后点「开始测试」。"}
             _JOB["id"] = j["id"]
             with SESSIONS_LOCK:   # 先开了会话再领任务：已开着的会话也登记到这个任务上
-                for s in SESSIONS.values():
-                    if not s.closed:
-                        R.session_meta(s, job_id=j["id"])
+                open_s = [s for s in SESSIONS.values() if not s.closed]
+            bad = [(s, _device_gate(s, j["id"])) for s in open_s if s.project == j["project"]]
+            bad = [(s, e) for s, e in bad if e]
+            if bad:
+                raise S.QAError("version_mismatch", "已开着的会话不能跑这个任务：" + "；".join(f"{s.id}（{s.serial}）{e}" for s, e in bad)
+                                + "。先 session_close 这些会话，换对的设备 / 装对的包再 session_open（任务已领取，重新 qa_job(op='get') 即可继续）")
+            for s in open_s:
+                R.session_meta(s, job_id=j["id"])
             out = J.detail(j["id"])
             if j.get("kind") in CS.AUTO_SYNC_KINDS:   # 出情报 / 用例前先把配置表快照同步到项目仓库最新，免得按旧表写期望
                 out["config_sync"] = cs = CS.auto_sync(j["project"])

@@ -39,6 +39,9 @@ CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回�
 KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试",
          "confirm": "回写策划答复", "finalize": "定稿情报与用例"}
 TESTLIKE = ("test", "custom")   # 测出问题要回归闭环的任务
+DEVICE_KINDS = ("test", "custom", "regress")   # 要上真机的任务
+VERSION_LOCKED = ("test", "custom")   # 带版本时，手机上装的包版本必须就是这个版本（回归可能在更新的包上验）
+PLATFORMS = {"android": "Android", "ios": "iOS"}
 ACTIVE = ("queued", "running")
 
 
@@ -197,9 +200,12 @@ def drafts(project, version, items):
 
 
 def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台", parent_job=None,
-           allow_draft=False):
+           allow_draft=False, platform=None):
     if kind not in KINDS:
         raise JobError(f"任务类型只能是 {list(KINDS)}")
+    platform = (platform or "").strip().lower() or None
+    if platform and platform not in PLATFORMS:
+        raise JobError(f"平台只能是 {list(PLATFORMS)}")
     P.load(project)   # 项目要存在
     if version:
         P.load_version(project, version)
@@ -233,6 +239,8 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
     if kind == "custom":
         g = " ".join((note or "").split())
         auto = (f"{version} " if version else "") + (g[:24] + ("…" if len(g) > 24 else ""))
+    if platform and kind in DEVICE_KINDS:
+        auto += f"（{PLATFORMS[platform]}）"
     job = {"id": jid, "kind": kind, "project": project, "version": version, "title": title or f"{KINDS[kind]}：{auto}",
            "items": its, "serial": serial or None, "test_account": bool(test_account), "note": note or "",
            "status": "queued", "created": round(time.time(), 3), "created_by": by, "events": [{"t": time.time(), "what": "创建", "by": by}]}
@@ -240,6 +248,8 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
         job["parent_job"] = parent_job
     if cfg_basis:
         job["config_basis"] = cfg_basis
+    if platform and kind in DEVICE_KINDS:
+        job["platform"] = platform
     if dups:
         job["skipped_dups"] = [{"job": x["id"], "title": x.get("title")} for x in dups]
     if kind == "custom":
@@ -250,6 +260,33 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
             raise DuplicateJob(dups[0])
         _save(job)
     return job
+
+
+def app_version_matches(test_version, app_version):
+    """测试版本与手机上装的包版本是否一致：相同，或包版本以测试版本开头、后面不是数字（1.0.7 ↔ 1.0.7 / 1.0.7.123 / 1.0.7(45)，不认 1.0.70）。"""
+    tv, av = str(test_version or "").strip().lstrip("vV"), str(app_version or "").strip().lstrip("vV")
+    if not tv or not av:
+        return False
+    return av == tv or (av.startswith(tv) and not av[len(tv)].isdigit())
+
+
+def device_gate(job, platform, app_version):
+    """会话的设备能不能跑这个任务：平台对不上、或包版本和测试版本对不上 → 返回原因；没问题返回 None。
+    app_version 是会话读到的 {name, code}（读不到为空）。"""
+    if not job or job.get("kind") not in DEVICE_KINDS:
+        return None
+    want = job.get("platform")
+    if want and (platform or "").lower() != want:
+        return f"这个测试任务指定在 {PLATFORMS.get(want, want)} 上测，当前设备是 {PLATFORMS.get((platform or '').lower(), platform or '未知平台')}：换一台 {PLATFORMS.get(want, want)} 设备"
+    v = job.get("version")
+    if v and job.get("kind") in VERSION_LOCKED:
+        av = (app_version or {}).get("name")
+        if not av:
+            return f"读不到设备上装的包版本，没法确认是不是测试版本 {v}：确认包已安装、设备连接正常后重开会话"
+        if not app_version_matches(v, av):
+            return (f"测试版本是 {v}，设备上装的包是 {av}" + (f"（{(app_version or {}).get('code')}）" if (app_version or {}).get("code") else "")
+                    + f"：版本不一致不能开测。装 {v} 的包后重开会话，或换一台装了 {v} 的设备")
+    return None
 
 
 def config_gate(project, version, features):
@@ -452,7 +489,7 @@ def detail(job_id, with_points=True):
                 g["source_path"] = src["path"]
                 g["carried_from"] = src.get("from") if src["kind"] == "inherit" else (src.get("carried_from") or "base")
         feats.append(g)
-    out = {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    out = {**j, "groups": feats, "progress": progress(j), "instructions": [x for x in instructions(j) if x]}
     if j["kind"] == "confirm" and with_points:   # 待确认清单 + Jira 上的答复原文 + QA 粘贴的答复
         import confirm as CF
         try:
@@ -623,6 +660,9 @@ def instructions(j):
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",
             f"先 guide(topic='feature_test') 看测试流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
+            ("设备要求：" + (f"只用 {PLATFORMS[j['platform']]} 设备；" if j.get("platform") else "")
+             + (f"手机上装的包版本必须是 {j['version']}（session_open 会核对，对不上返回 version_mismatch，结论也记不进任务）——换设备或装对的包，不要硬测。"
+                if j.get("version") and j.get("kind") in VERSION_LOCKED else "")) if (j.get("platform") or (j.get("version") and j.get("kind") in VERSION_LOCKED)) else "",
             "本次测试的全部情报都在返回里：version_info 是版本背景；每个 groups[].brief 是该需求的完整情报（规则字段带 basis、入口、造数 setup、"
             "探针 probes、observe_logs、BI、known_limits、inconsistencies），groups[].test_points 是要执行的用例。先通读每个需求的 brief 再动手，"
             "期望只按 brief 和用例判（rule 是判定红线），不用再去翻别的版本或基础说明书。",

@@ -117,11 +117,17 @@ _BRIDGES = {}   # 本地端口 → 假桥；同端口再 forward 时复用（真
 class FakeDevice:
     """模拟 adb forward：forward(本地端口) 时在该端口起一个假桥。"""
 
+    versions = {"devJob": "1.2.0", "devJob2": "1.2.0"}   # 设备上装的包版本：按 serial 指定（测试版本必须等于它才能开测）
+
     def __init__(self, serial, adapter="Demo", locked=False, foreground=True):
         self.serial, self.adapter, self.locked, self.fg = serial, adapter, locked, foreground
         self.package = "com.example.demo"
         self.fb = None
         self.taps = []
+
+    def app_version(self, package=None):
+        v = FakeDevice.versions.get(self.serial, FakeDevice.versions.get("*"))
+        return {"name": v, "code": "7"} if v else {}
 
     def keyguard_showing(self):
         return self.locked
@@ -330,6 +336,10 @@ except S.QAError as e:
 
 
 class TestMcp(unittest.TestCase):
+    def setUp(self):
+        import mcp_server as M
+        M._JOB.clear()   # 别的用例在本进程领过任务没收尾：不让它约束这里开的会话
+
     def test_stdio_handshake(self):
         p = subprocess.Popen([sys.executable, os.path.join(ROOT, "mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True, env=os.environ.copy())
@@ -1236,6 +1246,50 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertIsNone(M._config_basis_warning("snap", "config:tbitem.1.Price"))
 
 
+class TestPlatformVersionGate(unittest.TestCase):
+    """测试版本必须等于手机上装的包版本；任务可限定平台；进度与报告可分平台看。"""
+
+    def test_app_version_matches(self):
+        import jobs as JB
+        for tv, av, ok in (("1.0.7", "1.0.7", True), ("1.0.7", "1.0.7.123", True), ("1.0.7", "1.0.7(45)", True), ("1.0.7", "v1.0.7", True),
+                           ("1.0.7", "1.0.70", False), ("1.0.7", "1.0.6", False), ("1.0.7", "", False), ("1.0.7", None, False)):
+            self.assertEqual(JB.app_version_matches(tv, av), ok, (tv, av))
+
+    def test_device_gate(self):
+        import jobs as JB
+        job = {"kind": "test", "version": "1.0.7", "platform": "ios"}
+        self.assertIn("iOS", JB.device_gate(job, "android", {"name": "1.0.7"}))
+        self.assertIn("1.0.6", JB.device_gate(job, "ios", {"name": "1.0.6", "code": "9"}))
+        self.assertIn("读不到", JB.device_gate(job, "ios", {}))
+        self.assertIsNone(JB.device_gate(job, "ios", {"name": "1.0.7"}))
+        self.assertIsNone(JB.device_gate({**job, "kind": "regress"}, "ios", {"name": "1.0.8"}))   # 回归可能在更新的包上验
+        self.assertIn("iOS", JB.device_gate({**job, "kind": "regress"}, "android", {"name": "1.0.7"}))
+        self.assertIsNone(JB.device_gate({"kind": "brief", "version": "1.0.7"}, "android", {}))
+
+    def test_job_platform(self):
+        import jobs as JB
+        with self.assertRaises(JB.JobError):
+            JB.create("demo", None, [], kind="custom", note="x", platform="win")
+        j = JB.create("demo", None, [], kind="custom", note="看一眼性能", platform="iOS")
+        self.assertEqual(j["platform"], "ios"); self.assertIn("（iOS）", j["title"])
+        JB.cancel(j["id"])
+
+    def test_coverage_and_report_by_platform(self):
+        import console as CON
+        import report as RP
+        rows = [{"project": "demo", "id": "a", "feature": "f", "verdict": "fail", "t": 3, "platform": "ios", "test_version": "1.0.7", "uid": "s2/a"},
+                {"project": "demo", "id": "a", "feature": "f", "verdict": "pass", "t": 2, "platform": "android", "test_version": "1.0.7", "uid": "s1/a"},
+                {"project": "demo", "id": "b", "feature": "f", "verdict": "pass", "t": 1, "platform": "android", "test_version": "1.0.7", "uid": "s1/b"}]
+        self.assertEqual(set(CON._coverage("demo", "1.0.7", None, rows)), {"a", "b"})
+        self.assertEqual(set(CON._coverage("demo", "1.0.7", "ios", rows)), {"a"})
+        self.assertEqual(CON._coverage("demo", "1.0.7", "android", rows)["a"][0]["verdict"], "pass")
+        d = RP.collect("demo", rows=rows, platform="android")
+        self.assertEqual(sorted((r["id"], r["verdict"]) for r in d["latest"]), [("a", "pass"), ("b", "pass")])
+        md = RP.markdown("demo", rows=rows)["markdown"]
+        self.assertIn("分平台", md); self.assertIn("| Android | 2 |", md); self.assertIn("| iOS | 1 |", md)
+        self.assertIn("Android", RP.markdown("demo", rows=rows, platform="android")["scope"])
+
+
 class TestCompat(unittest.TestCase):
     def test_pid_alive_and_lock(self):
         import compat as C
@@ -1741,6 +1795,9 @@ class TestControlRoom(unittest.TestCase):
             st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "shop"}], "test_account": True})
             self.assertEqual(st, 200, jt)
             self.ai("qa_job", op="next", job_id=jt["job"]["id"])
+            o = self.ai("session_open", project="demo", serial="devBase", launch=False, test_account=True)
+            self.assertEqual(o["code"], "version_mismatch"); self.assertIn("1.1.0", o["error"])   # 装的是 1.2.0 的包，测 1.1.0 → 不能开测
+            FakeDevice.versions["devBase"] = "1.1.0(45)"
             sid = self.ai("session_open", project="demo", serial="devBase", launch=False, test_account=True)["session_id"]
             o = self.ai("qa_record", session_id=sid, title="能打开", verdict="pass", id="shop_open", feature="shop")
             self.assertIn("已更新进基础说明书", o["base_intel"])

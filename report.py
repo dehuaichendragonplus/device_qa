@@ -32,13 +32,15 @@ def _t(t):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
 
 
-def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None):
+def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None, platform=None):
     """范围内的数据：结论行（每个用例最新一条）、应测用例、需求情报里的待确认 / 不一致。"""
     if not project:
         raise ValueError("缺项目名")
     job = J.get(job_id) if job_id else None
+    platform = (platform or "").lower() or None
     if job:
         version = version or job.get("version")
+        platform = platform or job.get("platform")
     # 任务报告带上挂在它下面的回归任务的结论：回归通过 / 未通过后，报告里这条用例就是回归后的最新结论
     regress_ids = {x["id"] for x in J.list_jobs(project, None, 1000) if x.get("parent_job") == job_id and x.get("kind") == "regress"} if job_id else set()
     job_ids = {job_id} | regress_ids
@@ -47,7 +49,8 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
            and (not job_id or r.get("job_id") in job_ids)
            and (not version or job_id or version in (r.get("test_version"), r.get("app_version")))
            and (not feature or r.get("feature") == feature)
-           and (not tp or r.get("id") == tp)]
+           and (not tp or r.get("id") == tp)
+           and (not platform or (r.get("platform") or "").lower() == platform)]
     sel.sort(key=lambda r: r.get("t") or 0)
     latest, runs, first = {}, {}, {}
     for r in sel:
@@ -100,7 +103,7 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
             v = (b.get("fields") or {}).get(k) or {}
             notes["pending"].append((f, k, v.get("ref") or v.get("source") or ""))
     uncovered = [e for e in expected if (e[0], e[1]) not in latest]
-    return {"project": project, "version": version, "feature": feature, "tp": tp, "job": job, "vmeta": vmeta,
+    return {"project": project, "version": version, "feature": feature, "tp": tp, "job": job, "vmeta": vmeta, "platform": platform,
             "latest": list(latest.values()), "runs": runs, "first": list(first.values()), "regressed": regressed, "regress_jobs": sorted(regress_ids), "expected": expected, "uncovered": uncovered, "notes": notes, "all": sel}
 
 
@@ -112,12 +115,13 @@ def counts(rows):
     return c, (c.get("pass", 0) / judged if judged else None)
 
 
-def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=None):
-    d = collect(project, version, feature, tp, job_id, rows)
+def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=None, platform=None):
+    d = collect(project, version, feature, tp, job_id, rows, platform)
     latest, job = d["latest"], d["job"]
     c, rate = counts(latest)
     scope = " / ".join(x for x in (project, f"版本 {d['version']}" if d["version"] else "", f"需求 {feature}" if feature else "",
-                                   f"用例 {tp}" if tp else "", f"任务 {job_id}" if job_id else "") if x)
+                                   f"用例 {tp}" if tp else "", f"任务 {job_id}" if job_id else "",
+                                   J.PLATFORMS.get(d["platform"], "") if d["platform"] else "") if x)
     sessions = sorted({r.get("session_id") for r in d["all"] if r.get("session_id")})
     agents = sorted({r.get("agent") for r in d["all"] if r.get("agent")})
     models = sorted({r.get("model") or r.get("serial") for r in d["all"] if r.get("model") or r.get("serial")})
@@ -138,6 +142,18 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
              "| 回归后 | " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"] if d["regressed"] else
             ["| " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"]), "",
           "> 通过率 = 通过 /（通过 + 失败 + 不一致）；观察、受阻、跳过不计入。不一致 = 需求、配置、表现对不上，交策划确认，不判谁对。", ""]
+    plats = sorted({(r.get("platform") or "").lower() for r in d["all"] if r.get("platform")})
+    if not d["platform"] and len(plats) > 1:   # 同一版本在 Android / iOS 分别测：分平台列一遍（各平台每个用例取该平台最新结论）
+        L += ["**分平台：**", "", "| 平台 | 已有结论 | " + " | ".join(VNAME[v] for v in ORDER) + " | 通过率 |", "|---|---|" + "---|" * (len(ORDER) + 1)]
+        for pf in plats:
+            pl = {}
+            for r in d["all"]:
+                if (r.get("platform") or "").lower() == pf:
+                    pl[(r.get("feature") or "", r.get("id"))] = r
+            pc, pr = counts(list(pl.values()))
+            L.append(f"| {J.PLATFORMS.get(pf, pf)} | {len(pl)} | " + " | ".join(str(pc.get(v, 0)) for v in ORDER)
+                     + f" | {'%.1f%%' % (pr * 100) if pr is not None else '—'} |")
+        L += ["", "> 上面的总表和明细按每个用例最新一条结论（不分平台）；要单看一个平台，在控制台切到该平台再生成报告。", ""]
     if job and job.get("summary"):
         L += ["**AI 执行总结：**", "", job["summary"], ""]
     if d["regressed"]:
@@ -148,7 +164,8 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
         for i, r in enumerate(probs, 1):
             it = r.get("issue") or {}
             L += [f"### {i}. {VNAME[r['verdict']]} {r.get('title') or r.get('id')}", "",
-                  f"- 需求 / 用例：{r.get('feature') or '—'} / `{r.get('id')}`；时间 {_t(r.get('t'))}；会话 `{r.get('session_id')}`",
+                  f"- 需求 / 用例：{r.get('feature') or '—'} / `{r.get('id')}`；平台 {J.PLATFORMS.get((r.get('platform') or '').lower(), r.get('platform') or '—')}"
+                  f"（{r.get('model') or r.get('serial') or '—'}，包 {r.get('app_version') or '—'}）；时间 {_t(r.get('t'))}；会话 `{r.get('session_id')}`",
                   f"- 期望：{_cell(r.get('expected'), 600) or '—'}（依据：{r.get('basis') or '—'}）",
                   f"- 实际：{_cell(r.get('actual'), 600) or '—'}"]
             if r.get("steps"):

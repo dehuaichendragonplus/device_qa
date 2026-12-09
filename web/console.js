@@ -1368,7 +1368,13 @@ function briefPill(q){
   return `<span class="pill ${sk}">${esc(sl)}</span>`;
 }
 const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], waiting:["待回归闭环","warn"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
-const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: "", _builtVer: "", _devSig: ""};
+const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: "", _builtVer: "", _devSig: "", platform: (() => { try { return localStorage.getItem("dq.vtPlatform") || ""; } catch(e){ return ""; } })()};
+const PLAT = {android: "Android", ios: "iOS"};
+// 分平台查看：同一版本在 Android / iOS 分别测；选了平台后进度、最近结论、报告只算该平台，新建的测试任务也限定在该平台的设备上
+function vtSetPlatform(p){ VT.platform = p; try { localStorage.setItem("dq.vtPlatform", p); } catch(e){} VT._devSig = ""; loadVersion(); }
+function vtPlatformSwitch(){
+  return `<span class="row" style="margin:0;gap:4px" title="分平台查看：进度、最近结论、测试报告只算该平台；新建的测试任务限定在该平台的设备上">${[["", "全部平台"], ["android", "Android"], ["ios", "iOS"]].map(([k, n]) => `<button class="${VT.platform === k ? "primary" : ""}" style="padding:2px 10px" onclick="vtSetPlatform(${jsq(k)})">${n}</button>`).join("")}</span>`;
+}
 const vtKey = (f, id) => f + "\u0001" + id;
 
 async function showVersions(project, version, feature){
@@ -1397,7 +1403,7 @@ async function showVersions(project, version, feature){
 }
 
 async function loadVersion(){
-  const r = await GET(`/api/version?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok){ $("#vtBody").innerHTML = ""; return; }
+  const r = await GET(`/api/version?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}${VT.platform ? "&platform=" + VT.platform : ""}`); if(!r.ok){ $("#vtBody").innerHTML = ""; return; }
   VT.data = r; renderVersion();
   if(r.jobs.some(j => ["queued","running"].includes(j.status))){ clearTimeout(TIMERS.vt); TIMERS.vt = setTimeout(() => { if(location.hash.startsWith("#versions/") && !VT.feature) loadVersion(); }, 5000); }
 }
@@ -1458,9 +1464,9 @@ function renderVersion(){
   }
   $("#vtHeadBox").innerHTML = `<div class="row" style="margin:0"><b style="font-size:17px">${esc(v.version)}</b><span>${esc(v.title || "")}</span>
     <span class="pill ${(VSTAT[v.status] || [, "gray"])[1]}" title="版本生命周期阶段（点「⋯ → 编辑版本清单」切换）">${esc((VSTAT[v.status] || [v.status || "—"])[0])}</span>${vtRunBadge(d)}${v.release_date ? `<span class="hint">计划上线 ${esc(v.release_date)}</span>` : ""}
-    <span style="flex:1"></span>
+    <span style="flex:1"></span>${vtPlatformSwitch()}
     <button onclick="vtCustom()" title="不按需求用例走：自己写测试目标，AI 自己拆检查项执行">自定义任务</button>
-    <button class="primary" onclick="showReport({project:VT.project,version:VT.version})">版本测试报告</button>
+    <button class="primary" onclick="showReport({project:VT.project,version:VT.version,platform:VT.platform})">${VT.platform ? PLAT[VT.platform] + " " : ""}版本测试报告</button>
     <a href="#ledger" onclick="LG.f={project:${jsq(VT.project)},test_version:${jsq(VT.version)}}">台账</a>
     <span class="menu-wrap"><button onclick="vtMoreMenu(this)" title="版本管理与批量操作">⋯</button></span></div>
     ${v.doc ? `<div style="margin-top:6px;white-space:pre-wrap">${linkify(v.doc)}</div>` : ""}
@@ -1468,7 +1474,7 @@ function renderVersion(){
   $("#vtKpisBox").innerHTML = `
     <div class="kpi"><div class="l">需求</div><div class="v">${t.requirements}</div><div class="s">${t.missing ? `<span style="color:var(--warn)">${t.missing} 个待生成情报</span>` : "情报齐全"}</div></div>
     <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 实现 ${t.basis.impl || 0} · 探索 ${t.basis.explore || 0}</div></div>
-    <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
+    <div class="kpi"><div class="l">本版本已测${VT.platform ? `（${PLAT[VT.platform]}）` : ""}</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}${t.platforms ? " · " + Object.keys(PLAT).map(p => `<span title="${PLAT[p]} 上已测的用例（每个用例取该平台最新结论）：${esc(Object.entries(t.platforms[p].last).map(([k, n]) => k + " " + n).join("、") || "无")}">${PLAT[p]} ${t.platforms[p].tested}</span>`).join(" · ") : ""}</div>${stackBar(t.last, t.test_points, 6)}</div>
     <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
     <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划 / 程序、回写确认"><div class="l">待确认 →</div><div class="v" style="${t.pending || t.inconsistencies || t.observed ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies + (t.observed || 0)}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${t.observed ? ` · 观察用例 ${t.observed}` : ""}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && !INC_BLOCK.has(k)).reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
   $("#vtSelAll").checked = !!(nsel && nsel === all.length);
@@ -1509,7 +1515,7 @@ function vtReqMore(anchor, name, title, brief){
   const items = [];
   if(["inherit","base"].includes(brief)) items.push({label: "本版本有改动（重生成本版本情报）", onclick: () => vtBriefJob(name, title, true)});
   items.push({label: "查看需求详情与台账", href: `#versions/${encodeURIComponent(VT.project)}/${encodeURIComponent(VT.version)}/${encodeURIComponent(name)}`});
-  items.push({label: "生成需求测试报告", onclick: () => showReport({project: VT.project, version: VT.version, feature: name})});
+  items.push({label: "生成需求测试报告", onclick: () => showReport({project: VT.project, version: VT.version, feature: name, platform: VT.platform})});
   menuOpen(anchor, items);
 }
 function vtReqCard(q){
@@ -1548,10 +1554,11 @@ function vtReqCard(q){
         <span class="menu-wrap"><button onclick="vtReqMore(this, ${jsq(q.name)}, ${jsq(q.title || q.name)}, ${jsq(q.brief)})" title="更多操作">⋯</button></span>
       </div>
     </div>
-    ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th><th>最近结论（本版本）</th></tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+    ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th>${VT.platform ? `<th>最近结论（本版本 · ${PLAT[VT.platform]}）</th>` : Object.values(PLAT).map(n => `<th>${n}（本版本）</th>`).join("")}</tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+      const cell = l => l ? `${vpill(l.verdict)} <span class="hint">${fmtT(l.t)}</span>` : '<span class="hint">未测</span>';
       return `<tr><td><input type="checkbox" ${VT.sel.has(k) ? "checked" : ""} onchange="vtSel(${jsq(q.name)}, ${jsq(t.id)}, this.checked)"></td>
         <td><b>${esc(t.title || t.id)}</b><div class="subid">${esc(t.id)}</div></td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
-        <td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : ""}</div>`;
+        ${VT.platform ? `<td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td>` : Object.keys(PLAT).map(p => `<td>${cell((t.last_by_platform || {})[p])}</td>`).join("")}</tr>`; }).join("")}</table>` : ""}</div>`;
 }
 // 这个需求有没有排队 / 执行中的生成情报、刷新任务（有就不再给按钮，避免重复建）
 function vtBusy(name){ return (VT.data?.jobs || []).find(j => ["brief", "refresh", "finalize"].includes(j.kind) && ["queued", "running"].includes(j.status) && (j.features || []).includes(name)); }
@@ -1560,12 +1567,12 @@ function vtSelReq(f, on){ const q = VT.data.requirements.find(x => x.name === f)
 function vtSelAll(on){ vtAllKeys().forEach(k => on ? VT.sel.add(k) : VT.sel.delete(k)); renderVersion(); }
 async function vtDevices(){
   const r = await tool("device_list", {check_lock: false}, {quiet: true}); if(!r.ok || !$("#vtDev")) return;
-  const devs = (r.result.devices || []).filter(d => d.platform === "android" || d.status !== "disconnected");
+  const devs = (r.result.devices || []).filter(d => (d.platform === "android" || d.status !== "disconnected") && (!VT.platform || (d.platform || "android") === VT.platform));
   const sig = JSON.stringify(devs.map(d => [d.serial, d.status, d.conn]));
   if(sig === VT._devSig || document.activeElement?.id === "vtDev") return;
   VT._devSig = sig;
   const keep = $("#vtDev").value || VT.form?.dev || "";
-  $("#vtDev").innerHTML = `<option value="">设备：自动挑空闲的</option>` + devs.map(d => `<option value="${esc(d.serial)}" ${d.serial === keep ? "selected" : ""}>${esc(d.model || d.serial)}${d.conn === "wifi" ? "（WiFi）" : ""} · ${esc(d.status)}</option>`).join("");
+  $("#vtDev").innerHTML = `<option value="">设备：自动挑空闲的${VT.platform ? " " + PLAT[VT.platform] : ""}</option>` + devs.map(d => `<option value="${esc(d.serial)}" data-platform="${esc(d.platform || "android")}" ${d.serial === keep ? "selected" : ""}>${esc(d.model || d.serial)}${d.conn === "wifi" ? "（WiFi）" : ""} · ${PLAT[d.platform] || esc(d.platform || "")} · ${esc(d.status)}</option>`).join("");
   $("#vtDev").value = keep;
 }
 function vtItems(){
@@ -1583,7 +1590,8 @@ async function vtStart(start, allow_draft){
     if(!confirm(`这些需求的情报还是草稿（期望和用例没定稿）：${drafts.map(q => q.title || q.name).join("、")}\n测出来的结论只当探索。仍然要测吗？`)) return;
     allow_draft = true;
   }
-  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "test", serial: $("#vtDev").value || null,
+  const devOpt = $("#vtDev").selectedOptions?.[0], platform = VT.platform || devOpt?.dataset?.platform || null;
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "test", serial: $("#vtDev").value || null, platform,
     test_account: $("#vtTest").checked, note: $("#vtNote").value, start, allow_draft: !!allow_draft}); if(!r.ok) return;
   if(start && r.launched) toast("已拉起 AI 开始测试", "ok", 4000);
   else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);

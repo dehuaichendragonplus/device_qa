@@ -317,13 +317,16 @@ def ledger_stats(rows):
 
 
 # ---------------------------------------------------------------- 需求情报（功能说明书可视化 + 台账覆盖）
-def _coverage(project, version=None):
-    """台账里该项目每个测试点 id 的历次结论（新的在前）。给了 version 只算这个版本的（测试任务带的版本，或包版本号相同）。"""
+def _coverage(project, version=None, platform=None, rows=None):
+    """台账里该项目每个测试点 id 的历次结论（新的在前）。给了 version 只算这个版本的（测试任务带的版本，或包版本号相同）；
+    给了 platform（android / ios）只算在该平台设备上测的。"""
     cov = {}
-    for r in R.ledger():
-        if r.get("project") == project and (not version or version in (r.get("test_version"), r.get("app_version"))):
+    for r in rows if rows is not None else R.ledger():
+        if (r.get("project") == project and (not version or version in (r.get("test_version"), r.get("app_version")))
+                and (not platform or (r.get("platform") or "").lower() == platform)):
             cov.setdefault(r.get("id"), []).append({"t": r.get("t"), "verdict": r.get("verdict"), "feature": r.get("feature"),
-                                                     "app_version": r.get("app_version"), "uid": r.get("uid"), "session_id": r.get("session_id")})
+                                                     "app_version": r.get("app_version"), "platform": r.get("platform"),
+                                                     "uid": r.get("uid"), "session_id": r.get("session_id")})
     return cov
 
 
@@ -578,15 +581,21 @@ def versions_list(project):
             "dirs": [P.version_home(project)] + [x for x in P.version_dirs(project) if x != P.version_home(project)]}
 
 
-def version_detail(project, version):
+def version_detail(project, version, platform=None):
     _need(project, "项目名"); _need(version, "版本号")
+    platform = (platform or "").lower() or None
+    if platform and platform not in J.PLATFORMS:
+        raise ApiError(f"平台只能是 {list(J.PLATFORMS)}")
     try:
         m = P.load_version(project, version)
     except FileNotFoundError as e:
         raise ApiError(str(e), 404)
     except ValueError as e:
         raise ApiError(str(e))
-    cov = _coverage(project, version)
+    ledger_rows = R.ledger()
+    cov = _coverage(project, version, platform, ledger_rows)   # 选了平台：进度、最近结论只算该平台
+    pcov = {p: _coverage(project, version, p, ledger_rows) for p in J.PLATFORMS}   # 分平台进度（版本页并排显示）
+    pstat = {p: {"tested": 0, "last": {}} for p in J.PLATFORMS}
     import configsync as CS
     try:
         fp = CS.tables_fingerprint(project)
@@ -613,9 +622,16 @@ def version_detail(project, version):
         tps = []
         for tp in b.get("test_points") or []:
             c = _tp_cov(tp.get("id"), b["name"], cov)
+            by_p = {}
+            for p in J.PLATFORMS:
+                pl = _tp_cov(tp.get("id"), b["name"], pcov[p])["last"]
+                by_p[p] = pl
+                if pl:
+                    pstat[p]["tested"] += 1
+                    pstat[p]["last"][pl["verdict"]] = pstat[p]["last"].get(pl["verdict"], 0) + 1
             tps.append({"id": tp.get("id"), "title": tp.get("title"), "basis": tp.get("basis"), "kind": tp.get("kind"),
                         "steps": tp.get("steps"), "expect": tp.get("expect"), "note": tp.get("note"),
-                        "last": c["last"], "runs": c["runs"]})
+                        "last": c["last"], "runs": c["runs"], "last_by_platform": by_p})
             tot["test_points"] += 1
             tot["basis"][tp.get("basis")] = tot["basis"].get(tp.get("basis"), 0) + 1
             if c["last"]:
@@ -651,10 +667,12 @@ def version_detail(project, version):
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
+    tot["platforms"] = pstat
     tot["config_blocking"] = [q["name"] for q in reqs if (q.get("config_basis") or {}).get("state") in ("mismatch", "missing")]
     return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
             "status": P.VERSION_STATUS, "inconsistency_kinds": P.INCONSISTENCY_KINDS,
-            "config": {k: v for k, v in (fp or {}).items() if k != "dir"} if fp else None}
+            "config": {k: v for k, v in (fp or {}).items() if k != "dir"} if fp else None,
+            "platform": platform, "platforms": J.PLATFORMS}
 
 
 def version_stamp(project, version, features):
@@ -776,7 +794,8 @@ def job_detail(job_id):
 
 def report_get(q):
     try:
-        return RP.markdown(_q1(q, "project"), _q1(q, "version") or None, _q1(q, "feature") or None, _q1(q, "tp") or None, _q1(q, "job") or None)
+        return RP.markdown(_q1(q, "project"), _q1(q, "version") or None, _q1(q, "feature") or None, _q1(q, "tp") or None, _q1(q, "job") or None,
+                           platform=_q1(q, "platform") or None)
     except (J.JobError, ValueError) as e:
         raise ApiError(str(e))
 
@@ -944,7 +963,7 @@ def job_create(b):
     try:
         j = J.create(_need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
                      b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台",
-                     allow_draft=bool(b.get("allow_draft")))
+                     allow_draft=bool(b.get("allow_draft")), platform=b.get("platform") or None)
     except J.DuplicateJob as e:   # 同样的活已有任务在排队 / 执行：不重复建，把已有的那个给前端跳过去
         return {"job": _job_brief(e.job), "existing": True, "launched": False, "launch_error": None, "prompt": J.prompt(e.job)}
     except (J.JobError, ValueError, FileNotFoundError) as e:
@@ -1003,7 +1022,7 @@ GET_ROUTES = {
                             "guide_topics": list(M.GUIDE), "verdicts": M.VERDICTS, "issue_status": R.ISSUE_STATUS},
     "/api/monitor": lambda q: monitor(),
     "/api/versions": lambda q: versions_list(_q1(q, "project")),
-    "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version")),
+    "/api/version": lambda q: version_detail(_q1(q, "project"), _q1(q, "version"), _q1(q, "platform") or None),
     "/api/version/merge": lambda q: merge_preview(_q1(q, "project"), _q1(q, "version")),
     "/api/version/base": lambda q: base_progress(_q1(q, "project"), _q1(q, "version")),
     "/api/confirm": lambda q: _cf(CF.items, _q1(q, "project"), _q1(q, "version")),
