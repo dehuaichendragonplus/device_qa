@@ -1319,6 +1319,33 @@ class TestControlRoom(unittest.TestCase):
                                                                                    {"id": "shop_3d", "title": "3 天规则", "note": "由 shop/shop_new 改写"}]})
             st, bp = self.get("/api/version/base?project=demo&version=1.1.0")
             self.assertEqual([p["state"] for p in bp["items"][0]["test_points"]], ["stale", "updated"])
+            # 只有探索用例的需求：观察结果与情报一致（matches_intel）也算核对，全部核对完规则字段合入；不写确认人
+            self.post("/api/version", {"project": "demo", "version": "1.1.0", "data": {"status": "testing", "requirements": [{"name": "shop"}, {"name": "garden"}]}})
+            w(os.path.join(fd, "garden.json"), {"title": "花园", "rule": {"value": "每天浇水 1 次", "source": "code"},
+                                                "test_points": [{"id": "gd_water", "title": "浇水"}]})
+            w(os.path.join(fd, "versions", "1.1.0", "garden.json"), {"title": "花园", "rule": {"value": "每天浇水 3 次", "source": "code"},
+                                                                     "test_points": [{"id": "gd_water", "title": "浇水 3 次"}, {"id": "gd_grow", "title": "长大"}]})
+            st, jg = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "garden"}], "test_account": True})
+            self.assertEqual(st, 200, jg)
+            gid = jg["job"]["id"]
+            o = self.ai("qa_record", session_id=sid, title="浇水", verdict="pass", id="gd_water", feature="garden", job_id=gid, matches_intel=True)
+            self.assertEqual(o.get("code"), "bad_args", o)                                     # matches_intel 只用于 observe
+            o = self.ai("qa_record", session_id=sid, title="浇水", verdict="observe", id="gd_water", feature="garden", job_id=gid)
+            self.assertNotIn("base_intel", o)                                               # 只是观察、没说对得上：不更新
+            o = self.ai("qa_record", session_id=sid, title="浇水", verdict="observe", id="gd_water", feature="garden", job_id=gid, matches_intel=True)
+            self.assertIn("观察核对", o["base_intel"])
+            self.assertEqual(r(os.path.join(fd, "garden.json"))["rule"]["value"], "每天浇水 1 次")
+            o = self.ai("qa_record", session_id=sid, title="长大", verdict="observe", id="gd_grow", feature="garden", job_id=gid, matches_intel=True)
+            self.assertIn("规则字段也已更新", o["base_intel"])
+            g = r(os.path.join(fd, "garden.json"))
+            self.assertEqual((g["rule"]["value"], g["rule"].get("confirmed_by"), g["updated_in"]), ("每天浇水 3 次", None, "1.1.0"))
+            self.assertEqual({t["id"]: t["verified_by"]["verdict"] for t in g["test_points"]}, {"gd_water": "observe", "gd_grow": "observe"})
+            self.assertEqual(g["history"][-1]["by"], "观察与情报一致自动更新")
+            self.assertEqual(self.ai("feature_brief", project="demo", name="garden")["fields"]["rule"]["basis"], "unconfirmed")   # 判据级别不变
+            st, bp = self.get("/api/version/base?project=demo&version=1.1.0")
+            gi = next(i for i in bp["items"] if i["name"] == "garden")
+            self.assertEqual((gi["complete"], [p["verified_by"]["verdict"] for p in gi["test_points"]]), (True, ["observe", "observe"]))
+            self.post("/api/job/cancel", {"id": gid})
             self.ai("session_close", session_id=sid)
             self.ai("qa_job", op="finish", job_id=jt["job"]["id"], summary="ok")
         finally:

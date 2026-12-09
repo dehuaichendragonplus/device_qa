@@ -1603,8 +1603,8 @@ async function vtRefreshJob(names){
   else toast(`已创建 ${names.length} 个沿用需求的刷新任务，<a href="${href}">查看任务 →</a>`, "ok", 5000);
   loadVersion();
 }
-// 基础情报随测试更新：AI 记某个用例通过 → 这个用例立即更新进基础说明书；需求的用例全部通过 → 规则字段也更新。这里只读预览
-const BP_ST = {updated: ["已更新", "ok"], pending: ["待测通过", "gray"], stale: ["通过后情报又改了，待重测", "warn"]};
+// 基础情报随测试更新：AI 记某个用例通过（或探索用例观察与情报一致）→ 这个用例立即更新进基础说明书；需求的用例全部核对完 → 规则字段也更新。这里只读预览
+const BP_ST = {updated: ["已更新", "ok"], pending: ["待核对", "gray"], stale: ["核对后情报又改了，待重测", "warn"]};
 async function vtMerge(){
   DR.next = {fn: "vtMerge", args: []};
   const r = await GET(`/api/version/base?project=${encodeURIComponent(VT.project)}&version=${encodeURIComponent(VT.version)}`); if(!r.ok) return;
@@ -1612,8 +1612,8 @@ async function vtMerge(){
   const pct = t.test_points ? Math.round(t.updated * 100 / t.test_points) : 0;
   const card = i => {
     const fields = i.fields_merged ? `<span class="pill ok">规则字段已更新</span>`
-      : i.field_diffs.length ? `<span class="pill gray">${i.field_diffs.length} 个规则字段待用例全部通过后更新</span>` : "";
-    const rows = i.test_points.map(p => { const [sl, sk] = BP_ST[p.state] || [p.state, "gray"];
+      : i.field_diffs.length ? `<span class="pill gray">${i.field_diffs.length} 个规则字段待用例全部核对完后更新</span>` : "";
+    const rows = i.test_points.map(p => { let [sl, sk] = BP_ST[p.state] || [p.state, "gray"]; if(p.state === "updated" && p.verified_by?.verdict === "observe") sl = "已更新（观察核对）";
       return `<tr><td><b class="mono">${esc(p.id)}</b>${p.title ? `<div class="hint">${esc(p.title)}</div>` : ""}${p.rewrite ? `<div class="hint">${esc(p.rewrite)}</div>` : ""}</td>
         <td><span class="pill ${sk}">${esc(sl)}</span></td><td class="hint">${p.verified_by?.job ? `<a href="#job/${encodeURIComponent(p.verified_by.job)}">${esc(p.verified_by.job)}</a>` : ""}${p.verified_by?.t ? " · " + fmtT(p.verified_by.t) : ""}</td></tr>`; }).join("");
     const fd = !i.fields_merged && i.field_diffs.length ? `<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">待更新的规则字段</summary><table><tr><th>字段</th><th>变化</th><th>确认</th></tr>${i.field_diffs.map(d =>
@@ -1621,11 +1621,11 @@ async function vtMerge(){
     return `<div class="card" style="margin-bottom:10px"><h2>${esc(i.title || i.name)}<span class="subid">　${esc(i.name)}</span>
         <span class="pill ${i.complete ? "ok" : "warn"}">${i.done} / ${i.test_points.length} 用例已更新</span>${fields}${i.new_base ? '<span class="pill gray">新功能</span>' : ""}${i.carried ? '<span class="pill gray">刷新过的沿用情报</span>' : ""}
         <span style="flex:1"></span>${i.done ? `<a href="#intel/${encodeURIComponent(VT.project)}/${encodeURIComponent(i.name)}" onclick="closeDrawer()">预览基础说明书 →</a>` : ""}</h2>
-      <details ${i.complete ? "" : "open"}><summary class="hint" style="cursor:pointer">用例</summary><table><tr><th>用例</th><th>状态</th><th>测试通过于</th></tr>${rows}</table></details>${fd}</div>`;
+      <details ${i.complete ? "" : "open"}><summary class="hint" style="cursor:pointer">用例</summary><table><tr><th>用例</th><th>状态</th><th>核对于</th></tr>${rows}</table></details>${fd}</div>`;
   };
   openDrawer(`基础情报更新进度：${VT.project} ${VT.version}`, `
-    <div class="row" style="margin:0 0 10px"><span class="pill ${t.complete === t.features && t.features ? "ok" : "warn"}">需求 ${t.complete} / ${t.features} 全部通过</span><span class="pill gray">用例 ${t.updated} / ${t.test_points} 已更新（${pct}%）</span>${r.merged_at ? `<span class="hint">最近整体更新：${esc(r.merged_at)}</span>` : ""}
-      ${helpBtn("基础情报跟着测试自动更新，不另建任务：AI 把用例记为通过时随即更新进基础说明书；需求的用例全部通过后规则/配置/入口等字段一并更新，每次更新记入 history 可 git 回退。")}</div>
+    <div class="row" style="margin:0 0 10px"><span class="pill ${t.complete === t.features && t.features ? "ok" : "warn"}">需求 ${t.complete} / ${t.features} 全部核对完</span><span class="pill gray">用例 ${t.updated} / ${t.test_points} 已更新（${pct}%）</span>${r.merged_at ? `<span class="hint">最近整体更新：${esc(r.merged_at)}</span>` : ""}
+      ${helpBtn("基础情报跟着测试自动更新，不另建任务：AI 把用例记为通过，或探索用例的观察结果与情报一致（观察核对）时，随即更新进基础说明书；需求的用例全部核对完后规则/配置/入口等字段一并更新，每次更新记入 history 可 git 回退。观察核对只让基础说明书跟上本版本，不算策划确认，判据级别不变。")}</div>
     ${todo.map(card).join("")}
     ${skip.length ? `<div class="hint">不更新：${skip.map(i => `${esc(i.title || i.name)}（${esc(i.skip)}）`).join("；")}</div>` : ""}
     <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);

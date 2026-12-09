@@ -1,8 +1,10 @@
 """本版本的需求情报随测试进度更新进基础说明书，让基础说明书一直是「最新的、测过的底稿」。
 
-不建额外任务、不要 QA 确认，跟着测试走（merge_point，由 qa_record 记 pass 时调用）：
+不建额外任务、不要 QA 确认，跟着测试走（merge_point，由 qa_record 记 pass，或记 observe 且 matches_intel=true 时调用）：
   - AI 在版本测试 / 回归任务里把某个用例记为通过 → 这个用例立即更新进基础说明书（标 verified_in=版本、verified_by=结论）；
-  - 一个需求本版本情报里的用例全部通过 → 规则 / 配置 / 入口等字段、探针、removes 也一并更新，这个需求记进 version.json 的 merged_features；
+  - 探索用例没有确认过的期望，只能记 observe；观察到的表现和情报描述对得上（matches_intel）时同样更新，verified_by.verdict=observe，
+    只表示「基础说明书跟上了本版本」，不写 confirmed_by、判据级别不变（否则探索用例永远凑不齐「全部通过」，基础说明书一直过期）；
+  - 一个需求本版本情报里的用例全部核对完 → 规则 / 配置 / 入口等字段、探针、removes 也一并更新，这个需求记进 version.json 的 merged_features；
   - 控制台 progress() 预览每个需求已更新 / 待测通过的用例和字段。
 合并规则（确定性，不靠 AI 判断）：
   - 规则 / 配置 / 入口等字段：本版本有的用本版本的值；值没变（忽略 confirmed_by）时，本版本没确认而基础说明书确认过的，保留原确认。
@@ -258,10 +260,12 @@ def _history(obj, version, by, points=(), fields=()):
 
 
 AUTO_BY = "测试通过自动更新"
+OBSERVE_BY = "观察与情报一致自动更新"   # 探索用例：没有确认过的期望，只说明表现和情报描述对得上，不算确认
 
 
 def merge_point(project, version, feature, tid, ref=None):
-    """AI 记某个用例通过时调用：把本版本情报里的这个用例更新进基础说明书；这个需求的用例全部通过了，字段等一并更新。
+    """AI 记某个用例通过（或探索用例观察结果与情报一致，ref.verdict=observe）时调用：把本版本情报里的这个用例更新进基础说明书；
+    这个需求的用例全部核对完了，字段等一并更新。观察核对只让基础说明书跟上本版本的描述，不写 confirmed_by，判据级别不变。
     没有本版本情报 / 用例不在本版本情报里 / 基础说明书已更新到更新的版本 → 返回 None。"""
     if not (project and version and feature and tid):
         return None
@@ -286,7 +290,7 @@ def merge_point(project, version, feature, tid, ref=None):
     done = {t.get("id") for t in out.get("test_points") or [] if t.get("verified_in") == version}
     complete = all(t["id"] in done for t in _vtps(ver))
     fields = []
-    if complete:   # 全部用例通过：规则字段、探针、删掉的用例一并更新
+    if complete:   # 全部用例核对完（通过 / 观察一致）：规则字段、探针、删掉的用例一并更新
         fd = []
         _merge_fields(out, ver, base, fd)
         _apply_removes(out, ver, version, fd)
@@ -294,7 +298,7 @@ def merge_point(project, version, feature, tid, ref=None):
         diffs += fd
     for k in _DROP:
         out.pop(k, None)
-    _history(out, version, AUTO_BY, [tid], fields)
+    _history(out, version, OBSERVE_BY if (ref or {}).get("verdict") == "observe" else AUTO_BY, [tid], fields)
     home = next((d for d in P.feature_dirs(project) if os.path.isdir(d)), None) or P.feature_dirs(project)[0]
     _write(bp or os.path.join(home, feature + ".json"), out)
     others = _supersede(project, version, foreign)

@@ -130,7 +130,8 @@ GUIDE = {
   basis=confirmed：人确认过，直接当期望；
   basis=config：期望在配置表里，先 config_table(project, table, where) 读出实际表值再算，不要用说明书里抄的数（表可能已更新）；
                 结论写「与配置表一致 / 不一致」，字段含义是推断的（note 里写了"含义待确认"）要在报告注明；
-  basis=unconfirmed / plain / explore：只当实现参考，测试点标「探索」，只写观察到什么。
+  basis=unconfirmed / plain / explore：只当实现参考，测试点标「探索」，只写观察到什么；表现和情报描述逐项对得上时 qa_record 带 matches_intel=true，
+                对不上记 mismatch。
 3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
 4 人确认：把计划给用户过目（有现成用例时跳过）。
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
@@ -741,13 +742,17 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
        "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
        "owner_role": {"type": "string", "enum": list(R.ROLES), "description": "fail / mismatch / blocked 时必填：问题归哪个岗位（提单时按它指派）。" + R.ROLE_GUIDE},
-       "owner_reason": d(STR, "owner_role 的判定依据（一句话）")},
+       "owner_reason": d(STR, "owner_role 的判定依据（一句话）"),
+       "matches_intel": {"type": "boolean", "description": "只用于 observe：实际表现和本版本情报对这条用例的描述（steps / observe / note / 规则字段）逐项对得上、没发现异常时填 true。"
+                         "填 true 的用例会像通过的用例一样更新进基础说明书（标明是观察核对，不算确认），让基础说明书跟上本版本；对不上就不要填，改记 mismatch。"}},
       ["title", "verdict"], idempotent=True)
 def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None,
-                owner_role=None, owner_reason=None):
+                owner_role=None, owner_reason=None, matches_intel=None):
     s = _s(session_id)
     if verdict not in VERDICTS:
         raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
+    if matches_intel and verdict != "observe":
+        raise S.QAError("bad_args", "matches_intel 只用于 observe：通过就记 pass，对不上记 mismatch")
     if owner_role and owner_role not in R.ROLES:
         raise S.QAError("bad_args", f"owner_role 只能是 {list(R.ROLES)}")
     job_id = job_id or _JOB.get("id")
@@ -762,6 +767,7 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
            "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
            "job_id": job_id, "test_version": (job or {}).get("version"),
+           "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
     s.__dict__.setdefault("_results", []).append(rec)
@@ -778,13 +784,15 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         out.update(job_id=job_id, job_status=job["status"], job_progress=f"{pg['done']}/{pg['total']}")
         if job["status"] == "cancelled":
             out["stop"] = "这个测试任务已在控制台被取消：立刻停止测试，session_close，不要再继续。"
-        if verdict == "pass" and job.get("kind") in ("test", "regress") and job.get("version") and feature and id:
-            # 用例测试通过 → 本版本情报里的这个用例随即更新进基础说明书；需求的用例全部通过时字段一并更新
+        checked = verdict == "pass" or (verdict == "observe" and matches_intel)
+        if checked and job.get("kind") in ("test", "regress") and job.get("version") and feature and id:
+            # 用例通过，或探索用例观察结果与情报一致 → 本版本情报里的这个用例随即更新进基础说明书；需求的用例全部核对完时字段一并更新
             try:
                 bm = BM.merge_point(job["project"], job["version"], feature, id,
-                                    {"job": job_id, "session": getattr(s, "id", None), "t": rec["t"]})
+                                    {"job": job_id, "session": getattr(s, "id", None), "t": rec["t"], "verdict": verdict})
                 if bm:
-                    out["base_intel"] = (f"已更新进基础说明书：{feature}/{id}" + ("；这个需求的用例已全部通过，规则字段也已更新" if bm["complete"] else ""))
+                    out["base_intel"] = (f"已更新进基础说明书：{feature}/{id}" + ("（观察核对）" if verdict == "observe" else "")
+                                         + ("；这个需求的用例已全部核对完，规则字段也已更新" if bm["complete"] else ""))
             except Exception as e:  # noqa: BLE001
                 out["base_intel"] = f"更新基础说明书失败（不影响结论）：{e}"
     return out

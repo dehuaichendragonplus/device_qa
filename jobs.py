@@ -482,7 +482,7 @@ def instructions(j):
             "探针 probes、observe_logs、BI、known_limits、inconsistencies），groups[].test_points 是要执行的用例。先通读每个需求的 brief 再动手，"
             "期望只按 brief 和用例判（rule 是判定红线），不用再去翻别的版本或基础说明书。",
             "按 groups 逐个需求、逐个测试用例执行：用例的 setup / steps / observe / expect / basis 都在 test_points 里。",
-            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe；"
+            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe——观察到的表现和情报对这条用例的描述逐项对得上时带 matches_intel=true（基础说明书据此跟上本版本），对不上记 mismatch；"
             "fail / mismatch / blocked 要带 owner_role（dev 程序 / planner 策划 / art 美术 / qa QA）和 owner_reason，提单时按它指派给对应岗位。",
             "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]
