@@ -250,14 +250,11 @@ def parse(body, kinds):
     return out
 
 
-def pull(project, version):
-    """拉已发送工单上、发送之后的非 device-qa 评论，解析成待回写的答复（不写盘，控制台过目后 apply）。"""
+def replies(project, version):
+    """已发送的工单上、发送之后、不是 device-qa 写的评论原文（给 AI 读自由格式的答复）。"""
     import jiraflow as JF
-    d = items(project, version)
     st = _load_state(project, version)
-    pending = {x["code"]: (r, x) for r in d["requirements"] for x in r["items"]}
-    kinds = {x["code"]: x["type"] for r in d["requirements"] for x in r["items"]}
-    answers, errors = [], []
+    out, errors = [], []
     for key, sends in st["sent"].items():
         if not sends:
             continue
@@ -272,16 +269,30 @@ def pull(project, version):
                 continue
             if _jira_time(c["created"]) < since - 60:
                 continue
-            for a in parse(c["body"], kinds):
-                r, x = pending.get(a["code"], (None, None))
-                answers.append({**a, "jira": key, "by": c["author_name"] or c["author"], "at": c["created"][:10], "comment_id": c["id"],
-                                "feature": r["name"] if r else None, "title": r["title"] if r else None,
-                                "item": (x.get("key") or x.get("item")) if x else None, "open": bool(x)})
+            out.append({"jira": key, "comment_id": c["id"], "by": c["author_name"] or c["author"], "at": c["created"],
+                        "body": c["body"][:6000], "requirements": sorted({r for s in sends for r in s.get("requirements") or []})})
+    return {"replies": out, "errors": errors}
+
+
+def pull(project, version):
+    """拉已发送工单上、发送之后的非 device-qa 评论，按编号解析成待回写的答复（不写盘，控制台过目后 apply）。"""
+    d = items(project, version)
+    pending = {x["code"]: (r, x) for r in d["requirements"] for x in r["items"]}
+    kinds = {x["code"]: x["type"] for r in d["requirements"] for x in r["items"]}
+    answers = []
+    rp = replies(project, version)
+    for c in rp["replies"]:
+        key = c["jira"]
+        for a in parse(c["body"], kinds):
+            r, x = pending.get(a["code"], (None, None))
+            answers.append({**a, "jira": key, "by": c["by"], "at": c["at"][:10], "comment_id": c["comment_id"],
+                            "feature": r["name"] if r else None, "title": r["title"] if r else None,
+                            "item": (x.get("key") or x.get("item")) if x else None, "open": bool(x)})
     # 同一项多次答复取最后一条
     last = {}
     for a in answers:
         last[a["code"]] = a
-    return {"answers": list(last.values()), "errors": errors}
+    return {"answers": list(last.values()), "errors": rp["errors"]}
 
 
 def _jira_time(s):
@@ -297,7 +308,8 @@ def _jira_time(s):
 
 # ---------------------------------------------------------------- 回写
 def apply(project, version, answers, by=None):
-    """answers：[{code, action: confirm|change|choose, value?, choice?, note?, by?}]。按编号找到情报文件逐项回写。"""
+    """answers：[{code, action: confirm|change|choose, value?, choice?, note?, by?, quote?}]。按编号找到情报文件逐项回写。
+    quote：策划答复原话（AI 理解自由格式答复时必带，回写进情报留底）。"""
     if not isinstance(answers, list) or not answers:
         raise ConfirmError("没有要回写的答复")
     d = items(project, version)
@@ -338,6 +350,8 @@ def apply(project, version, answers, by=None):
             v.update(confirmed_by=who, confirmed_at=today)
             if note:
                 v["confirm_note"] = note
+            if a.get("quote"):
+                v["confirm_quote"] = str(a["quote"])[:500]
             raw[x["key"]] = v
         else:
             choice = a.get("choice")
@@ -349,7 +363,8 @@ def apply(project, version, answers, by=None):
             if idx is None:
                 skipped.append({"code": code, "reason": "情报文件里找不到这条不一致"}); continue
             it = lst[idx] if isinstance(lst[idx], dict) else {"item": lst[idx]}
-            it["resolution"] = {"choice": choice, "by": who, "at": today, **({"note": note} if note else {})}
+            it["resolution"] = {"choice": choice, "by": who, "at": today, **({"note": note} if note else {}),
+                                **({"quote": str(a["quote"])[:500]} if a.get("quote") else {})}
             lst[idx] = it
         done.append({"code": code, "feature": r["name"], "type": x["type"], "action": act})
     for p, raw in files.items():

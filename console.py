@@ -627,7 +627,9 @@ def version_detail(project, version):
         item.update(title=r.get("title") or b.get("title"), brief_title=b.get("title"), doc=(b.get("doc") or "")[:300], status=b.get("status"),
                     test_points=tps, pending=pend, inconsistencies=conflicts, inconsistency_items=inc,
                     inconsistency_counts=ikc, reference=ref, reference_verified=ran, brief_path=b.get("path"),
-                    confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []))
+                    confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []),
+                    port=len(b.get("port") or []), is_version=(b.get("source") or {}).get("kind") == "version",
+                    stage=b.get("stage"), open_items=P.open_items(b))
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
@@ -907,7 +909,8 @@ def merge_apply(b):
 def job_create(b):
     try:
         j = J.create(_need(b.get("project"), "项目名"), b.get("version") or None, b.get("items") or [], b.get("kind") or "test",
-                     b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台")
+                     b.get("title"), b.get("serial") or None, bool(b.get("test_account")), b.get("note") or "", "控制台",
+                     allow_draft=bool(b.get("allow_draft")))
     except J.DuplicateJob as e:   # 同样的活已有任务在排队 / 执行：不重复建，把已有的那个给前端跳过去
         return {"job": _job_brief(e.job), "existing": True, "launched": False, "launch_error": None, "prompt": J.prompt(e.job)}
     except (J.JobError, ValueError, FileNotFoundError) as e:

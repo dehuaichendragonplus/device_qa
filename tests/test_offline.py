@@ -1434,6 +1434,94 @@ class TestControlRoom(unittest.TestCase):
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
+    def test_confirm_job_ai_writeback(self):
+        """让 AI 回写策划答复：建 confirm 任务（带粘贴的答复）→ AI 领取拿到清单 + 答复 → qa_job(op=confirm_apply) 回写（必须有答复人）→ 收尾。"""
+        import shutil as sh
+        d = os.path.join(TMP, "confirm_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            vd = os.path.join(d, "features", "demo", "versions", "7.7.0")
+            os.makedirs(vd, exist_ok=True)
+            with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": "7.7.0", "status": "testing", "requirements": [{"name": "cfj", "title": "丙", "owner": "策划 王五"}]}, f, ensure_ascii=False)
+            with open(os.path.join(vd, "cfj.json"), "w", encoding="utf-8") as f:
+                json.dump({"name": "cfj", "title": "丙", "rules": {"value": "每天 2 次", "source": "requirement"},
+                           "inconsistencies": [{"item": "窗口时长", "requirement": "30 分钟", "code": "60 分钟", "kind": "conflict"}]}, f, ensure_ascii=False)
+            st, r = self.post("/api/jobs", {"project": "demo", "kind": "confirm"})
+            self.assertEqual(st, 400, r)                                                    # 要指定版本
+            note = "王五：规则没问题；窗口时长以代码为准，60 分钟是新需求"
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "7.7.0", "kind": "confirm", "note": note})
+            self.assertEqual(st, 200, r)
+            jid = r["job"]["id"]
+            self.assertIn("confirm_apply", r["prompt"])
+            st, again = self.post("/api/jobs", {"project": "demo", "version": "7.7.0", "kind": "confirm", "note": "x"})
+            self.assertTrue(again.get("existing"))                                          # 同版本只留一个进行中的回写任务
+            g = self.ai("qa_job", op="next", job_id=jid)
+            self.assertEqual(g["pasted_replies"], note)
+            self.assertEqual([x["code"] for x in g["confirm"]["requirements"][0]["items"]], ["Q1", "Q2"])
+            self.assertTrue(any("红线" in x for x in g["instructions"]))
+            o = self.ai("qa_job", op="confirm_apply", answers=[{"code": "Q1", "action": "confirm"}])
+            self.assertEqual(o.get("code"), "bad_args")                                     # 没有答复人不回写
+            o = self.ai("qa_job", op="confirm_apply", answers=[
+                {"code": "Q1", "action": "confirm", "by": "王五", "quote": "规则没问题"},
+                {"code": "Q2", "action": "choose", "choice": "code", "by": "王五", "note": "60 分钟是新需求", "quote": "窗口时长以代码为准，60 分钟是新需求"}])
+            self.assertEqual([x["code"] for x in o["applied"]], ["Q1", "Q2"])
+            with open(os.path.join(vd, "cfj.json"), encoding="utf-8") as f:
+                raw = json.load(f)
+            self.assertEqual((raw["rules"]["confirmed_by"], raw["rules"]["confirm_quote"]), ("王五", "规则没问题"))
+            self.assertEqual(raw["inconsistencies"][0]["resolution"]["choice"], "code")
+            self.assertEqual(self.ai("qa_job", op="confirm_list", job_id=jid)["total"], 0)
+            self.assertEqual(self.ai("qa_job", op="confirm_list", project="demo", version="7.7.0")["total"], 0)
+            self.assertEqual(self.ai("qa_job", op="finish", job_id=jid, summary="回写 Q1、Q2")["status"], "done")
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_draft_port_finalize_gate(self):
+        """收集阶段出草稿：原作核实算已解决、用例跟随字段 / 定夺升级；草稿默认不能开测；待确认清零才能定稿。"""
+        import shutil as sh
+        import profile as P
+        d = os.path.join(TMP, "finalize_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            vd = os.path.join(d, "features", "demo", "versions", "8.8.0")
+            os.makedirs(vd, exist_ok=True)
+            with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": "8.8.0", "status": "testing", "requirements": [{"name": "fz", "title": "移植礼包", "owner": "策划 王五"}]}, f, ensure_ascii=False)
+            brief = {"name": "fz", "title": "移植礼包", "stage": "draft",
+                     "rules": {"value": "每天 2 次", "source": "requirement"},
+                     "cooldown": {"value": 30, "source": "port", "ref": "foodflow1 Assets/Gift.cs:42"},
+                     "inconsistencies": [{"item": "窗口时长", "requirement": "30 分钟", "code": "60 分钟", "kind": "conflict"}],
+                     "test_points": [{"id": "fz_rules", "title": "次数", "expect": {"from_field": "rules"}},
+                                     {"id": "fz_cd", "title": "冷却", "expect": {"from_port": {"ref": "foodflow1 Assets/Gift.cs:42"}}},
+                                     {"id": "fz_win", "title": "窗口", "expect": {"from_resolution": "窗口时长"}}]}
+            with open(os.path.join(vd, "fz.json"), "w", encoding="utf-8") as f:
+                json.dump(brief, f, ensure_ascii=False)
+            b = P.load_feature("demo", "fz", "8.8.0")
+            self.assertEqual((b["stage"], b["port"], b["unconfirmed"], P.open_items(b)), ("draft", ["cooldown"], ["rules"], 2))   # 原作核实不算待确认
+            self.assertEqual([t["basis"] for t in b["test_points"]], ["explore", "port", "explore"])
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}]})
+            self.assertEqual(st, 400); self.assertIn("草稿", r["error"])                    # 草稿默认不能开测
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
+            self.assertEqual(st, 400); self.assertIn("待确认", r["error"])                  # 没清零不能定稿
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}], "allow_draft": True})
+            self.assertEqual(st, 200, r); self.post("/api/job/cancel", {"id": r["job"]["id"]})
+            import confirm as CF
+            CF.apply("demo", "8.8.0", [{"code": "Q1", "action": "confirm", "by": "王五"},
+                                       {"code": "Q2", "action": "choose", "choice": "code", "by": "王五"}])
+            b = P.load_feature("demo", "fz", "8.8.0")
+            self.assertEqual(P.open_items(b), 0)
+            self.assertEqual([t["basis"] for t in b["test_points"]], ["confirmed", "port", "confirmed"])   # 用例跟着确认 / 定夺升级
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
+            self.assertEqual(st, 200, r)
+            g = self.ai("qa_job", op="next", job_id=r["job"]["id"])
+            self.assertTrue(g["groups"][0]["write_to"].endswith(os.path.join("8.8.0", "fz.json")))
+            self.assertTrue(any("stage='final'" in x for x in g["instructions"]))
+            self.ai("qa_job", op="finish", job_id=r["job"]["id"], summary="x")
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
     def test_jira_file_sync_regress(self):
         """AI 判问题归属 → 一键提单指派给该岗位 → Jira 已解决同步成待回归 → 回归任务挂在原任务下 → 未通过评论 + 重开、通过评论 + 关闭。"""
         import shutil as sh

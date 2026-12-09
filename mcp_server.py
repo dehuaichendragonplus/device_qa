@@ -801,16 +801,44 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
 _JOB = {}   # 本进程领取的测试任务
 
 
+def _confirm_op(op, job_id, project, version, answers):
+    """回写策划答复（confirm.py）：项目 / 版本默认取所领的任务。"""
+    import confirm as CF
+    if job_id and not (project and version):
+        j = J.get(job_id)
+        project, version = project or j.get("project"), version or j.get("version")
+    if not (project and version):
+        raise S.QAError("bad_args", "缺 project / version（或先 qa_job(op='next') 领取回写任务）")
+    try:
+        if op == "confirm_list":
+            return CF.items(project, version)
+        if op == "confirm_replies":
+            return CF.replies(project, version)
+        for a in answers or []:
+            if isinstance(a, dict) and a.get("action") in ("confirm", "change", "choose") and not a.get("by"):
+                raise S.QAError("bad_args", f"{a.get('code')} 缺 by（答复人）：只回写有人明确答复的项")
+        return CF.apply(project, version, answers or [])
+    except (CF.ConfirmError, FileNotFoundError) as e:
+        raise S.QAError("bad_args", str(e))
+
+
 @tool("qa_job", "测试任务", "控制台里 QA 选好的测试内容（某项目某版本的需求 / 测试用例）。"
       "op=next 领取任务（给 job_id 领那一个，否则领最早排队的；返回每个测试用例的完整内容和 instructions，照着执行）；"
       "op=get 看任务与进度；op=finish 收尾（summary 写结论概要；status=failed 表示没法完成）；op=list 列排队中 / 执行中的任务。"
-      "领取后 qa_record 自动带上 job_id，控制台实时显示进度。",
-      {"op": {"type": "string", "enum": ["next", "get", "finish", "list"], "description": "操作"},
+      "领取后 qa_record 自动带上 job_id，控制台实时显示进度。"
+      "「回写策划答复」任务（kind=confirm）用：op=confirm_list 列待策划确认项（编号 Q1…）；op=confirm_replies 读 Jira 上策划的回复原文；"
+      "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对 / change 字段改为 value / choose 不一致定夺 "
+      "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。只回写策划明确表态的，拿不准的留给人。",
+      {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply"], "description": "操作"},
        "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
-       "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"}},
+       "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"},
+       "project": d(STR, "confirm_* 时：项目（默认取所领任务的）"), "version": d(STR, "confirm_* 时：版本（默认取所领任务的）"),
+       "answers": {"type": "array", "items": {"type": "object"}, "description": "confirm_apply 时：要回写的策划答复"}},
       ["op"], session=False)
-def t_qa_job(op, job_id=None, summary=None, status="done"):
+def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version=None, answers=None):
     try:
+        if op.startswith("confirm_"):
+            return _confirm_op(op, job_id or _JOB.get("id"), project, version, answers)
         if op == "list":
             return {"jobs": [{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created")} | {"items": len(j["items"])}
                              for j in J.list_jobs() if j.get("status") in J.ACTIVE]}

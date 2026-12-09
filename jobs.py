@@ -11,6 +11,11 @@ kind="refresh"（本版本没改动、沿用老情报的需求：按最新代码
 写成本版本的情报，带 carried_from）。
 kind="custom"（自定义测试：不依赖需求情报，QA 直接写测试目标与要求，比如性能分析、长时间稳定性、自由探索；
 AI 自己拆出检查项逐条 qa_record，结论照样进台账 / 报告 / 提单 / 回归闭环，但不会更新基础说明书）。
+kind="confirm"（回写策划答复：策划在 Jira 或飞书 / 微信里对「待策划确认」单的答复，格式不限，AI 读懂后用 qa_job(op=confirm_apply) 回写情报；
+不需要设备，note 里放 QA 粘贴的答复原文）。
+kind="finalize"（定稿：需求情报的待确认项全部解决后，按确认 / 原作核实 / 定夺结果把期望和测试用例写成最终版，stage 改 final）。
+生成情报分两段：kind=brief 先写草稿（stage=draft）并汇报待确认项（移植功能先回原作核实）；待确认清零后 kind=finalize 出最终版。
+草稿阶段的需求默认不能建执行测试任务（allow_draft 才行，结论只当探索）。
 测试 / 回归任务里 AI 记某个用例通过时，这个用例随即更新进基础说明书（basemerge.merge_point），不另建任务。
 """
 import contextlib
@@ -31,7 +36,8 @@ import settings as SET  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
 CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回归通过已关闭 / Jira 上直接关闭 / 不是问题 / 重复
-KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试"}
+KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试",
+         "confirm": "回写策划答复", "finalize": "定稿情报与用例"}
 TESTLIKE = ("test", "custom")   # 测出问题要回归闭环的任务
 ACTIVE = ("queued", "running")
 
@@ -49,7 +55,7 @@ class DuplicateJob(JobError):
 
 def _dup_key(kind, it):
     """生成 / 刷新情报按需求去重；回归按问题去重。执行测试、自定义测试可以有意重复跑，不去重。"""
-    if kind in ("brief", "refresh"):
+    if kind in ("brief", "refresh", "finalize"):
         return it.get("feature")
     if kind == "regress":
         return it.get("uid")
@@ -124,7 +130,7 @@ def list_jobs(project=None, version=None, limit=200):
 # ---------------------------------------------------------------- 创建
 def _resolve_items(project, version, items, kind):
     """items：[{feature, id?}]；不带 id = 这个需求的全部测试用例。展开成具体测试点并附标题，校验需求 / 测试点存在。"""
-    if kind == "custom":   # 自定义测试：items 只是关联的需求（可不选），检查项由 AI 按测试目标自己拆
+    if kind in ("custom", "confirm"):   # 自定义测试：items 只是关联的需求；回写策划答复：整个版本，没有用例
         return []
     if not items:
         raise JobError("没有选测试内容")
@@ -139,6 +145,21 @@ def _resolve_items(project, version, items, kind):
         feat = P.check_name("需求名", (it or {}).get("feature") or "")
         if kind in ("brief", "refresh"):
             out.append({"feature": feat, "title": it.get("title") or feat})
+            continue
+        if kind == "finalize":
+            try:
+                b = P.load_feature(project, feat, version)
+            except FileNotFoundError:
+                raise JobError(f"需求 {feat} 还没有需求情报，先生成")
+            if (b.get("source") or {}).get("kind") != "version":
+                raise JobError(f"需求 {feat} 没有本版本的需求情报（沿用的老情报不用定稿）")
+            if b.get("stage") != "draft":
+                raise JobError(f"需求 {feat} 的情报已经定稿")
+            n = P.open_items(b)
+            if n:
+                raise JobError(f"需求 {feat} 还有 {n} 项待确认（期望字段 {len(b.get('unconfirmed') or [])}、不一致 "
+                               f"{b['inconsistency_counts']['conflict']}），先在「待策划确认」清零再定稿")
+            out.append({"feature": feat, "title": it.get("title") or b.get("title") or feat})
             continue
         try:
             b = P.load_feature(project, feat, version)
@@ -162,7 +183,21 @@ def _resolve_items(project, version, items, kind):
     return uniq
 
 
-def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台", parent_job=None):
+def drafts(project, version, items):
+    """items 里情报还在草稿阶段（stage=draft）的需求 → [(需求, 待确认数)]。"""
+    out = []
+    for f in dict.fromkeys(x["feature"] for x in items if x.get("feature")):
+        try:
+            b = P.load_feature(project, f, version)
+        except (FileNotFoundError, ValueError):
+            continue
+        if b.get("stage") == "draft":
+            out.append((f, P.open_items(b)))
+    return out
+
+
+def create(project, version=None, items=None, kind="test", title=None, serial=None, test_account=False, note="", by="控制台", parent_job=None,
+           allow_draft=False):
     if kind not in KINDS:
         raise JobError(f"任务类型只能是 {list(KINDS)}")
     P.load(project)   # 项目要存在
@@ -170,7 +205,18 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
         P.load_version(project, version)
     if kind == "custom" and not (note or "").strip():
         raise JobError("自定义测试要写测试目标与要求")
+    if kind == "confirm":
+        if not version:
+            raise JobError("回写策划答复要指定版本")
+        same = [x for x in list_jobs(project, version, 50) if x.get("kind") == "confirm" and x.get("status") in ACTIVE]
+        if same:
+            raise DuplicateJob(same[0])
     its = _resolve_items(project, version, items, kind)
+    if kind == "test" and not allow_draft:   # 草稿情报的期望还没定，测出来的结论站不住
+        dr = drafts(project, version, its)
+        if dr:
+            raise JobError("这些需求的情报还是草稿，期望和用例没定稿：" + "、".join(f"{f}（待确认 {n}）" if n else f"{f}（待定稿）" for f, n in dr)
+                           + "。先在「待策划确认」清零并定稿；确实要先测，勾选「草稿也测」（结论只当探索）")
     its, dups = active_dups(project, version, kind, its)   # 已有进行中任务在做的项不重复建
     if dups and not its:
         raise DuplicateJob(dups[0])
@@ -179,6 +225,8 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
         feats = [x["jira"] for x in its]
     jid = time.strftime("j%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     auto = (f"{version} " if version else "") + ("、".join(feats[:3]) + (f" 等 {len(feats)} 个需求" if len(feats) > 3 else ""))
+    if kind == "confirm":
+        auto = f"{version}" + ("（含粘贴的答复）" if (note or "").strip() else "（Jira 上的答复）")
     if kind == "custom":
         g = " ".join((note or "").split())
         auto = (f"{version} " if version else "") + (g[:24] + ("…" if len(g) > 24 else ""))
@@ -365,7 +413,7 @@ def detail(job_id, with_points=True):
                 g["brief"]["test_point_ids"] = [tp.get("id") for tp in b.get("test_points") or []]
             except Exception as e:  # noqa: BLE001
                 g["error"] = str(e)
-        if j["kind"] in ("brief", "refresh"):
+        if j["kind"] in ("brief", "refresh", "finalize"):
             vd = P.version_home(j["project"], j["version"]) if j.get("version") else None
             g["write_to"] = os.path.join(vd, feat + ".json") if vd else None
         if j["kind"] == "brief":
@@ -378,6 +426,14 @@ def detail(job_id, with_points=True):
                 g["carried_from"] = src.get("from") if src["kind"] == "inherit" else (src.get("carried_from") or "base")
         feats.append(g)
     out = {**j, "groups": feats, "progress": progress(j), "instructions": instructions(j)}
+    if j["kind"] == "confirm" and with_points:   # 待确认清单 + Jira 上的答复原文 + QA 粘贴的答复
+        import confirm as CF
+        try:
+            out["confirm"] = CF.items(j["project"], j["version"])
+            out["jira_replies"] = CF.replies(j["project"], j["version"])
+        except Exception as e:  # noqa: BLE001
+            out["confirm_error"] = str(e)
+        out["pasted_replies"] = j.get("note") or ""
     if j["kind"] == "brief":   # 补基础情报用：写到哪、已经有哪些
         out["base_dir"] = base_dir(j["project"])
         out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
@@ -444,7 +500,44 @@ def _custom_instructions(j):
             "全部做完：session_close，再 qa_job(op='finish', summary=按检查项概括的结论和关键数据)。"]
 
 
+def _confirm_instructions(j):
+    v = j.get("version")
+    return [f"这是「回写策划答复」任务：项目 {j['project']} 版本 {v}。不需要设备，不要 session_open。",
+            "confirm 是这个版本的待策划确认清单：每项有编号 Q1、Q2…；type=field 是期望字段（value 是当前写法），type=conflict 是需求 / 配置 / 代码三方说法不一致。",
+            "答复来源：jira_replies.replies（发到 Jira 的确认单下策划的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
+            "答复人从原文里看，比如「邓豪：…」；看不出是谁写的，by 填 QA 在原文里注明的人，都没有就不要回写）。",
+            "逐条理解答复（不限格式：可能写编号，也可能直接说「无尽礼包的规则没问题」「循环段以表为准」「推送窗口改成 60 分钟」），对到清单里的编号：",
+            "  - 期望字段写得对 → action=confirm；说了正确写法 → action=change，value 写成可以直接当期望的完整一句（照策划原意，不要自己补数值）；",
+            "  - 不一致 → action=choose，choice=requirement（以需求为准）/ config（以配置为准）/ code（以代码为准）/ other（其他安排，note 写清）；",
+            "  - 每条带 by（答复人）和 quote（策划原话，原样摘出相关那句），note 写补充说明。",
+            "红线：只回写策划明确表态的。含糊（「应该是吧」「再看看」「问下程序」）、附条件、只说了一半、或你对不上是哪一项的，一律不回写，写进 finish 的 summary 交给 QA。"
+            "不要根据代码或常识替策划下结论。",
+            f"回写：qa_job(op='confirm_apply', answers=[…])，可以一次传多条；返回 skipped 的看原因，能修正的修正后重试。"
+            f"想核对最新状态用 qa_job(op='confirm_list') / op='confirm_replies'。",
+            "答复里提到要改配置 / 代码 / 需求文档的（比如「以需求为准，表要改」），不要自己去改，写进 summary 交给对应岗位。",
+            "全部做完：qa_job(op='finish', job_id, summary=回写了哪些（编号 + 一句话）、没回写的及原因、需要谁跟进什么)。"]
+
+
+def _finalize_instructions(j):
+    return [f"这是「定稿情报与用例」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求的待确认项已经全部解决（字段有 confirmed_by / 原作核实 source=port，"
+            "不一致有 resolution），按最终结论把情报和测试用例写成最终版。不需要设备。",
+            f"先读 skill 目录 {os.path.join(HERE, 'skills', 'feature-brief-draft')} 的 schema.md 和 version-intel-workflow.md §5「定稿」。",
+            "逐个需求（groups[].write_to）：读当前情报（feature_brief(project, 需求, version)），"
+            "1) 策划改过值的字段（有 previous_value）和定夺了的不一致（resolution.choice / note），对应的用例按最终期望重写 expect、steps、observe；"
+            "定夺结论是「以配置 / 代码为准」的，期望取那一方并写明出处；需要改配置 / 代码才对得上的，用例照最终期望写，等修好后测；"
+            "2) 只因待确认才写成 explore 的用例，期望能落到确认过的字段 / 定夺 / 原作核实的，补 expect.from_field / from_resolution / from_port 或 from_config；"
+            "3) 删掉被定夺作废的用例（老用例 id 写进 removes）；补草稿阶段因期望未定没写的用例；",
+            "4) 不改 confirmed_by、resolution、value 本身（这些是人的结论）；不改基础说明书和其他版本的情报；",
+            "5) 写 stage='final'、finalized='YYYY-MM-DD'（今天），自检（schema.md §8）。",
+            "如果发现还有没解决的待确认项（新冒出来的不一致、改值后连带要确认的字段），不要定稿：保持 stage='draft'，写进 inconsistencies / 待确认，finish 时 status='failed' 并在 summary 里逐条列出。",
+            "全部写完 qa_job(op='finish', summary=…)：每个需求改了哪些用例（新增 / 重写 / 删除）、用例判据分布（confirmed / config / port / explore）、还剩哪些 explore 及原因。"]
+
+
 def instructions(j):
+    if j["kind"] == "finalize":
+        return _finalize_instructions(j)
+    if j["kind"] == "confirm":
+        return _confirm_instructions(j)
     if j["kind"] == "custom":
         return _custom_instructions(j)
     if j["kind"] == "regress":
@@ -474,7 +567,13 @@ def instructions(j):
                 f"跨版本影响（必做）：每个需求情报写 touches（改动的配置表 / UI 路径 / 成员 / 关键词），再调 feature_list(project='{j['project']}', version='{j.get('version')}', impact=true)；"
                 "真会受本版本改动影响的老用例，按本版本规则改写后直接加进本版本该需求的 test_points（note 写由哪条老用例改写、为什么），"
                 "和本版本冲突的老规则写进 inconsistencies（老说明书口径过期的 kind=stale_doc）。inconsistencies 每条带 kind：conflict（需求 / 配置 / 代码说法不同或需求没定，交策划）/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）/ note（三方其实一致、只是配置表没字段，仅备注）；拿不准写 conflict。不改基础说明书和其他版本的情报。",
-                "全部写完调 qa_job(op='finish', summary=…) 说明生成了哪些版本情报、补了哪些基础情报、哪些字段待策划确认。"]
+                "移植功能（需求说明是「照搬 / 移植自 <原作>」，或 intel_sources.port_sources 里有原作）：期望类待确认项先回原作核实——"
+                "读原作的代码 / 配置表 / 情报（原作也接了 device-qa 的直接 feature_brief(原作项目, 功能)），核实到的写 source='port'、ref='<原作> <文件:行 / 表.字段 / 情报字段>'，"
+                "用例 expect.from_port 写同样的 ref；原作也查不到、或本项目需求明确改了原作的，才留给策划。原作和本项目配置 / 代码说法不同的写进 inconsistencies（kind=conflict，写明原作依据）。",
+                "这一步只出草稿：每份需求情报写 stage='draft'。期望待定的用例照样写，expect 写 from_field（指向它依赖的期望字段名）或 from_resolution（指向它依赖的不一致 item），"
+                "策划确认 / 定夺后用例判据自动升级；定稿任务再按最终期望补全。不要自己写 confirmed_by，不要写 stage='final'。",
+                "全部写完调 qa_job(op='finish', summary=…)，summary 按 version-intel-workflow.md §4 写，**待确认项单独成节、逐条列**："
+                "每条写需求、字段或不一致项、各方说法与出处、该谁确认（策划 / 程序 / 原作已核实）。QA 会在控制台「待策划确认」发给策划，清零后建「定稿情报与用例」任务出最终版。"]
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
     return [f"这是「执行测试」任务：项目 {j['project']}" + (f" 版本 {j['version']}" if j.get("version") else "") + f"，共 {len(j['items'])} 个测试用例。",
             f"先 guide(topic='feature_test') 看测试流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。",
@@ -552,9 +651,18 @@ def state(j):
 # ---------------------------------------------------------------- 拉起 Agent
 def prompt(j):
     what = KINDS.get(j["kind"], "执行测试")
+    if j["kind"] in ("brief", "refresh", "finalize"):
+        return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}，版本 {j.get('version')}，"
+                f"{len(j['items'])} 个需求），严格按返回的 instructions 写情报，最后 qa_job(op=\"finish\") 收尾。不要问我问题；"
+                "拿不准的写进待确认，不要自己下结论。")
+    if j["kind"] == "confirm":
+        return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}，版本 {j.get('version')}），"
+                "读懂策划对待确认单的答复，用 qa_job(op=\"confirm_apply\") 回写情报，最后 qa_job(op=\"finish\") 收尾。"
+                "不要问我问题；只回写策划明确表态的，拿不准的写进 finish 的 summary。")
     return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}"
             + (f"，版本 {j['version']}" if j.get("version") else "")
-            + ("，按测试目标自己拆检查项" if j["kind"] == "custom" else f"，{len(j['items'])} 项") + "），严格按返回的 instructions 逐条执行，"
+            + ("，按测试目标自己拆检查项" if j["kind"] == "custom" else "，读策划答复回写情报" if j["kind"] == "confirm" else f"，{len(j['items'])} 项")
+            + "），严格按返回的 instructions 逐条执行，"
             "每个测试用例用 qa_record 记录结论，最后 qa_job(op=\"finish\") 收尾。不要问我问题；遇到需要人处理的（锁屏、没有设备、没有依据）"
             "记 blocked 并写清原因后继续下一条。")
 

@@ -728,7 +728,7 @@ function regressOfCard(r){
 }
 
 /* ======================================================== 功能库（基础说明书） */
-const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
+const BASIS = {confirmed:["已确认","#1757ac","有确认人，可以判通过 / 失败"], config:["来自配置表","#338ced","期望取自配置表，先读出实际表值再比，判「一致 / 不一致」"], port:["原作核实","#5b8def","移植功能回原作核实过，判「与原作一致 / 不一致」"], explore:["探索","#84b9f3","没有确认过的期望，只记录观察到什么，不判对错"]};
 // 不一致分类：只有 conflict 交策划、计入红色「不一致」；其余各有去处（与 profile.py INCONSISTENCY_KINDS 一致）
 const INC_KIND = {conflict:["需策划定夺","bad","需求 / 配置 / 代码说法不同或需求没定"], stale_doc:["说明书过期","gray","device-qa 自己的老说明书 / app_map 口径过期，用例测通后随基础说明书合入更新"],
   config_unused:["配置冗余","gray","配置表有、代码不读或数据形态异常，交程序确认是否清理"], note:["备注","gray","三方其实一致，或只是配置表没有对应字段，仅作背景"]};
@@ -1351,7 +1351,7 @@ async function gd(t, a){ $$("#gdNav a").forEach(x => x.classList.toggle("on", x 
 /* ======================================================== 版本测试：项目 → 版本 → 需求情报 + 测试用例 → 选择 → AI 执行 */
 const VSTAT = {planning:["策划中","gray"], developing:["开发中","pill"], testing:["测试中","warn"], tested:["测试完成","ok"], released:["已上线","ok"]};
 const BRIEF_SRC = {version:["本版本情报","ok"], inherit:["沿用老情报","gray"], base:["沿用基础说明书","gray"], missing:["待生成情报","warn"]};
-const JKIND = {test: "执行测试", custom: "自定义测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试"};
+const JKIND = {test: "执行测试", custom: "自定义测试", brief: "生成需求情报", refresh: "按最新代码刷新情报", regress: "回归测试", confirm: "回写策划答复", finalize: "定稿情报与用例"};
 const RUNK = ["test", "custom", "regress"];   // 真机执行类任务：有会话、台账、报告
 // 需求情报来源：本版本写的 / 沿用某个老版本的 / 沿用基础说明书（合入到哪个版本）/ 沿用并按最新代码刷新过
 function briefPill(q){
@@ -1498,16 +1498,19 @@ function vtReqCard(q){
         <div class="row" style="margin:6px 0 2px;gap:10px" title="${bTip}">
           <span class="hint" style="white-space:nowrap">已测 ${tested} / ${tps.length}${last.fail ? ` · <b style="color:var(--v-fail)">失败 ${last.fail}</b>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</span>
           <span style="flex:1;min-width:100px;max-width:260px">${stackBar(last, tps.length, 8)}</span>
-          <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0} · 探索 ${basis.explore || 0}</span>
+          <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0}${basis.port ? ` · 原作 ${basis.port}` : ""} · 探索 ${basis.explore || 0}</span>
+          ${q.stage === "draft" ? `<span class="pill warn" style="font-size:11px" title="情报还在收集阶段：待确认项清零后点「定稿」出最终版的情报和用例；草稿阶段默认不能建测试任务">草稿${q.open_items ? `（待确认 ${q.open_items}）` : "（可定稿）"}</span>` : q.stage === "final" ? `<span class="pill ok" style="font-size:11px" title="待确认项已清零，情报和用例已定稿">已定稿</span>` : ""}
           ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待策划确认的期望字段：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
           ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => x.kind === "conflict").map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
           ${incOtherPill(q.inconsistency_counts, true)}
         </div>`}
       </div>
       <div class="row" style="margin:0;flex-shrink:0">
-        ${bj ? `<a class="pill warn" href="#job/${encodeURIComponent(bj.id)}" title="${esc(bj.title)}">${bj.kind === "refresh" ? "刷新中" : "情报生成中"}（${esc((JSTAT[bj.status] || [bj.status])[0])}）→</a>`
+        ${bj ? `<a class="pill warn" href="#job/${encodeURIComponent(bj.id)}" title="${esc(bj.title)}">${bj.kind === "refresh" ? "刷新中" : bj.kind === "finalize" ? "定稿中" : "情报生成中"}（${esc((JSTAT[bj.status] || [bj.status])[0])}）→</a>`
           : q.brief === "missing" ? `<button class="primary" onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, false)">让 AI 生成情报</button>`
-          : ["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">刷新代码</button>` : ""}
+          : ["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">刷新代码</button>`
+          : q.stage === "draft" && q.open_items ? `<button onclick="vtConfirm()" title="待确认项清零后才能定稿">去确认（${q.open_items}）</button>`
+          : q.stage === "draft" ? `<button class="primary" onclick="vtFinalizeJob([${jsq(q.name)}])" title="待确认项已清零：让 AI 按确认结果出最终版情报和测试用例">定稿</button>` : ""}
         ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例 ▴" : `选择用例 ▾`}${ns ? `（${ns}）` : ""}</button>` : ""}
         <span class="menu-wrap"><button onclick="vtReqMore(this, ${jsq(q.name)}, ${jsq(q.title || q.name)}, ${jsq(q.brief)})" title="更多操作">⋯</button></span>
       </div>
@@ -1518,7 +1521,7 @@ function vtReqCard(q){
         <td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : ""}</div>`;
 }
 // 这个需求有没有排队 / 执行中的生成情报、刷新任务（有就不再给按钮，避免重复建）
-function vtBusy(name){ return (VT.data?.jobs || []).find(j => ["brief", "refresh"].includes(j.kind) && ["queued", "running"].includes(j.status) && (j.features || []).includes(name)); }
+function vtBusy(name){ return (VT.data?.jobs || []).find(j => ["brief", "refresh", "finalize"].includes(j.kind) && ["queued", "running"].includes(j.status) && (j.features || []).includes(name)); }
 function vtSel(f, id, on){ on ? VT.sel.add(vtKey(f, id)) : VT.sel.delete(vtKey(f, id)); renderVersion(); }
 function vtSelReq(f, on){ const q = VT.data.requirements.find(x => x.name === f); (q.test_points || []).forEach(t => on ? VT.sel.add(vtKey(f, t.id)) : VT.sel.delete(vtKey(f, t.id))); renderVersion(); }
 function vtSelAll(on){ vtAllKeys().forEach(k => on ? VT.sel.add(k) : VT.sel.delete(k)); renderVersion(); }
@@ -1540,10 +1543,15 @@ function vtItems(){
     return ids.length === (q?.test_points || []).length ? {feature} : {feature, ids};
   });
 }
-async function vtStart(start){
+async function vtStart(start, allow_draft){
   const items = vtItems(); if(!items.length) return toast("先勾选要测的内容", "bad");
+  const drafts = items.map(x => VT.data.requirements.find(q => q.name === x.feature)).filter(q => q?.stage === "draft");
+  if(drafts.length && !allow_draft){
+    if(!confirm(`这些需求的情报还是草稿（期望和用例没定稿）：${drafts.map(q => q.title || q.name).join("、")}\n测出来的结论只当探索。仍然要测吗？`)) return;
+    allow_draft = true;
+  }
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "test", serial: $("#vtDev").value || null,
-    test_account: $("#vtTest").checked, note: $("#vtNote").value, start}); if(!r.ok) return;
+    test_account: $("#vtTest").checked, note: $("#vtNote").value, start, allow_draft: !!allow_draft}); if(!r.ok) return;
   if(start && r.launched) toast("已拉起 AI 开始测试", "ok", 4000);
   else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
@@ -1574,6 +1582,14 @@ async function vcStart(start){
   else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
   closeDrawer();
   location.hash = "#job/" + encodeURIComponent(r.job.id);
+}
+async function vtFinalizeJob(names){
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "finalize", items: names.map(feature => ({feature})), start: true}); if(!r.ok) return;
+  const href = `#job/${encodeURIComponent(r.job.id)}`;
+  if(r.existing) toast(`已有定稿任务在执行，<a href="${href}">查看任务 →</a>`, "", 6000);
+  else if(r.launch_error) toast(`${esc(r.launch_error)}<br><a href="${href}">查看任务 →</a>`, "bad", 9000);
+  else toast(`已让 AI 定稿 ${names.length} 个需求的情报与用例，<a href="${href}">查看任务 →</a>`, "ok", 6000);
+  loadVersion();
 }
 async function vtBriefJob(name, title, hasBase){
   const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "brief", items: [{feature: name, title}], start: true}); if(!r.ok) return;
@@ -1633,7 +1649,7 @@ async function vtMerge(){
 }
 
 /* ---------- 待策划确认：查看 → 发给策划（复制 / Jira 评论）→ 拉答复 → 回写情报（confirm.py） */
-const CF = {data: null, answers: null};
+const CF = {data: null, answers: null, paste: ""};
 const cfBy = () => ($("#cfBy")?.value || localStorage.getItem("dqa.confirmer") || "").trim();
 async function vtConfirm(){
   DR.next = {fn: "vtConfirm", args: []};
@@ -1668,13 +1684,13 @@ async function vtConfirm(){
       <span style="flex:1"></span>
       <button onclick="cfCopy()" ${r.total ? "" : "disabled"}>复制给策划</button>
       ${Object.keys(groups).length ? `<button onclick="cfSend()">发到 Jira（${Object.keys(groups).map(esc).join("、")}）</button>` : ""}
-      ${Object.keys(r.sent).length ? `<button class="primary" onclick="cfPull()">拉取策划答复</button>` : ""}
-      ${helpBtn("三种用法：① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，确认人填策划姓名；② 发到 Jira：同一工单下的需求合成一条评论（尽量 @ 版本清单里的策划），策划按编号回复「Q1 确认」「Q2 改为 …」「Q5 配置」，回来点「拉取策划答复」核对后一键回写；③ 复制给策划：贴到飞书 / 微信，策划按同样格式回复后，把回复贴进下面的「粘贴答复」。回写写进情报文件（字段填 confirmed_by，不一致记 resolution），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
+      ${r.total && Object.keys(r.sent).length ? `<button class="primary" onclick="cfAiJob()" title="AI 自己去 ${esc(Object.keys(r.sent).join("、"))} 拉策划的回复（格式不限，下面粘贴的也一起读），只回写策划明确表态的，拿不准的留给你">让 AI 读 Jira 回复并回写</button>` : ""}
+      ${helpBtn("① 策划在旁边：直接在下面逐条点「确认 / 改为 / 定夺」，顶部填确认人。② 发到 Jira：同一工单下的需求合成一条评论（尽量 @ 版本清单里的策划）。③ 复制给策划：贴到飞书 / 微信。发到 Jira 的，策划在 Jira 回复后直接点「让 AI 读 Jira 回复并回写」，不用粘贴；飞书 / 微信里的回复贴进「粘贴答复」再点「让 AI 回写」。AI 读懂回复（格式不限），只回写策划明确表态的，拿不准的写进任务总结交给你；按编号写的回复也可以自己点「按编号解析」核对后回写。回写进情报文件（字段填 confirmed_by，不一致记 resolution，都留策划原话），已确认的期望可以判通过 / 失败，已定夺的不一致不再计数。")}
     </div>
     ${noJira.length && r.total ? `<div class="hint" style="margin:0 0 8px">没填 Jira 工单的需求（${noJira.map(q => esc(q.title || q.name)).join("、")}）发不了 Jira，用「复制给策划」。</div>` : ""}
-    <details style="margin:0 0 10px"><summary class="hint" style="cursor:pointer">粘贴答复（飞书 / 微信里策划按编号回的话）</summary>
-      <textarea id="cfPaste" rows="4" style="width:100%;margin-top:6px" placeholder="Q1 确认&#10;Q2 改为 每天 3 次&#10;Q5 配置 表是对的"></textarea>
-      <div class="row" style="margin:6px 0 0"><button onclick="cfParsePaste()">解析</button></div></details>
+    <details style="margin:0 0 10px" ${CF.paste ? "open" : ""}><summary class="hint" style="cursor:pointer">粘贴答复（飞书 / 微信里策划的回复，格式不限；带上说话人，如「邓豪：…」）</summary>
+      <textarea id="cfPaste" rows="5" style="width:100%;margin-top:6px" oninput="CF.paste=this.value" placeholder="邓豪：Q1 确认；无尽礼包循环段以表为准；推送窗口改成 60 分钟&#10;（按编号写的可以点「按编号解析」直接回写；自由格式的点顶部「让 AI 回写」）">${esc(CF.paste || "")}</textarea>
+      <div class="row" style="margin:6px 0 0"><button onclick="cfParsePaste()">按编号解析</button><button class="primary" onclick="cfAiJob()" title="AI 读懂粘贴的答复（发过 Jira 的也会一起拉 Jira 回复）后回写">让 AI 回写</button></div></details>
     <div id="cfAnswers"></div>
     ${reqs.map(card).join("") || `<div class="empty">这个版本没有待策划确认的项</div>`}
     <div class="row" style="margin-top:12px"><button onclick="closeDrawer()">关闭</button></div>`, true);
@@ -1688,6 +1704,16 @@ async function cfApply(answers){
   toast(`已回写 ${n} 项` + (sk.length ? `<br>未回写 ${sk.length} 项：${sk.map(x => esc(x.code + " " + x.reason)).join("；")}` : ""), sk.length ? "bad" : "ok", sk.length ? 9000 : 4000);
   if(CF.answers) CF.answers = CF.answers.filter(a => !r.applied.some(x => x.code === a.code));
   await vtConfirm(); loadVersion();
+}
+async function cfAiJob(){
+  const paste = ($("#cfPaste")?.value || "").trim(), sent = Object.keys(CF.data.sent);
+  if(!paste && !sent.length){ toast("没有可回写的答复：先「发到 Jira」等策划回复，或把飞书 / 微信里的回复贴进「粘贴答复」", "bad", 7000); $("#cfPaste")?.closest("details")?.setAttribute("open", ""); return; }
+  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, kind: "confirm", note: paste, start: true}); if(!r.ok) return;
+  const href = `#job/${encodeURIComponent(r.job.id)}`;
+  if(r.existing) toast(`这个版本已有回写任务在执行，<a href="${href}">查看任务 →</a>`, "", 6000);
+  else if(r.launch_error) toast(`${esc(r.launch_error)}<br><a href="${href}">查看任务 →</a>`, "bad", 9000);
+  else toast(`已让 AI 回写策划答复（${sent.length ? "Jira " + esc(sent.join("、")) : ""}${sent.length && paste ? " + " : ""}${paste ? "粘贴的答复" : ""}），<a href="${href}">查看任务 →</a>；完成后刷新这里看结果`, "ok", 8000);
+  CF.paste = "";
 }
 function cfChange(code){ const v = $("#cfv_" + code).value.trim(); if(!v){ toast("先填正确写法", "bad"); return; } cfApply([{code, action: "change", value: v}]); }
 function cfChoose(code){ cfApply([{code, action: "choose", choice: $("#cfc_" + code).value, note: $("#cfn_" + code).value.trim()}]); }
@@ -1942,12 +1968,12 @@ async function showJob(id, fromTimer){
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${RUNK.includes(j.kind) ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
         <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
-        ${j.note ? `<div>${j.kind === "custom" ? "测试目标与要求" : "补充说明"}</div><div style="white-space:pre-wrap">${esc(j.note)}</div>` : ""}${(j.related || []).length ? `<div>关联需求</div><div>${j.related.map(esc).join("、")}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
+        ${j.note ? `<div>${j.kind === "custom" ? "测试目标与要求" : j.kind === "confirm" ? "粘贴的策划答复" : "补充说明"}</div><div style="white-space:pre-wrap">${esc(j.note)}</div>` : ""}${(j.related || []).length ? `<div>关联需求</div><div>${j.related.map(esc).join("、")}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}</div>
     ${j.kind === "regress" ? regressOfCard(r) : ""}
     ${RUNK.includes(j.kind) ? jobMonCard(r.sessions || [], j) : ""}
     ${RUNK.includes(j.kind) ? jobCasesCard(r)
-    : `<div class="card" style="margin-bottom:12px"><h2>${j.kind === "refresh" ? "要按最新代码刷新的需求" : "要生成情报的需求"}</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b>${g.base ? `<span class="pill gray">${g.base.kind === "version" ? "本版本已有情报" : g.base.kind === "inherit" ? `以 ${esc(g.base.from)} 情报为底` : "以基础情报为底"}</span>` : (j.kind === "brief" ? '<span class="pill">新功能</span>' : "")}${g.carried_from ? `<span class="pill gray">沿用 ${esc(g.carried_from === "base" ? "基础情报" : g.carried_from)}</span>` : ""}<span class="subid">${esc(g.write_to || "")}</span></div>`).join("")}</div>
+    : `<div class="card" style="margin-bottom:12px"><h2>${j.kind === "refresh" ? "要按最新代码刷新的需求" : j.kind === "finalize" ? "要定稿的需求" : "要生成情报的需求"}</h2>${j.groups.map(g => `<div class="row"><b>${esc(g.feature)}</b>${g.base ? `<span class="pill gray">${g.base.kind === "version" ? "本版本已有情报" : g.base.kind === "inherit" ? `以 ${esc(g.base.from)} 情报为底` : "以基础情报为底"}</span>` : (j.kind === "brief" ? '<span class="pill">新功能</span>' : "")}${g.carried_from ? `<span class="pill gray">沿用 ${esc(g.carried_from === "base" ? "基础情报" : g.carried_from)}</span>` : ""}<span class="subid">${esc(g.write_to || "")}</span></div>`).join("")}</div>
       ${j.kind === "brief" ? `<div class="card" style="margin-bottom:12px"><h2>补充的基础情报<span class="hint">　本需求改动 / 依赖的老功能还没有基础情报时，AI 先补上（草稿，待策划确认）</span></h2>${(j.generated_bases || []).length
         ? `<table><tr><th>功能</th><th>用例</th><th></th></tr>${j.generated_bases.map(b => `<tr><td><b>${esc(b.title || b.name)}</b><div class="subid">${esc(b.name)}</div></td><td>${esc(b.test_points)}</td><td><a href="#intel/${encodeURIComponent(j.project)}/${encodeURIComponent(b.name)}">在功能库查看 →</a></td></tr>`).join("")}</table>`
         : `<div class="hint">${active ? "AI 执行中，补出的基础情报会出现在这里。" : "这次没有需要补的基础情报。"}</div>`}</div>` : ""}`}

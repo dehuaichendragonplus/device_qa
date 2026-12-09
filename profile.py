@@ -282,20 +282,25 @@ def load(name_or_path, _seen=None):
 
 # ---------------------------------------------------------------- 功能说明书 feature_brief（docs 09 §14）
 # 路径：<配置目录>/features/<项目>/<功能>.json，配置目录查找规则同 profile。
-# 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|code|device,
+# 字段值两种写法：直接写值（basis=plain，按未确认对待）；或 {"value": …, "source": requirement|config|code|device|port,
 # "confirmed_by": "确认人", "ref": "依据（表名+行 / 需求章节）", "impl_note": "代码里的实现（只作参考）"}。
 # basis：confirmed_by 非空 → confirmed（人确认过，可当期望值判通过 / 失败）；
 #        source=config 且 ref 写明表 / 字段 → config（期望值就是配置表里的值，可判"与配置表一致 / 不一致"；
-#        字段含义若是按字段名推断的，报告里要注明"含义待策划确认"）；其余 → unconfirmed / plain（只能当实现参考，测试点标「探索」）。
+#        字段含义若是按字段名推断的，报告里要注明"含义待策划确认"）；
+#        source=port 且 ref 指向原作的代码 / 配置 / 实机证据 → port（移植功能回原作核实过，期望就是原作的表现，可判「与原作一致 / 不一致」）；
+#        其余 → unconfirmed / plain（只能当实现参考，测试点标「探索」）。
 # 两个特殊字段：
 #   test_points：结构化测试点列表，每条 {id, title, kind, setup, steps, observe, expect, ref, confirmed_by, note}，
-#                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；否则 explore）。
+#                逐条算 basis（confirmed_by 非空 → confirmed；expect.from_config 有表名和字段 → config；
+#                expect.from_port 有 ref → port；expect.from_resolution 写的不一致 item 已被策划定夺 → confirmed；expect.from_field 指向的期望字段已是 confirmed / port / config → 跟它一级；否则 explore）。
+#   stage：版本需求情报的阶段，draft（收集中，还有待确认项）/ final（待确认项清零后定稿）；不写按 final（老情报）。
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
 _FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version",
-                 "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for")   # 来历 / 合并记录，不是要确认的字段
+                 "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for", "stage", "finalized")   # 来历 / 合并记录，不是要确认的字段
 _FEATURE_SPECIAL = ("test_points", "probes", "touches")
-FEATURE_RULE = ("期望值判据分三级：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
+FEATURE_RULE = ("期望值判据：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
+                "basis=port（移植功能回原作核实过，ref 指向原作的代码 / 配置 / 实机证据）可判「与原作一致 / 不一致」，结论里写明原作依据；"
                 "basis=unconfirmed / plain / explore 只能当实现参考，对应测试点标「探索」，只写观察到什么，不判对错。")
 
 
@@ -359,6 +364,11 @@ def inconsistency_counts(items):
     return out
 
 
+def open_items(brief):
+    """情报里还没解决的待确认项：没确认的期望字段 + 没定夺的需策划不一致（load_feature 的结果）。"""
+    return len(brief.get("unconfirmed") or []) + (brief.get("inconsistency_counts") or {}).get("conflict", 0)
+
+
 def feature_dirs(project):
     return [os.path.join(d, "features", project) for d in profile_dirs()]
 
@@ -387,15 +397,28 @@ def _field_basis(v):
         return "confirmed"
     if v.get("source") == "config" and v.get("ref") and v.get("value") is not None:
         return "config"
+    if v.get("source") == "port" and v.get("ref") and v.get("value") is not None:   # 移植功能：回原作核实过
+        return "port"
     return "unconfirmed"
 
 
-def _point_basis(tp):
+def _point_basis(tp, fields=None, resolved=None):
     if tp.get("confirmed_by"):
         return "confirmed"
-    fc = (tp.get("expect") or {}).get("from_config") if isinstance(tp.get("expect"), dict) else None
+    ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
+    fc = ex.get("from_config")
     if isinstance(fc, dict) and fc.get("table") and fc.get("field"):
         return "config"
+    fp = ex.get("from_port")
+    if isinstance(fp, dict) and fp.get("ref") or isinstance(fp, str) and fp.strip():
+        return "port"
+    fr = ex.get("from_resolution")   # 期望来自策划对某条不一致的定夺（resolution 里记了定夺人）
+    if isinstance(fr, str) and fr in (resolved or ()):
+        return "confirmed"
+    ff = ex.get("from_field")   # 期望来自本说明书的某个期望字段：字段确认 / 核实了，用例跟着升级
+    fb = ((fields or {}).get(ff) or {}).get("basis") if isinstance(ff, str) else None
+    if fb in ("confirmed", "port", "config"):
+        return fb
     return "explore"
 
 
@@ -672,7 +695,7 @@ def load_feature(project, name, version=None):
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 raw = json.load(f)
-            fields, by_basis, reference = {}, {"confirmed": [], "config": [], "unconfirmed": []}, []
+            fields, by_basis, reference = {}, {"confirmed": [], "config": [], "port": [], "unconfirmed": []}, []
             for k, v in raw.items():
                 if k in _FEATURE_META or k in _FEATURE_SPECIAL:
                     continue
@@ -689,15 +712,17 @@ def load_feature(project, name, version=None):
                     by_basis["unconfirmed" if basis == "plain" else basis].append(k)
             incs = inconsistency_list(fields)
             incs = [{"kind": inconsistency_kind(x), "value": x, "resolved": inconsistency_resolved(x)} for x in incs]   # value 是原文（对象或字符串）
+            resolved = {str(x.get("item")) for x in inconsistency_list(fields) if inconsistency_resolved(x)}
             points = []
             for tp in raw.get("test_points") or []:
                 if isinstance(tp, dict) and not tp.get("deprecated"):
-                    points.append({**tp, "basis": _point_basis(tp)})
-            count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "explore")}
+                    points.append({**tp, "basis": _point_basis(tp, fields, resolved)})
+            count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "port", "explore")}
             warnings = _config_refs_check(project, raw)
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,
                     "status": raw.get("status"), "doc": raw.get("doc"), "path": p, "fields": fields,
-                    "confirmed": by_basis["confirmed"], "config": by_basis["config"], "unconfirmed": by_basis["unconfirmed"],
+                    "confirmed": by_basis["confirmed"], "config": by_basis["config"], "port": by_basis["port"], "unconfirmed": by_basis["unconfirmed"],
+                    "stage": raw.get("stage") if raw.get("stage") in ("draft", "final") else None,
                     "reference": reference, "inconsistencies": incs, "inconsistency_counts": inconsistency_counts([x["value"] for x in incs]),
                     "test_points": points, "test_point_basis": count, "probes": raw.get("probes") or {},
                     "touches": raw.get("touches") or {},
