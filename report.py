@@ -162,6 +162,13 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
             L.append("")
     else:
         L += ["无失败、不一致或受阻的用例。", ""]
+    partial = [r for r in latest if r.get("uncovered")]
+    if partial:
+        L += ["## 待补测（用例只测了一部分）", "", "| 需求 | 用例 | 结论 | 没测到的部分 | 会话 |", "|---|---|---|---|---|"]
+        for r in sorted(partial, key=lambda r: (r.get("feature") or "", r.get("id") or "")):
+            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {VNAME.get(r.get('verdict'), r.get('verdict'))} | "
+                     f"{_cell(r.get('uncovered'), 400)} | `{r.get('session_id')}` |")
+        L += ["", "> 结论只代表测到的那部分；没测到的部分要另外安排补测。", ""]
     if d["regressed"]:
         L += ["## 回归记录", "", "| 需求 | 用例 | 原结论 | 回归结论 | Jira | 处理状态 | 回归任务 | 包版本 | 回归时间 |", "|---|---|---|---|---|---|---|---|---|"]
         for x in sorted(d["regressed"], key=lambda x: x["now"].get("t") or 0):

@@ -247,8 +247,8 @@ function renderSessionShell(){
     <div class="row" style="margin:0 0 10px"><a href="#monitor">← 监控室</a><span class="sp" style="flex:1"></span>
       <span class="hint" id="svFiles"></span></div>
     <div class="card" id="svHead" style="margin-bottom:12px"></div>
-    <div class="grid" style="grid-template-columns:1fr 360px;align-items:start">
-      <div class="card"><div class="subtabs" id="svTabs"></div><div id="svBody"></div></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1fr) 360px;align-items:start">
+      <div class="card" style="min-width:0"><div class="subtabs" id="svTabs"></div><div id="svBody" style="overflow-x:auto"></div></div>
       <div class="grid">
         <div class="card"><h2>最新画面<span class="sp"></span><span class="hint" id="svShotT"></span></h2><div id="svShot"></div></div>
         <div class="card"><h2>测试结论</h2><div id="svRes"></div></div>
@@ -291,8 +291,8 @@ function renderSessionHead(){
   $("#svShot").innerHTML = last ? `<div style="display:flex;justify-content:center;background:#0c0d10;border-radius:6px"><img src="${fileUrl(last)}" style="max-width:100%;max-height:min(52vh,520px);object-fit:contain;cursor:zoom-in;display:block" onclick="lightbox(this.src, ${jsq(base(last))})"></div>` : `<div class="empty">还没有截图</div>`;
   $("#svShotT").textContent = last ? base(last) : "";
   const latest = latestResults(SV.results); const counts = {}; latest.forEach(x => counts[x.verdict] = (counts[x.verdict] || 0) + 1);
-  $("#svRes").innerHTML = latest.length ? `${stackBar(counts, latest.length, 12)}<div class="legend" style="margin:6px 0 8px">${VORDER.filter(v => counts[v]).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]} ${counts[v]}</span>`).join("")}</div>
-    ${latest.slice(0, 8).map(x => `<div class="row" style="cursor:pointer" onclick="SV.tab='results';renderSessionTab()">${vpill(x.verdict)}<span style="flex:1">${esc(x.title)}</span></div>`).join("")}
+  $("#svRes").innerHTML = latest.length ? `${stackBar(counts, latest.length, 12)}<div class="legend" style="margin:6px 0 8px">${VORDER.filter(v => counts[v]).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]} ${counts[v]}</span>`).join("")}${(n => n ? `<span class="pill warn" style="font-size:11px" title="这些用例只测了一部分，没测到的要补测">待补测 ${n}</span>` : "")(latest.filter(x => x.uncovered).length)}</div>
+    ${latest.slice(0, 8).map(x => `<div class="row" style="cursor:pointer" onclick="SV.tab='results';renderSessionTab()">${vpill(x.verdict)}<span style="flex:1">${esc(x.title)}${x.uncovered ? ' <span class="pill warn" style="font-size:10.5px">待补测</span>' : ""}</span></div>`).join("")}
     <div class="row"><a href="#ledger" onclick="LG.f={session:${jsq(m.session_id)}}">在测试台账中查看 →</a></div>`
     : `<div class="hint">AI 还没有用 qa_record 记录结论。</div>`;
 }
@@ -301,6 +301,8 @@ function flowCell(v, tag){
   const t = String(v ?? "");
   return t.length <= 300 ? esc(t) : `<details data-fi="${esc(tag)}"><summary style="cursor:pointer;list-style:none">${esc(t.slice(0, 300))}… <a>展开全部（${t.length} 字符）</a></summary>${esc(t)}</details>`;
 }
+// 用例只测了一部分：qa_record 的 uncovered 写了没测到的内容
+const uncoveredHtml = r => r.uncovered ? `<div class="wrapcell" style="margin-top:4px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的要另外安排补测">待补测</span> <span class="hint">${esc(r.uncovered)}</span></div>` : "";
 function latestResults(rows){ const m = new Map(); rows.forEach(r => m.set(r.id || r.title, r)); return [...m.values()].reverse(); }
 function renderSessionTab(){
   const tabs = [["timeline", `操作时间线（${SV.ev.length}）`], ["results", `测试结论（${latestResults(SV.results).length}）`], ["shots", `截图（${SV.images.length}）`], ["flow", `桥命令流水（${SV.flow.length}）`]];
@@ -312,9 +314,9 @@ function renderSessionTab(){
       : `<div class="empty">${SV.meta.legacy ? "这是旧版本留下的会话，没有工具级记录；看「桥命令流水」。" : "还没有操作"}</div>`;
   } else if(SV.tab === "results"){
     const rs = latestResults(SV.results);
-    b.innerHTML = rs.length ? `<table><tr><th>结论</th><th>测试点</th><th>期望</th><th>实际</th><th>依据</th><th>证据</th></tr>${rs.map(x => `<tr>
-      <td>${vpill(x.verdict)}</td><td><b>${esc(x.title)}</b><div class="subid">${esc(x.id)}${x.feature ? " · " + esc(x.feature) : ""}</div>${x.note ? `<div class="hint">${esc(x.note)}</div>` : ""}</td>
-      <td>${esc(x.expected || "")}</td><td>${esc(x.actual || "")}</td><td class="hint">${esc(x.basis || "")}</td><td>${evidenceHtml(x.evidence)}</td></tr>`).join("")}</table>`
+    b.innerHTML = rs.length ? `<table style="table-layout:fixed"><colgroup><col style="width:84px"><col style="width:22%"><col><col><col style="width:13%"><col style="width:76px"></colgroup><tr><th>结论</th><th>测试点</th><th>期望</th><th>实际</th><th>依据</th><th>证据</th></tr>${rs.map(x => `<tr>
+      <td>${vpill(x.verdict)}</td><td style="overflow-wrap:anywhere"><b>${esc(x.title)}</b><div class="subid">${esc(x.id)}${x.feature ? " · " + esc(x.feature) : ""}</div>${x.note ? `<div class="hint">${esc(x.note)}</div>` : ""}</td>
+      <td style="overflow-wrap:anywhere">${esc(x.expected || "")}</td><td style="overflow-wrap:anywhere">${esc(x.actual || "")}${uncoveredHtml(x)}</td><td class="hint wrapcell">${esc(x.basis || "")}</td><td>${evidenceHtml(x.evidence)}</td></tr>`).join("")}</table>`
       : `<div class="empty">还没有测试结论。AI 每测完一个点调用 qa_record，就会出现在这里和测试台账里。</div>`;
   } else if(SV.tab === "shots"){
     b.innerHTML = SV.images.length ? `<div class="shots">${SV.images.slice().reverse().map(p => `<figure onclick="lightbox(${jsq(fileUrl(p))}, ${jsq(base(p))})"><img loading="lazy" src="${fileUrl(p)}"><figcaption>${esc(base(p))}</figcaption></figure>`).join("")}</div>` : `<div class="empty">没有截图</div>`;
@@ -500,7 +502,7 @@ function renderLedgerTable(){
     <tr class="click" onclick="ledgerDetail(${i})"><td class="hint" style="white-space:nowrap">${fmtT(r.t)}</td>
       <td>${esc(r.project)}<div class="hint">${esc(r.feature || "")}</div></td>
       <td><b>${esc(r.title)}</b><div class="subid">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
-      <td style="max-width:300px">${r.expected ? `<div class="hint">期望 ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div style="${PROBLEM.includes(r.verdict) ? "font-weight:500" : ""}">实际 ${esc(String(r.actual).slice(0, 80))}</div>` : ""}</td>
+      <td style="max-width:300px">${r.expected ? `<div class="hint">期望 ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div style="${PROBLEM.includes(r.verdict) ? "font-weight:500" : ""}">实际 ${esc(String(r.actual).slice(0, 80))}</div>` : ""}${r.uncovered ? `<span class="pill warn" style="font-size:11px" title="${esc(r.uncovered)}">待补测</span>` : ""}</td>
       <td>${esc(r.app_version || "")}<div class="subid">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}</td>
       <td>${r.issue ? ipill(r.issue.status) : ""}${rolePill(r)}${r.issue?.jira ? `<div class="hint">${jiraA(r.issue.jira)}${r.issue.jira_status ? " · " + esc(r.issue.jira_status) : ""}</div>` : ""}</td>
       <td>${historyDots(r.history)}</td></tr>`).join("")}</table>`
@@ -522,7 +524,7 @@ function ledgerDetail(i, rows, drawerOpts){
   openDrawer(`台账 · ${r.title}`, `
     <div class="row" style="margin:0 0 10px">${vpill(r.verdict)}${r.issue ? ipill(it.status) : ""}<span class="subid">${esc(r.uid)}</span></div>
     <div class="kv">${field("项目", r.project)}${field("功能", r.feature)}${field("测试点", r.id)}${field("时间", fmtT(r.t))}
-      ${field("期望", r.expected)}${field("实际", r.actual)}${field("依据", r.basis)}${field("备注", r.note)}
+      ${field("期望", r.expected)}${field("实际", r.actual)}${field("待补测", r.uncovered)}${field("依据", r.basis)}${field("备注", r.note)}
       ${field("包版本", [r.app_version, r.app_code].filter(Boolean).join(" / "))}${field("机型", [r.model, r.serial, r.platform].filter(Boolean).join(" · "))}
       ${field("执行者", r.agent)}${field("测试版本", r.test_version)}${r.job_id ? `<div>测试任务</div><div><a href="#job/${encodeURIComponent(r.job_id)}">${esc(r.job_id)}</a></div>` : ""}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
       <div>会话</div><div><a href="#session/${encodeURIComponent(r.session_id)}">${esc(r.session_id)} → 回放</a></div></div>
@@ -1467,7 +1469,7 @@ function renderVersion(){
     <div class="kpi"><div class="l">测试用例</div><div class="v">${t.test_points}</div><div class="s">已确认 ${t.basis.confirmed || 0} · 配置表 ${t.basis.config || 0} · 实现 ${t.basis.impl || 0} · 探索 ${t.basis.explore || 0}</div></div>
     <div class="kpi"><div class="l">本版本已测</div><div class="v">${pct(cov)}</div><div class="s">${t.tested} / ${t.test_points}</div>${stackBar(t.last, t.test_points, 6)}</div>
     <div class="kpi"><div class="l">通过率</div><div class="v">${judged ? pct((t.last.pass || 0) / judged) : "—"}</div><div class="s">失败 ${t.last.fail || 0} · 不一致 ${t.last.mismatch || 0} · 受阻 ${t.last.blocked || 0}</div></div>
-    <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划 / 程序、回写确认"><div class="l">待确认 →</div><div class="v" style="${t.pending || t.inconsistencies ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && !INC_BLOCK.has(k)).reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
+    <div class="kpi" style="cursor:pointer" onclick="vtConfirm()" title="查看待确认清单、发给策划 / 程序、回写确认"><div class="l">待确认 →</div><div class="v" style="${t.pending || t.inconsistencies || t.observed ? "color:var(--warn)" : ""}">${t.pending + t.inconsistencies + (t.observed || 0)}</div><div class="s">期望字段 ${t.pending} · 不一致 ${t.inconsistencies}${t.observed ? ` · 观察用例 ${t.observed}` : ""}${(() => { const n = Object.entries(t.inconsistency_kinds || {}).filter(([k]) => INC_KIND[k] && !INC_BLOCK.has(k)).reduce((a, [, v]) => a + v, 0); return n ? ` · 另 ${n} 条已分流` : ""; })()}</div></div>`;
   $("#vtSelAll").checked = !!(nsel && nsel === all.length);
   $("#vtSelInfo").innerHTML = `已选 <b>${nsel}</b> / ${all.length} 个用例${nsel ? `（${d.requirements.filter(q => q.test_points.some(x => VT.sel.has(vtKey(q.name, x.id)))).length} 个需求）` : ""}`;
   $("#vtBtnQueue").disabled = !nsel;
@@ -1506,6 +1508,7 @@ function vtReqCard(q){
           ${q.stage === "draft" ? `<span class="pill warn" style="font-size:11px" title="情报还在收集阶段：待确认项清零后点「定稿」出最终版的情报和用例；草稿阶段默认不能建测试任务">草稿${q.open_items ? `（待确认 ${q.open_items}）` : "（可定稿）"}</span>` : q.stage === "final" ? `<span class="pill ok" style="font-size:11px" title="待确认项已清零，情报和用例已定稿">已定稿</span>` : ""}
           ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待确认的期望字段（没依据的 + 标了「请看一眼」的）：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
           ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => INC_BLOCK.has(x.kind) && !x.resolved).map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
+          ${(q.observed_points || []).length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="这些用例没有确认过的期望，测出来只能记「观察」；请策划说观察到的是不是想要的效果：\n${esc(q.observed_points.join("\n"))}">观察待定期望 ${q.observed_points.length}</span>` : ""}
           ${incOtherPill(q.inconsistency_counts, true)}
         </div>`}
       </div>
@@ -1671,18 +1674,25 @@ async function vtConfirm(){
         ${x.ref ? `<div class="hint">出处：${linkify(x.ref)}</div>` : ""}${x.impl_note ? `<div class="hint wrapcell">代码里：${esc(typeof x.impl_note === "string" ? x.impl_note : JSON.stringify(x.impl_note))}</div>` : ""}</td>
       <td style="width:300px"><div class="row" style="margin:0;gap:6px;flex-wrap:wrap"><button class="primary" onclick="cfApply([{code:${jsq(x.code)},action:'confirm'}])">确认</button>${implBtn(x)}
         <input type="text" id="cfv_${x.code}" placeholder="写错了？填正确写法" style="flex:1;min-width:0"><button onclick="cfChange(${jsq(x.code)})">改为</button></div></td></tr>`;
+  const pointRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
+      <td><div><b>测试用例「${esc(x.title || x.id)}」</b><span class="subid">　${esc(x.id)}</span> ${ownerPill(x)} <span class="pill gray" style="font-size:11px" title="判据是探索、本版本最近一次结论是「观察」：请策划说这是不是想要的效果，确认后下一轮就能判通过 / 失败">观察待定期望</span></div>
+        <div class="wrapcell"><span class="hint">实测观察到：</span>${x.observed ? esc(x.observed) : '<span class="hint">（没写观察结果）</span>'}</div>
+        ${x.expect ? `<div class="hint wrapcell">情报原写法：${esc(x.expect)}</div>` : ""}${x.note ? `<div class="hint wrapcell">备注：${esc(x.note)}</div>` : ""}
+        ${uncoveredHtml(x)}${x.session_id ? `<div class="hint"><a href="#session/${encodeURIComponent(x.session_id)}" onclick="closeDrawer()">看这次测试的回放 →</a></div>` : ""}</td>
+      <td style="width:300px"><div class="row" style="margin:0;gap:6px;flex-wrap:wrap"><button class="primary" ${x.observed ? "" : "disabled"} onclick="cfApply([{code:${jsq(x.code)},action:'confirm'}])" title="观察到的表现就是想要的效果：写成这条用例的期望">确认</button>
+        <input type="text" id="cfv_${x.code}" placeholder="不对？写应该是什么效果" style="flex:1;min-width:0"><button onclick="cfChange(${jsq(x.code)})">改为</button></div></td></tr>`;
   const sides = x => [["需求", x.requirement], ["配置", x.config], ["代码", x.code_side]].filter(([, v]) => v).map(([l, v]) => `<div class="hint wrapcell"><b>${l}</b>：${esc(v)}</div>`).join("");
   const incRow = (q, x) => `<tr><td class="mono" style="width:44px"><b>${esc(x.code)}</b></td>
       <td><div><b>${x.kind === "impl_issue" ? "实现存疑" : "不一致"}：${esc(typeof x.item === "string" ? x.item : JSON.stringify(x.item))}</b> ${ownerPill(x)}</div>${sides(x)}${x.note ? `<div class="hint wrapcell">${esc(x.note)}</div>` : ""}</td>
       <td style="width:300px"><div class="row" style="margin:0;gap:6px;flex-wrap:wrap">${implBtn(x)}<select id="cfc_${x.code}">${Object.entries(r.choices).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
         <input type="text" id="cfn_${x.code}" placeholder="说明（可选）" style="flex:1;min-width:0"><button class="primary" onclick="cfChoose(${jsq(x.code)})">定夺</button></div></td></tr>`;
   const done = q => q.resolved.length || q.confirmed.length ? `<details style="margin-top:6px"><summary class="hint" style="cursor:pointer">已确认 / 已定夺 ${q.resolved.length + q.confirmed.length} 项</summary>
-      ${q.confirmed.map(c => `<div class="hint">✓ 字段「${esc(FIELD_NAMES[c.key] || c.key)}」　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}
+      ${q.confirmed.map(c => `<div class="hint">✓ ${c.type === "point" ? `测试用例「${esc(c.title || c.key)}」` : `字段「${esc(FIELD_NAMES[c.key] || c.key)}」`}　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}
       ${q.resolved.map(c => `<div class="hint">✓ ${esc(typeof c.item === "string" ? c.item : JSON.stringify(c.item))}：${esc(r.choices[c.choice] || c.choice)}${c.note ? "（" + esc(c.note) + "）" : ""}　${esc(c.by || "")} ${esc(c.at || "")}</div>`).join("")}</details>` : "";
   const card = q => `<div class="card" style="margin-bottom:10px"><h2>${esc(q.title || q.name)}<span class="subid">　${esc(q.name)}</span>
       ${q.items.length ? `<span class="pill warn">待确认 ${q.items.length}</span>` : `<span class="pill ok">已全部确认</span>`}
       ${(q.tickets || []).length ? q.tickets.map(k => `<span class="pill gray" title="本版本单独提的待确认单">${esc(OWNER_CN[(r.tickets[k] || {}).role] || "")}确认单 ${jiraA(k)} · ${fmtT((r.tickets[k] || {}).t)}</span>`).join("") : q.items.length ? `<span class="pill gray">未提确认单</span>` : ""}${q.jira ? `<span class="hint">需求单 ${jiraA(q.jira)}</span>` : ""}${q.planner ? `<span class="hint">策划 ${esc(q.planner)}</span>` : ""}${q.dev ? `<span class="hint">程序 ${esc(q.dev)}</span>` : ""}</h2>
-      ${q.items.length ? `<table>${q.items.map(x => x.type === "field" ? fieldRow(q, x) : incRow(q, x)).join("")}</table>` : ""}${done(q)}</div>`;
+      ${q.items.length ? `<table>${q.items.map(x => x.type === "field" ? fieldRow(q, x) : x.type === "point" ? pointRow(q, x) : incRow(q, x)).join("")}</table>` : ""}${done(q)}</div>`;
   openDrawer(`待确认：${VT.project} ${VT.version}`, `
     <div class="row" style="margin:0 0 8px;flex-wrap:wrap;gap:8px">
       <span class="pill ${r.total ? "warn" : "ok"}">待确认 ${r.total} 项</span>
@@ -1764,7 +1774,7 @@ function cfParsePaste(){
     const m = line.match(/^\s*[-*•·]?\s*[\[【(（]?\s*[Qq]\s*(\d+)\s*[\]】)）]?\s*[:：、，,.。\-—]*\s*(.*)$/); if(!m) return;
     const code = "Q" + m[1], rest = m[2].trim(), k = kinds[code]; if(!k || !rest) return;
     let a;
-    if(k === "field"){
+    if(k === "field" || k === "point"){
       const y = rest.match(/^(确认|对|没问题|无误|正确|是|同意|ok|okay|yes|√|✓|✔)(?:[\s，,。.!！]|$)/i), c = rest.match(/^(?:改为|改成|应为|应该是|修改为|更正为|以此为准)\s*[:：]?\s*(.+)$/);
       a = y ? {action: "confirm"} : c ? {action: "change", value: c[1].trim()} : {action: "unclear", note: rest};
     } else {
@@ -1772,7 +1782,7 @@ function cfParsePaste(){
       a = s ? {action: "choose", choice: {需求: "requirement", 配置: "config", 代码: "code", 其他: "other", 其它: "other"}[s[1]], note: s[2].trim() || null} : {action: "unclear", note: rest};
     }
     const [q, x] = where[code];
-    out.push({code, ...a, feature: q.name, title: q.title, item: x.key || x.item, open: true, by: ""});
+    out.push({code, ...a, feature: q.name, title: q.title, item: x.key || x.item || x.title || x.id, open: true, by: ""});
   });
   if(!out.length){ toast("没认出按编号写的答复（格式：Q1 确认 / Q2 改为 … / Q5 配置）", "bad"); return; }
   CF.answers = out; cfRenderAnswers();
@@ -1887,7 +1897,7 @@ function vtLedgerTable(rows, idx){
   if(!rows.length) return `<div class="empty">本版本还没有这个需求的测试记录。</div>`;
   return `<table><tr><th>时间</th><th>用例</th><th>结论</th><th>实际</th><th>问题处理</th><th>机型 / 包版本</th><th>执行者</th><th>会话</th></tr>${rows.map((r, i) => (idx && !idx.includes(i)) ? "" :
     `<tr style="cursor:pointer" onclick="ledgerDetail(${i}, VT.rows)"><td>${fmtT(r.t)}</td><td><b>${esc(r.title || r.id)}</b><div class="hint mono">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
-      <td style="max-width:320px">${esc((r.actual || "").slice(0, 160))}</td><td>${r.issue ? ipill(r.issue.status) + (r.issue.jira ? `<div class="hint">${jiraA(r.issue.jira)}</div>` : "") : ""}</td>
+      <td style="max-width:320px">${esc((r.actual || "").slice(0, 160))}${r.uncovered ? ` <span class="pill warn" style="font-size:11px" title="${esc(r.uncovered)}">待补测</span>` : ""}</td><td>${r.issue ? ipill(r.issue.status) + (r.issue.jira ? `<div class="hint">${jiraA(r.issue.jira)}</div>` : "") : ""}</td>
       <td>${esc(r.model || r.serial || "")}<div class="hint">${esc(r.app_version || "")}</div></td><td>${esc(r.agent || "")}</td>
       <td><a href="#session/${encodeURIComponent(r.session_id)}" onclick="event.stopPropagation()">${esc(r.session_id)}</a>${r.job_id ? `<div><a class="hint" href="#job/${encodeURIComponent(r.job_id)}" onclick="event.stopPropagation()">任务</a></div>` : ""}</td></tr>`).join("")}</table>`;
 }

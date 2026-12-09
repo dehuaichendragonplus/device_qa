@@ -363,7 +363,7 @@ def ledger(limit=None):
 
 LEDGER_COLUMNS = [("t", "时间"), ("project", "项目"), ("feature", "功能"), ("id", "测试点"), ("title", "标题"), ("verdict", "结论"),
                   ("expected", "期望"), ("actual", "实际"), ("basis", "依据"), ("steps", "复现步骤"), ("evidence", "证据"),
-                  ("note", "备注"), ("issue_status", "问题状态"), ("jira", "Jira"), ("owner", "负责人"), ("issue_note", "处理备注"),
+                  ("note", "备注"), ("uncovered", "待补测"), ("issue_status", "问题状态"), ("jira", "Jira"), ("owner", "负责人"), ("issue_note", "处理备注"),
                   ("app_version", "包版本"), ("app_code", "版本号"), ("model", "机型"), ("serial", "设备"), ("platform", "平台"),
                   ("agent", "执行者"), ("session_id", "会话"), ("uid", "台账编号")]
 

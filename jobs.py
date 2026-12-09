@@ -517,11 +517,13 @@ def _confirm_instructions(j):
     v = j.get("version")
     return [f"这是「回写策划答复」任务：项目 {j['project']} 版本 {v}。不需要设备，不要 session_open。",
             "confirm 是这个版本的待确认清单：每项有编号 Q1、Q2…；type=field 是期望字段（value 是当前写法，source=impl 时就是当前实现，review 写了为什么要人看），"
-            "type=conflict 是不一致（kind=conflict 交策划、kind=impl_issue 交程序）；owner 是该谁答复。",
+            "type=conflict 是不一致（kind=conflict 交策划、kind=impl_issue 交程序）；type=point 是观察用例（observed 是 AI 实测看到的表现，expect 是情报原来的写法），"
+            "请策划说这是不是想要的效果；owner 是该谁答复。",
             "答复来源：jira_replies.replies（Jira 待确认单下策划 / 程序的评论原文，by 是答复人）和 pasted_replies（QA 粘贴的飞书 / 微信答复原文，"
             "答复人从原文里看，比如「邓豪：…」；看不出是谁写的，by 填 QA 在原文里注明的人，都没有就不要回写）。",
             "逐条理解答复（不限格式：可能写编号，也可能直接说「无尽礼包的规则没问题」「循环段以表为准」「推送窗口改成 60 分钟」），对到清单里的编号：",
             "  - 期望字段写得对 → action=confirm；说了正确写法 → action=change，value 写成可以直接当期望的完整一句（照策划原意，不要自己补数值）；",
+            "  - 观察用例：策划认可观察到的表现（「对」「就是这样」「以实现为准」）→ action=confirm；说了应该是什么效果 → action=change，value 写成完整期望；",
             "  - 不一致 → action=choose，choice=requirement（以需求为准）/ config（以配置为准）/ code（以代码为准）/ other（其他安排，note 写清）；",
             "  - 答复「以实现为准 / 按现在游戏里的效果」：字段 action=confirm、note='以实现为准'；不一致 choice=code、note='以实现为准'；",
             "  - 每条带 by（答复人）和 quote（策划原话，原样摘出相关那句），note 写补充说明。",
@@ -598,7 +600,9 @@ def instructions(j):
             "探针 probes、observe_logs、BI、known_limits、inconsistencies），groups[].test_points 是要执行的用例。先通读每个需求的 brief 再动手，"
             "期望只按 brief 和用例判（rule 是判定红线），不用再去翻别的版本或基础说明书。",
             "按 groups 逐个需求、逐个测试用例执行：用例的 setup / steps / observe / expect / basis 都在 test_points 里。",
-            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），没有依据的期望只记 observe——观察到的表现和情报对这条用例的描述逐项对得上时带 matches_intel=true（基础说明书据此跟上本版本），对不上记 mismatch；"
+            "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），用例 basis 是 confirmed / config / port / impl 的必须判 pass / fail / mismatch（不要因为个别含义待确认就记 observe，照依据判、note 写明）；只有 basis=explore（没有依据）的期望才记 observe——观察到的表现和情报对这条用例的描述逐项对得上时带 matches_intel=true（基础说明书据此跟上本版本），对不上记 mismatch；"
+            "observe 的 actual 只写看到的事实，策划会据此确认期望（控制台「待确认」里自动列出）；"
+            "用例只测了一部分（某个分支 / 边界 / 时间点没测到、需要另外的链路或造数）的，没测到的部分写进 uncovered（写清是什么、为什么没测），不要只埋在 actual 里，控制台会标成「待补测」；"
             "fail / mismatch / blocked 要带 owner_role（dev 程序 / planner 策划 / art 美术 / qa QA）和 owner_reason，提单时按它指派给对应岗位。",
             "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]

@@ -778,6 +778,69 @@ class TestFeatureBrief(unittest.TestCase):
             J.create("demo", "7.7.0", [{"feature": "im_a"}], kind="finalize")
         self.assertIn("不一致 1", str(e.exception))
 
+    def test_observed_points_confirm_and_uncovered(self):
+        """观察用例进待确认（type=point）：没挂到待确认项、最近结论 observe 的才列；确认 / 改为回写用例期望；待补测进报告。"""
+        import profile as P
+        import confirm as CF
+        import record as R
+        import report as RP
+        vd = os.path.join(self.dir, "features", "demo", "versions", "6.6.0")
+        os.makedirs(vd, exist_ok=True)
+        with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "6.6.0", "requirements": [{"name": "ob_a", "title": "甲", "owner": "策划 张三"}]}, f, ensure_ascii=False)
+        with open(os.path.join(vd, "ob_a.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": "ob_a", "title": "甲", "rules": {"value": "每天 2 次", "source": "requirement"},
+                       "test_points": [{"id": "p1", "title": "冷却", "expect": {"relation": "冷却后再弹"}, "note": "含义待策划确认"},
+                                       {"id": "p2", "title": "挂字段", "expect": {"from_field": "rules"}},
+                                       {"id": "p3", "title": "最近通过", "expect": {}},
+                                       {"id": "p4", "title": "没测", "expect": {}},
+                                       {"id": "p5", "title": "已实现基线", "expect": {"value": "x", "from_impl": "A.cs:1"}},
+                                       {"id": "p6", "title": "改为", "expect": {}}]}, f, ensure_ascii=False)
+        sd = os.path.join(R.out_root(), "demo", "20261209-000000_s-obs66")
+        os.makedirs(sd, exist_ok=True)
+        with open(os.path.join(sd, "session.json"), "w", encoding="utf-8") as f:
+            json.dump({"session_id": "s-obs66", "project": "demo"}, f)
+        recs = [{"t": 1, "id": "p1", "feature": "ob_a", "title": "冷却", "verdict": "observe", "actual": "冷却 300 秒", "test_version": "6.6.0",
+                 "uncovered": "300 秒边界没测：需要回大厅链路"},
+                {"t": 2, "id": "p2", "feature": "ob_a", "verdict": "observe", "actual": "2 次", "test_version": "6.6.0"},
+                {"t": 3, "id": "p3", "feature": "ob_a", "verdict": "observe", "actual": "a", "test_version": "6.6.0"},
+                {"t": 4, "id": "p3", "feature": "ob_a", "verdict": "pass", "actual": "a", "test_version": "6.6.0"},
+                {"t": 5, "id": "p5", "feature": "ob_a", "verdict": "observe", "actual": "x", "test_version": "6.6.0"},
+                {"t": 6, "id": "p6", "feature": "ob_a", "verdict": "observe", "actual": "弹 1 次", "test_version": "6.6.0"}]
+        with open(os.path.join(sd, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
+        sd2 = os.path.join(R.out_root(), "demo", "20261209-000001_s-obs50")   # 别的版本的结论不算
+        os.makedirs(sd2, exist_ok=True)
+        with open(os.path.join(sd2, "session.json"), "w", encoding="utf-8") as f:
+            json.dump({"session_id": "s-obs50", "project": "demo"}, f)
+        with open(os.path.join(sd2, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"t": 9, "id": "p3", "feature": "ob_a", "verdict": "observe", "actual": "别的版本", "test_version": "5.0.0"}, ensure_ascii=False) + "\n")
+        d = CF.items("demo", "6.6.0")
+        its = d["requirements"][0]["items"]
+        pts = {x["id"]: x for x in its if x["type"] == "point"}
+        self.assertEqual(set(pts), {"p1", "p6"})                                           # p2 随字段确认；p3 最近通过；p4 没测；p5 有实现基线
+        self.assertEqual((pts["p1"]["observed"], pts["p1"]["uncovered"], pts["p1"]["group"]), ("冷却 300 秒", "300 秒边界没测：需要回大厅链路", "张三"))
+        t = CF.text("demo", "6.6.0")["text"]
+        self.assertIn("测试用例「冷却」", t)
+        self.assertIn("实测观察到 冷却 300 秒", t)
+        self.assertIn("QA 补测，不用答", t)
+        q1, q6 = pts["p1"]["code"], pts["p6"]["code"]
+        kinds = {x["code"]: x["type"] for x in its}
+        ans = {a["code"]: a for a in CF.parse(f"{q1} 对，就是这样\n{q6} 改为 弹 2 次", kinds)}
+        self.assertEqual((ans[q1]["action"], ans[q6]["action"], ans[q6]["value"]), ("confirm", "change", "弹 2 次"))
+        r = CF.apply("demo", "6.6.0", list(ans.values()), by="张三")
+        self.assertEqual(sorted(x["code"] for x in r["applied"]), sorted([q1, q6]))
+        b = P.load_feature("demo", "ob_a", "6.6.0")
+        tp = {t["id"]: t for t in b["test_points"]}
+        self.assertEqual((tp["p1"]["basis"], tp["p1"]["expect"]["value"], tp["p1"]["expect"]["relation"]), ("confirmed", "冷却 300 秒", "冷却后再弹"))
+        self.assertEqual((tp["p6"]["basis"], tp["p6"]["expect"]["value"], tp["p6"]["confirmed_by"]), ("confirmed", "弹 2 次", "张三"))
+        d = CF.items("demo", "6.6.0")
+        self.assertEqual([x["type"] for x in d["requirements"][0]["items"]], ["field"])      # 只剩字段 rules
+        self.assertEqual({c["key"] for c in d["requirements"][0]["confirmed"] if c.get("type") == "point"}, {"p1", "p6"})
+        md = RP.markdown("demo", "6.6.0")["markdown"]
+        self.assertIn("## 待补测", md)
+        self.assertIn("300 秒边界没测", md)
+
     def test_brief_report(self):
         import brief_report
         import contextlib

@@ -1,8 +1,11 @@
 """确认闭环：版本的待确认清单 → 发给策划 / 程序（按人单独提 Jira 待确认单 / 复制文本）→ 拉答复 → 回写情报。
 
-待确认的两类东西（与控制台「待确认」同一口径，profile.open_items）：
+待确认的三类东西（前两类与控制台「待确认」同一口径，profile.open_items）：
   - 期望类字段：没有任何依据（basis=unconfirmed / plain），或标了 review（测试残留、钱 / 奖励口径等）还没人确认；
-  - 阻塞类不一致（conflict 交策划、impl_issue 交程序），还没定夺。
+  - 阻塞类不一致（conflict 交策划、impl_issue 交程序），还没定夺；
+  - 观察用例（type=point）：用例判据是 explore、本版本台账里最近一次结论是「观察」，而且期望没有挂到上面两类待确认项上
+    （挂上了的随那一项确认自动升级，不重复列）。策划答「确认」= AI 观察到的表现就是想要的效果，「改为」= 给出正确期望；
+    回写到用例的 expect.value + confirmed_by，下一轮就能判通过 / 失败。
 以实现为准（basis=impl）的字段不进清单。每项带 owner（planner / dev / qa），按「角色 + 人」分组提单。
 每一项有一个本版本内稳定的编号 Q1、Q2…（存在本机 <state>/confirm/<项目>/<版本>.json，重发、重新导出编号不变），
 策划按编号逐行回复：
@@ -22,6 +25,7 @@ import urllib.parse
 
 import profile as P
 import basemerge as BM
+import record as R
 
 MARK = "【device-qa 待策划确认】"
 MARKS = (MARK, "【device-qa 待程序确认】", "【device-qa 待确认】")
@@ -127,10 +131,46 @@ def group_person(group):
 
 
 # ---------------------------------------------------------------- 清单
+def _latest_results(project, version):
+    """本版本台账里每个（需求, 用例 id）最近一次结论（测试任务带的版本或包版本号等于 version，与控制台覆盖率同口径）。"""
+    out = {}
+    for r in R.ledger():   # 新的在前
+        if r.get("project") != project or version not in (r.get("test_version"), r.get("app_version")):
+            continue
+        out.setdefault((r.get("feature") or "", r.get("id")), r)
+    return out
+
+
+def _expect_text(tp):
+    ex = tp.get("expect")
+    if isinstance(ex, dict):
+        parts = [ex.get("value"), ex.get("relation")]
+        return "；".join(_short(x, 200) for x in parts if x not in (None, "")) or None
+    return _short(ex, 200) if ex not in (None, "") else None
+
+
+def _observed_points(b, name, latest, pending_conflicts):
+    """要策划给期望的观察用例：判据 explore、最近结论 observe、期望没挂到待确认字段 / 没定夺的不一致上。"""
+    out = []
+    pend_fields = set(b.get("unconfirmed") or [])
+    for tp in b.get("test_points") or []:
+        if tp.get("basis") != "explore" or not tp.get("id"):
+            continue
+        ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
+        if ex.get("from_field") in pend_fields or (isinstance(ex.get("from_resolution"), str) and ex["from_resolution"] in pending_conflicts):
+            continue
+        r = latest.get((name, tp["id"])) or latest.get(("", tp["id"]))
+        if not r or r.get("verdict") != "observe":
+            continue
+        out.append((tp, r))
+    return out
+
+
 def items(project, version):
     """版本全部需求的待确认项（带稳定编号）。"""
     m = P.load_version(project, version)
     st = _load_state(project, version)
+    latest = _latest_results(project, version)
     reqs, total = [], 0
     for r in m["requirements"]:
         name = r["name"]
@@ -161,10 +201,20 @@ def items(project, version):
                         "config": _side(raw.get("config")) if isinstance(raw, dict) else "",
                         "code_side": code_side,
                         "note": raw.get("note") if isinstance(raw, dict) else None})
+        pending_conflicts = {str(x["value"].get("item") if isinstance(x["value"], dict) else x["value"])
+                             for x in b.get("inconsistencies") or [] if x["kind"] in P.BLOCKING_KINDS and not x["resolved"]}
+        for tp, res in _observed_points(b, name, latest, pending_conflicts):
+            observed = (res.get("actual") or "").strip()
+            out.append({"code": _code(st, f"{name}|T|{tp['id']}"), "type": "point", "id": tp["id"], "title": tp.get("title") or res.get("title"),
+                        "observed": observed, "expect": _expect_text(tp), "note": tp.get("note"), "uncovered": res.get("uncovered"),
+                        "result_uid": res.get("uid"), "session_id": res.get("session_id"), "tested_at": res.get("t"),
+                        "owner": "planner", "group": group_of(rq, "planner"), "can_accept_impl": bool(observed)})
         resolved = [{"item": (x["value"].get("item") if isinstance(x["value"], dict) else x["value"]), **x["value"]["resolution"]}
                     for x in b.get("inconsistencies") or [] if x["resolved"]]
         confirmed = [{"key": k, "by": b["fields"][k].get("confirmed_by"), "at": b["fields"][k].get("confirmed_at")}
                      for k in b.get("confirmed") or [] if b["fields"][k].get("confirmed_at")]
+        confirmed += [{"key": t["id"], "type": "point", "title": t.get("title"), "by": t.get("confirmed_by"), "at": t.get("confirmed_at")}
+                      for t in b.get("test_points") or [] if t.get("confirmed_by") and t.get("confirmed_at")]
         total += len(out)
         keys = jira_keys(r.get("jira"))
         reqs.append({"name": name, "title": r.get("title") or b.get("title"), "jira": keys[0] if keys else None,
@@ -186,8 +236,8 @@ def items(project, version):
 
 # ---------------------------------------------------------------- 发给策划
 _HOWTO = ["请按编号逐行回复（可以写在一条评论里，一行一条）：",
-          "Q编号 确认　　　　　　—— 期望字段写得对",
-          "Q编号 改为 <正确写法>　—— 期望字段写得不对，以你写的为准",
+          "Q编号 确认　　　　　　—— 期望字段写得对；测试用例：实测观察到的表现就是想要的效果",
+          "Q编号 改为 <正确写法>　—— 期望字段写得不对 / 测试用例应该是什么效果，以你写的为准",
           "Q编号 需求 / 配置 / 代码 —— 不一致时以哪一方为准，后面可以接说明",
           "Q编号 其他 <说明>　　　—— 都不对或另有安排",
           "Q编号 以实现为准　　　—— 说不清原需求、现在游戏里的效果就是想要的（字段按当前实现确认，不一致以代码为准）",
@@ -198,7 +248,13 @@ def _lines(req, jira=False):
     b, li = ("*", "*") if jira else ("**", "-")
     L = [(f"h4. {req['title']}（{req['name']}）" if jira else f"### {req['title']}（`{req['name']}`）"), ""]
     for x in req["items"]:
-        if x["type"] == "field":
+        if x["type"] == "point":
+            L.append(f"{li} {b}{x['code']} 测试用例「{_short(x['title'] or x['id'], 80)}」{b}：实测观察到 {_short(x['observed']).rstrip('。.；; ') if x['observed'] else '（没写观察结果）'}"
+                     + (f"（当前情报的写法：{_short(x['expect'], 160)}）" if x.get("expect") else "")
+                     + "；这是想要的效果吗？")
+            if x.get("uncovered"):
+                L.append(f"{'**' if jira else '  -'} 另有没测到的部分（QA 补测，不用答）：{_short(x['uncovered'], 200)}")
+        elif x["type"] == "field":
             cur = "当前实现：" if x.get("source") in ("impl", "code") else ""
             L.append(f"{li} {b}{x['code']} 期望字段「{FIELD_CN.get(x['key'], x['key'])}」{b}：{cur}{_short(x['value']) if x['value'] not in (None, '') else '（需求没写，请给出）'}"
                      + (f"（出处：{_short(x['ref'], 160)}）" if x.get("ref") else "")
@@ -335,7 +391,7 @@ def parse(body, kinds):
         kind = kinds.get(code)
         if not kind or not rest:
             continue
-        if kind == "field":
+        if kind in ("field", "point"):
             if _IMPL.match(rest):
                 extra = _IMPL.match(rest).group(1).strip(" ，,。")
                 out.append({"code": code, "action": "confirm", "note": IMPL_NOTE + (f"：{extra}" if extra else "")})
@@ -391,7 +447,7 @@ def pull(project, version):
             r, x = pending.get(a["code"], (None, None))
             answers.append({**a, "jira": key, "by": c["by"], "at": c["at"][:10], "comment_id": c["comment_id"],
                             "feature": r["name"] if r else None, "title": r["title"] if r else None,
-                            "item": (x.get("key") or x.get("item")) if x else None, "open": bool(x)})
+                            "item": (x.get("key") or x.get("item") or x.get("title") or x.get("id")) if x else None, "open": bool(x)})
     # 同一项多次答复取最后一条
     last = {}
     for a in answers:
@@ -437,7 +493,38 @@ def apply(project, version, answers, by=None):
             with open(r["path"], encoding="utf-8") as f:
                 raw = files[r["path"]] = json.load(f)
         note = (a.get("note") or "").strip() or None
-        if x["type"] == "field":
+        if x["type"] == "point":
+            if act == "choose":
+                skipped.append({"code": code, "reason": "测试用例只能确认或改为"}); continue
+            tps = raw.get("test_points") or []
+            idx = next((i for i, t in enumerate(tps) if isinstance(t, dict) and t.get("id") == x["id"]), None)
+            if idx is None:
+                skipped.append({"code": code, "reason": "情报文件里找不到这个测试用例"}); continue
+            tp = dict(tps[idx])
+            ex = dict(tp["expect"]) if isinstance(tp.get("expect"), dict) else ({"value": tp["expect"]} if tp.get("expect") not in (None, "") else {})
+            if act == "change":
+                nv = a.get("value")
+                if nv in (None, ""):
+                    skipped.append({"code": code, "reason": "改为后面没有写新值"}); continue
+                if ex.get("value") not in (None, "") and ex.get("value") != nv:
+                    ex["previous_value"] = ex.get("value")
+                ex["value"] = nv
+            else:   # 确认 / 以实现为准：实测观察到的表现就是期望
+                if not x.get("observed"):
+                    skipped.append({"code": code, "reason": "这条观察没写实际表现，无从确认，请改为正确期望"}); continue
+                if ex.get("value") not in (None, "") and ex.get("value") != x["observed"]:
+                    ex["previous_value"] = ex.get("value")
+                ex["value"] = x["observed"]
+                ex["from_observation"] = {"result": x.get("result_uid"), "at": time.strftime("%Y-%m-%d", time.localtime(x.get("tested_at") or time.time()))}
+            ex["ref"] = f"{who} {today} 确认"
+            tp.update(expect=ex, confirmed_by=who, confirmed_at=today)
+            if note:
+                tp["confirm_note"] = note
+            if a.get("quote"):
+                tp["confirm_quote"] = str(a["quote"])[:500]
+            tps[idx] = tp
+            raw["test_points"] = tps
+        elif x["type"] == "field":
             if act == "choose":
                 skipped.append({"code": code, "reason": "字段只能确认或改为"}); continue
             v = raw.get(x["key"])
@@ -489,12 +576,12 @@ def accept_impl(project, version, codes=None, by=None):
         for x in r["items"]:
             if codes is not None and x["code"] not in codes:
                 continue
-            if codes is None and (x["type"] == "field" or x.get("kind") != "conflict"):
+            if codes is None and (x["type"] != "conflict" or x.get("kind") != "conflict"):
                 continue
             if not x.get("can_accept_impl"):
-                skipped.append({"code": x["code"], "reason": "没有实现一方的说法（字段不是取自实现 / 不一致没写代码一方），只能逐条确认或改为"})
+                skipped.append({"code": x["code"], "reason": "没有实现一方的说法（字段不是取自实现 / 不一致没写代码一方 / 观察没写实际表现），只能逐条确认或改为"})
                 continue
-            if x["type"] == "field":
+            if x["type"] in ("field", "point"):
                 answers.append({"code": x["code"], "action": "confirm", "note": IMPL_NOTE})
             else:
                 answers.append({"code": x["code"], "action": "choose", "choice": "code", "note": IMPL_NOTE})

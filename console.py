@@ -588,7 +588,7 @@ def version_detail(project, version):
         raise ApiError(str(e))
     cov = _coverage(project, version)
     reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
-                     "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0}
+                     "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0, "observed": 0}
     for r in m["requirements"]:
         item = dict(r)
         if r["brief"] == "missing":
@@ -617,6 +617,15 @@ def version_detail(project, version):
         pend = list(b.get("unconfirmed") or [])   # 只算期望类字段
         inc = [{"kind": x["kind"], "item": x["value"], "resolved": x["resolved"]} for x in b.get("inconsistencies") or []]
         conflicts = [x["item"] for x in inc if x["kind"] in P.BLOCKING_KINDS and not x["resolved"]]
+        # 观察待定期望的用例（与 confirm.items 的 type=point 同口径）：判据 explore、最近结论 observe、期望没挂到待确认项上
+        pend_inc = {str(x.get("item") if isinstance(x, dict) else x) for x in conflicts}
+        observed = []
+        for tp, t in zip(b.get("test_points") or [], tps):
+            ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
+            if (tp.get("basis") == "explore" and (t["last"] or {}).get("verdict") == "observe" and ex.get("from_field") not in pend
+                    and not (isinstance(ex.get("from_resolution"), str) and ex["from_resolution"] in pend_inc)):
+                observed.append(tp.get("title") or tp.get("id"))
+        tot["observed"] += len(observed)
         ikc = b.get("inconsistency_counts") or {}
         tot["pending"] += len(pend)
         tot["inconsistencies"] += len(conflicts)
@@ -630,7 +639,7 @@ def version_detail(project, version):
                     inconsistency_counts=ikc, reference=ref, reference_verified=ran, brief_path=b.get("path"),
                     confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []),
                     port=len(b.get("port") or []), impl=len(b.get("impl") or []), is_version=(b.get("source") or {}).get("kind") == "version",
-                    stage=b.get("stage"), open_items=P.open_items(b))
+                    stage=b.get("stage"), open_items=P.open_items(b), observed_points=observed)
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]

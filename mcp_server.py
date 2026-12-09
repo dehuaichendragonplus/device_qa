@@ -743,6 +743,7 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / port:原作出处 / impl:代码文件:行 / unconfirmed / explore"),
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
+       "uncovered": d(STR, "这个测试点没测到的部分（某个分支 / 边界 / 时间点 / 需要另外链路或造数的）及原因；控制台标成「待补测」。全部测到了就不填"),
        "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
        "owner_role": {"type": "string", "enum": list(R.ROLES), "description": "fail / mismatch / blocked 时必填：问题归哪个岗位（提单时按它指派）。" + R.ROLE_GUIDE},
        "owner_reason": d(STR, "owner_role 的判定依据（一句话）"),
@@ -750,7 +751,7 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
                          "填 true 的用例会像通过的用例一样更新进基础说明书（标明是观察核对，不算确认），让基础说明书跟上本版本；对不上就不要填，改记 mismatch。"}},
       ["title", "verdict"], idempotent=True)
 def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None,
-                owner_role=None, owner_reason=None, matches_intel=None):
+                owner_role=None, owner_reason=None, matches_intel=None, uncovered=None):
     s = _s(session_id)
     if verdict not in VERDICTS:
         raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
@@ -770,7 +771,7 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     cfg_warn = _config_basis_warning(getattr(s, "project", None), basis)
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
            "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
-           "job_id": job_id, "test_version": (job or {}).get("version"),
+           "uncovered": (uncovered or "").strip() or None, "job_id": job_id, "test_version": (job or {}).get("version"),
            "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
@@ -785,6 +786,12 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     out = {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
     if verdict in R.PROBLEM_VERDICTS and not owner_role:
         out["hint"] = "有问题的结论请带 owner_role（dev / planner / art / qa）和 owner_reason，提单时按它指派给对应岗位。"
+    elif verdict == "observe" and job and (tpb := next((it.get("basis") for it in job.get("items") or []
+                                                         if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)) not in (None, "explore"):
+        out["hint"] = (f"这个用例的期望有依据（basis={tpb}），应该判 pass / fail / mismatch，不要只记 observe；"
+                       "依据里个别含义待策划确认的，照依据判并在 note 写明。只测了一部分的，测到的部分照常判，没测到的写进 uncovered。")
+    elif not rec.get("uncovered") and verdict not in ("blocked", "skip") and UNTESTED_RE.search(f"{actual or ''} {note or ''}"):
+        out["hint"] = "实际 / 备注里像是有没测到的部分：请把没测到的内容和原因写进 uncovered 再记一次（同一个 id），控制台会标成「待补测」。"
     if job:
         pg = J.progress(job)
         out.update(job_id=job_id, job_status=job["status"], job_progress=f"{pg['done']}/{pg['total']}")
@@ -808,6 +815,7 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
 
 
 _JOB = {}   # 本进程领取的测试任务
+UNTESTED_RE = re.compile(r"未做|未测|没测|没有测|未验证?|未覆盖|待补测|未实测|无法测")
 
 
 def _confirm_op(op, job_id, project, version, answers, codes=None):
@@ -843,7 +851,7 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
       "op=get 看任务与进度；op=finish 收尾（summary 写结论概要；status=failed 表示没法完成）；op=list 列排队中 / 执行中的任务。"
       "领取后 qa_record 自动带上 job_id，控制台实时显示进度。"
       "「回写策划答复」任务（kind=confirm）用：op=confirm_list 列待策划确认项（编号 Q1…）；op=confirm_replies 读 Jira 上策划的回复原文；"
-      "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对 / change 字段改为 value / choose 不一致定夺 "
+      "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对、观察用例的表现就是想要的 / change 字段或观察用例改为 value / choose 不一致定夺 "
       "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。答复「以实现为准」的：字段 action=confirm、note='以实现为准'，"
       "不一致 choice=code、note='以实现为准'（也可以 op=confirm_accept_impl 带 codes 和 answers=[{by}] 一次处理）。只回写明确表态的，拿不准的留给人。",
       {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply", "confirm_accept_impl"], "description": "操作"},
