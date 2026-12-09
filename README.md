@@ -80,7 +80,7 @@ python3 ~/device-qa/console.py                            # 可视化控制台�
 
 ### 工具版本与更新
 
-- 工具版本号只在 [`tool_version.json`](tool_version.json) 里（MCP `serverInfo`、控制台侧栏都读它）。**改了工具要发给 QA 时**：把 `version` 加一位，在 `changelog` 最前面写这一版的说明（控制台更新提示里给 QA 看的就是这几条），再提交推送到 `main`。
+- 工具版本号只在 [`tool_version.json`](tool_version.json) 里（MCP `serverInfo`、控制台侧栏都读它）。**改了工具要发给 QA 时**：把 `version` 加一位，在 `changelog` 最前面写这一版的说明（控制台更新提示里给 QA 看的就是这几条），再提交推送到 `main`，然后打标签 `tool-v<版本号>` 并推送（如 `git tag -a tool-v0.3.1 -m "工具 0.3.1" && git push origin tool-v0.3.1`）。QA 更新拉的是 `main`，标签用来对版本、查记录，不触发 CI。
 - 控制台每隔「设置 → 检查工具更新间隔」（默认 6 小时，`DEVICE_QA_UPDATE_CHECK_HOURS`，0 = 不自动查）从 GitHub 检查一次，点侧栏版本号可立即检查。落后远端时页面顶部出现更新提示（当前 → 新版本、更新说明），侧栏版本号旁标「新版本」。
 - 点「立即更新」：快进拉取本工具和全部配置仓库 → 控制台自动重启加载新代码 → 页面自动刷新。控制台开着真机会话时等会话结束再重启；已在跑的 AI 会话（MCP 进程）在 Agent 重启后用上新版本。
 - 不硬改：工具不是 git 克隆、有本地改动（未纳入 git 的文件不算）或和远端分叉时，提示里写明原因，不给更新按钮。命令行等价于 `qa_setup.py update`。
