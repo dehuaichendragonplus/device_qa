@@ -1268,6 +1268,28 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertEqual(labels, ["第二台设备 / 第二个账号"])
         self.assertIn("time_travel", hint)
 
+    def test_uncovered_counts_as_loose_until_retested(self):
+        """待补测不算通过：没人工补测前挂没闭环；补测通过闭环；补测未通过结论按失败算、进问题处理。"""
+        import record as R
+        import jobs as JM
+        d = os.path.join(R.out_root(), "demo", "20261210_s-unc0001")
+        os.makedirs(d, exist_ok=True)
+        R.write_json(os.path.join(d, "session.json"), {"session_id": "s-unc0001", "project": "demo"})
+        for i in ("u_a", "u_b"):
+            R.append(os.path.join(d, "results.jsonl"), {"id": i, "feature": "shop", "title": i, "verdict": "pass", "job_id": "j-unc",
+                                                         "uncovered": "要第二台设备", "uncovered_needs": ["第二台设备 / 第二个账号"], "t": time.time()})
+        job = {"id": "j-unc", "kind": "test", "project": "demo"}
+        loose = lambda: sorted((x["kind"], x["id"]) for x in JM.loose_ends(job, jobs=[]))
+        self.assertEqual(loose(), [("uncovered", "u_a"), ("uncovered", "u_b")])
+        with self.assertRaises(ValueError):
+            R.retest_set("s-unc0001/u_b", "fail", "")                          # 未通过必须写看到了什么
+        R.retest_set("s-unc0001/u_a", "pass", "", by="QA")
+        R.retest_set("s-unc0001/u_b", "fail", "第二台设备上不同步", by="QA")
+        rows = {r["id"]: r for r in R.ledger() if r.get("job_id") == "j-unc"}
+        self.assertEqual((rows["u_a"]["verdict"], rows["u_b"]["verdict"], rows["u_b"]["ai_verdict"]), ("pass", "fail", "pass"))
+        self.assertEqual(rows["u_b"]["issue"]["status"], "open")
+        self.assertEqual(loose(), [("issue", "u_b")])                         # 补测未通过的变成没闭环的问题
+
     def test_qa_record_warns_on_config_basis(self):
         import mcp_server as M
         self.assertIn("快照已过期", M._config_basis_warning("snap", "config:tbitem.1.Price"))

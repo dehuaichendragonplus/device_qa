@@ -940,7 +940,7 @@ def job_issues(j):
                     "role": it.get("role") or r.get("owner_role"), "owner_reason": r.get("owner_reason"), "issue": it,
                     "problem": r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira")), "t": r.get("t"),
                     "regress_jobs": rj.get(r["uid"], []), "manual_needs": r.get("manual_needs") or [],
-                    "uncovered": r.get("uncovered"), "uncovered_needs": r.get("uncovered_needs") or [],
+                    "uncovered": r.get("uncovered"), "uncovered_needs": r.get("uncovered_needs") or [], "retest": r.get("retest"), "ai_verdict": r.get("ai_verdict"),
                     "uncovered_caps": _uncovered_caps(r) if r.get("uncovered") else []})
     return out
 
@@ -1000,7 +1000,7 @@ def _jira_loop():
             if JF.configured():
                 JF.sync()
                 JF.apply_regressions()
-            J.settle()   # 问题全部闭环的「待回归闭环」测试任务转「已完成」
+            J.settle()   # 问题全部闭环的「待闭环」测试任务转「已完成」
         except Exception as e:  # noqa: BLE001
             print(f"[jira] 同步失败：{e}", flush=True)
 
@@ -1153,6 +1153,14 @@ def _post_settings(b):
         raise ApiError(str(e))
 
 
+def _post_retest(b):
+    try:
+        rt = R.retest_set(_need(b.get("uid"), "台账编号"), b.get("verdict"), b.get("note") or "", by="控制台")
+    except ValueError as e:
+        raise ApiError(str(e))
+    return {"retest": rt, "settled": J.settle(b.get("project") or None)}
+
+
 def _post_issue(b):
     if not b.get("uid"):
         raise ApiError("缺 uid")
@@ -1195,6 +1203,7 @@ POST_ROUTES = {
     "/api/wifi/reconnect": lambda b: {"results": _w(W.reconnect_saved)},
     "/api/wifi/forget": lambda b: W.forget(b.get("key") or ""),
     "/api/ledger/issue": _post_issue,
+    "/api/ledger/retest": _post_retest,
     "/api/update/apply": update_apply,
 }
 
@@ -1299,6 +1308,10 @@ def main(argv=None):
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
     threading.Thread(target=_jira_loop, daemon=True).start()
+    try:   # 闭环规则变了（如待补测也算没闭环）：已收尾但还有没闭环项的测试任务改回「待闭环」
+        J.recheck_done(by="闭环规则复核（待补测要人工补测完）")
+    except Exception as e:  # noqa: BLE001
+        print(f"[jobs] 闭环复核失败：{e}", flush=True)
     threading.Thread(target=U.watch, args=(lambda: float(SET.get("update_check_hours") or 0),), daemon=True).start()
     if not a.no_reload:
         threading.Thread(target=_reload_watch, args=(srv,), daemon=True).start()

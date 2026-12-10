@@ -669,9 +669,12 @@ function verdictTip(title, counts, extra=""){
   return `<div class="h">${esc(title)}</div>` + VORDER.filter(v => counts[v]).map(v => `<div class="r"><span>${vpill(v)}</span><b>${counts[v]}</b></div>`).join("") + extra;
 }
 /* 堆叠条：按结论顺序，段间 2px 间隔 */
-function stackBar(counts, total, height=8){
+// extra：额外的段 [{n, bg, title}]，接在各结论后面（如测试任务里单列的「待补测」）
+const UNC_BG = "repeating-linear-gradient(45deg,var(--warn) 0 4px,var(--warn-weak) 4px 8px)";
+function stackBar(counts, total, height=8, extra=[]){
   if(!total) return `<div class="sbar" style="height:${height}px"></div>`;
-  return `<div class="sbar" style="height:${height}px">` + VORDER.filter(v => counts[v]).map(v => `<span style="width:${counts[v]/total*100}%;background:${vcol(v)}"></span>`).join("") + `</div>`;
+  return `<div class="sbar" style="height:${height}px">` + VORDER.filter(v => counts[v] > 0).map(v => `<span style="width:${counts[v]/total*100}%;background:${vcol(v)}"></span>`).join("")
+    + extra.filter(e => e.n).map(e => `<span style="width:${e.n/total*100}%;background:${e.bg}" title="${esc(e.title || "")}"></span>`).join("") + `</div>`;
 }
 const legendHtml = (only) => `<div class="legend">${VORDER.filter(v => !only || only.includes(v)).map(v => `<span><b style="background:${vcol(v)}"></b>${VERD[v][0]}</span>`).join("")}</div>`;
 

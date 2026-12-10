@@ -315,10 +315,34 @@ def issue_set(uid, status=None, jira=None, owner=None, note=None, by="", **extra
     return it
 
 
+def _retests_path():
+    return os.path.join(out_root(), "_ledger", "retests.json")
+
+
+def retests():
+    return read_json(_retests_path(), {}) or {}
+
+
+RETEST_VERDICTS = {"pass": "补测通过", "fail": "补测未通过"}
+
+
+def retest_set(uid, verdict, note="", by=""):
+    """QA 人工补测一条「待补测」结论里没测到的部分。补测通过 → 这条闭环；补测未通过 → 这条结论按「失败」算，走问题处理（提 Jira / 回归）。"""
+    if verdict not in RETEST_VERDICTS:
+        raise ValueError(f"补测结论只能是 {list(RETEST_VERDICTS)}")
+    if verdict == "fail" and not str(note or "").strip():
+        raise ValueError("补测未通过要写清看到了什么")
+    with _lock:
+        cur = retests()
+        cur[uid] = {"verdict": verdict, "note": str(note or "").strip(), "by": by, "t": time.time()}
+        write_json(_retests_path(), cur)
+    return cur[uid]
+
+
 def ledger_sig():
     """台账的变化指纹（各会话 results.jsonl 与问题登记文件的大小 + 修改时间）：控制台轮询它，变了才重新拉台账。"""
     n, t = 0, 0.0
-    for p in [os.path.join(d, "results.jsonl") for d in session_dirs()] + [_issues_path()]:
+    for p in [os.path.join(d, "results.jsonl") for d in session_dirs()] + [_issues_path(), _retests_path()]:
         try:
             st = os.stat(p)
         except OSError:
@@ -330,7 +354,7 @@ def ledger_sig():
 
 def ledger(limit=None):
     """全部测试结论（新的在前）。每行带会话的项目、设备、机型、包版本、客户端，以及问题处理状态。"""
-    iss = issues()
+    iss, rts = issues(), retests()
     rows = []
     for d in session_dirs():
         recs, _ = read_jsonl(os.path.join(d, "results.jsonl"))
@@ -351,10 +375,15 @@ def ledger(limit=None):
                    "app_version": av.get("name"), "app_code": av.get("code"), "bridge": meta.get("bridge"),
                    "agent": (meta.get("agent") or {}).get("name"), "test_account": meta.get("test_account"),
                    "revisions": revs[k], "dir": d}
+            rt = rts.get(uid) if r.get("uncovered") else None
+            if rt:   # 人工补测过：补测未通过的，结论按失败算（原 AI 结论留在 ai_verdict）
+                row["retest"] = rt
+                if rt["verdict"] == "fail" and r.get("verdict") not in PROBLEM_VERDICTS:
+                    row["ai_verdict"], row["verdict"] = r.get("verdict"), "fail"
             it = iss.get(uid)
             if it:
                 row["issue"] = it
-            elif r.get("verdict") in PROBLEM_VERDICTS:
+            elif row.get("verdict") in PROBLEM_VERDICTS:
                 row["issue"] = {"status": "open"}
             rows.append(row)
     rows.sort(key=lambda x: x.get("t") or 0, reverse=True)

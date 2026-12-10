@@ -39,7 +39,7 @@ import caps as CAP  # noqa: E402
 import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
+STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
 CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回归通过已关闭 / Jira 上直接关闭 / 不是问题 / 重复
 KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试",
          "confirm": "回写策划答复", "finalize": "定稿情报与用例", "dryrun": "干跑校准"}
@@ -385,7 +385,7 @@ def finish(job_id, summary="", status="done"):
         j["status"] = "waiting" if loose else status   # 还有问题没回归闭环：执行完了，但任务不算完成
         j["summary"] = summary or ""
         j["finished"] = round(time.time(), 3)
-        j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status] + (f"；还有 {len(loose)} 项没闭环，转「待回归闭环」" if loose else "")})
+        j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status] + (f"；还有 {len(loose)} 项没闭环，转「待闭环」" if loose else "")})
         j = _save(j)
     return j
 
@@ -393,7 +393,7 @@ def finish(job_id, summary="", status="done"):
 # ---------------------------------------------------------------- 回归闭环：问题全部关闭、回归任务全部结束，测试任务才算完成
 def loose_ends(j, rows=None, jobs=None):
     """测试任务还没闭环的项：本任务发现的问题（每个用例取最新结论）状态不是 回归通过已关闭 / 不是问题 / 重复，
-    以及挂在本任务下还没结束的回归任务。返回 [{kind: issue|regress_job, ...}]。"""
+    还没人工补测的「待补测」结论（只测了一部分），以及挂在本任务下还没结束的回归任务。返回 [{kind: issue|uncovered|regress_job, ...}]。"""
     if j.get("kind") not in TESTLIKE:
         return []
     out, seen = [], set()
@@ -410,6 +410,9 @@ def loose_ends(j, rows=None, jobs=None):
         if problem and st not in CLOSED_ISSUE:
             out.append({"kind": "issue", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
                         "verdict": r.get("verdict"), "status": st, "status_name": R.ISSUE_STATUS.get(st, st), "jira": it.get("jira")})
+        if r.get("uncovered") and not r.get("retest"):
+            out.append({"kind": "uncovered", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
+                        "verdict": r.get("verdict"), "status": "uncovered", "status_name": "待人工补测", "uncovered": r.get("uncovered")})
     for x in jobs if jobs is not None else list_jobs(j["project"], None, 1000):
         if x.get("parent_job") == j["id"] and x.get("kind") == "regress" and x.get("status") in ACTIVE:
             out.append({"kind": "regress_job", "id": x["id"], "title": x.get("title"), "status": x["status"], "status_name": STATUS.get(x["status"])})
@@ -417,7 +420,7 @@ def loose_ends(j, rows=None, jobs=None):
 
 
 def settle(project=None):
-    """「待回归闭环」的测试任务：没闭环项了就转「已完成」。返回转完成的任务 id。"""
+    """「待闭环」的测试任务：没闭环项了就转「已完成」。返回转完成的任务 id。"""
     waiting = [x for x in list_jobs(project, None, 1000) if x.get("status") == "waiting"]
     if not waiting:
         return []
@@ -430,14 +433,14 @@ def settle(project=None):
             if j["status"] != "waiting":
                 continue
             j["status"] = "done"
-            j["events"].append({"t": time.time(), "what": "问题全部回归闭环，任务完成"})
+            j["events"].append({"t": time.time(), "what": "问题全部回归闭环、待补测全部补测完，任务完成"})
             _save(j)
         done.append(j["id"])
     return done
 
 
 def recheck_done(project=None, by="闭环规则复核"):
-    """闭环规则上线前就收尾的测试任务：还有没闭环的项就改回「待回归闭环」。返回改回的任务 id。"""
+    """闭环规则上线前就收尾的测试任务：还有没闭环的项就改回「待闭环」。返回改回的任务 id。"""
     rows, jobs, out = R.ledger(), list_jobs(None, None, 1000), []
     for x in list_jobs(project, None, 1000):
         if x.get("kind") not in TESTLIKE or x.get("status") != "done":
@@ -450,14 +453,14 @@ def recheck_done(project=None, by="闭环规则复核"):
             if j["status"] != "done":
                 continue
             j["status"] = "waiting"
-            j["events"].append({"t": time.time(), "what": f"{by}：还有 {len(loose)} 项没回归闭环，改回「待回归闭环」", "by": by})
+            j["events"].append({"t": time.time(), "what": f"{by}：还有 {len(loose)} 项没闭环，改回「待闭环」", "by": by})
             _save(j)
         out.append({"id": x["id"], "title": x.get("title"), "loose": len(loose)})
     return out
 
 
 def version_open(project, version):
-    """版本里还没闭环的测试：执行中 / 排队的测试或回归任务、待回归闭环的测试任务（带未闭环项）。"""
+    """版本里还没闭环的测试：执行中 / 排队的测试或回归任务、待闭环的测试任务（带未闭环项）。"""
     out = []
     for x in list_jobs(project, version, 1000):
         if x.get("kind") in ("test", "custom", "regress") and x.get("status") in ACTIVE:

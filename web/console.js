@@ -633,21 +633,23 @@ function jcRows(r){
     return {key: k, feature: it.feature, id: it.id, title: it.title || x?.title || it.id, verdict: x?.verdict || d?.verdict || "", t: x?.t || d?.t, x,
       manual: (it.manual || []).map(m => m.label), dry: d && (d.issues || d.fixed) ? d : null}; });
 }
-// 用例表筛选分两组：「结论」看这次测出了什么；「问题处理」看问题处理到哪一步（没闭环 = 未提单 + 已提单 + 待回归 + 重开）
+// 用例表筛选分两组：「结论」看这次测出了什么；「问题处理」看问题处理到哪一步（没闭环 = 未提单 + 已提单 + 待回归 + 重开 + 待补测）
+// 待补测（只测了一部分、还没人工补测）从各结论里单列出来，不算通过；QA 补测完才回到原结论 / 闭环
+const jcUncOpen = c => !!(c.x?.uncovered && !c.x?.retest);
 const JC_CLOSED = ["verified", "closed", "invalid", "dup"];
 const JCF = [["all", "全部", () => true, "verdict"], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict), "verdict"],
-  ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v, "verdict"]), ["todo", "待测", c => !c.verdict, "verdict"],
+  ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v && !jcUncOpen(c), "verdict"]), ["todo", "待测", c => !c.verdict, "verdict"],
   ["manual", "转人工", c => (c.manual || []).length || (c.x?.manual_needs || []).length, "verdict"],
-  ["uncovered", "待补测", c => !!c.x?.uncovered, "verdict"],
-  ["unclosed", "没闭环", c => JC.loose?.has(c.key), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
+  ["uncovered", "待补测", jcUncOpen, "verdict"],
+  ["unclosed", "没闭环", c => JC.loose?.has(c.key) || jcUncOpen(c), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
   ["filed", "已提单待修", c => JC.loose?.has(c.key) && !!c.x?.issue?.jira && !["fixed", "reopened"].includes(c.x?.issue?.status), "issue"],
   ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed", "issue"], ["reopened", "回归未通过", c => c.x?.issue?.status === "reopened", "issue"],
-  ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"]];
+  ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"], ["retested", "已人工补测", c => !!c.x?.retest, "issue"]];
 function jobCasesCard(r){
   const j = r.job, p = j.progress, rows = jcRows(r), test = ["test", "custom"].includes(j.kind), kids = r.children || [];
   // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
   JC.loose = new Set((r.loose_ends || []).filter(x => x.kind === "issue").map(x => `${x.feature}/${x.id}`));
-  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && JC.loose.size ? "unclosed" : "all", cap: "", open: new Set(), det: {}, sel: new Map(), cx: new Set()});
+  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && (JC.loose.size || rows.some(jcUncOpen)) ? "unclosed" : "all", rtEdit: new Set(), cap: "", open: new Set(), det: {}, sel: new Map(), cx: new Set()});
   JC.r = r;
   const fileable = test ? rows.filter(jcFileable) : [];
   for(const u of [...JC.sel.keys()]) if(!fileable.some(c => c.x.uid === u)) JC.sel.delete(u);   // 已提单 / 不在了的去掉
@@ -660,19 +662,20 @@ function jobCasesCard(r){
   return `<div class="card" id="jobCases" style="margin-bottom:12px"><h2>${j.kind === "custom" ? `检查项 ${p.done}<span class="hint">　AI 按测试目标自己拆的，记一条多一条</span>` : `测试用例 ${p.done} / ${p.total}`}<span class="sp"></span>
       ${test ? `${r.jira ? `<button onclick="jiraSync(${jsq(j.project)})" title="查 Jira 状态，已解决的变成待回归；回写已有的回归结论">同步 Jira</button>` : `<a class="hint" href="#settings/jira">配置 Jira 对接 →</a>`}
       <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button>` : ""}</h2>
-    ${stackBar(p.counts, p.total, 10)}
+    ${(() => { const cs = {...p.counts}, unc = rows.filter(jcUncOpen); unc.forEach(c => { if(cs[c.verdict]) cs[c.verdict]--; });
+      return stackBar(cs, p.total, 10, unc.length ? [{n: unc.length, bg: UNC_BG, title: `待补测 ${unc.length}：只测了一部分，还没人工补测，不算通过`}] : []); })()}
     <div class="row" style="margin:10px 0 6px;flex-wrap:wrap;row-gap:6px">${[["verdict", "结论"], ["issue", "问题处理"]].map(([g, gl]) => { const ts = tabs.filter(t => t[3] === g);
         return ts.length ? `<span class="hint">${gl}</span><span class="seg">${ts.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>` : ""; }).join("")}
       ${kids.length ? `<span class="hint">回归任务：${kids.map(k => `<a href="#job/${encodeURIComponent(k.id)}">${esc(k.title)}</a>（${["queued","running"].includes(k.status) ? `<b style="color:var(--warn)">${esc(JSTAT[k.status][0])}，没闭环</b>` : esc((JSTAT[k.status] || [k.status])[0])}）`).join("　")}</span>` : ""}</div>
-    ${caps.length ? `<div class="row" style="margin:0 0 8px;flex-wrap:wrap;row-gap:6px"><span class="hint">按缺的能力</span><span class="seg">${[{label: "", n: rows.filter(c => c.x?.uncovered).length}, ...caps].map(c => `<button class="${JC.cap === c.label ? "on" : ""}" title="${esc(c.fix ? "补上这个能力就能自动测：" + c.fix : "")}" onclick="JC.cap=${jsq(c.label)};jcRender()">${esc(c.label || "全部")} ${c.n}</button>`).join("")}</span>
-      <span class="hint">这些用例的结论只代表测到的部分，没测到的部分工具和桥做不到，要人工补测</span></div>` : ""}
+    ${caps.length ? `<div class="row" style="margin:0 0 8px;flex-wrap:wrap;row-gap:6px"><span class="hint">按缺的能力</span><span class="seg">${[{label: "", n: rows.filter(jcUncOpen).length}, ...caps].map(c => `<button class="${JC.cap === c.label ? "on" : ""}" title="${esc(c.fix ? "补上这个能力就能自动测：" + c.fix : "")}" onclick="JC.cap=${jsq(c.label)};jcRender()">${esc(c.label || "全部")} ${c.n}</button>`).join("")}</span>
+      <span class="hint">只测了一部分，不算通过、任务也不算闭环；展开一条按说明手测后记「补测通过 / 未通过」</span></div>` : ""}
     ${fileable.length ? jcMergeBar(shown) : ""}
     ${shown.length ? `<table><tr>${fileable.length ? `<th style="width:28px"></th>` : ""}<th>用例</th><th>结论</th>${test ? "<th>归属</th><th>问题处理</th>" : ""}<th>时间</th><th></th></tr>${shown.map(c => jcRow(c, test, j, fileable.length > 0)).join("")}</table>` : `<div class="hint">没有这一类的用例</div>`}</div>`;
 }
 // 待补测按缺的能力分类（后端按能力表归好大类）：[{label, fix, n}]，多的在前
 function jcUncCaps(rows){
   const m = new Map();
-  rows.forEach(c => (c.x?.uncovered ? c.x.uncovered_caps || [] : []).forEach(u => { const o = m.get(u.label) || {...u, n: 0}; o.n++; m.set(u.label, o); }));
+  rows.forEach(c => (jcUncOpen(c) ? c.x.uncovered_caps || [] : []).forEach(u => { const o = m.get(u.label) || {...u, n: 0}; o.n++; m.set(u.label, o); }));
   return [...m.values()].sort((a, b) => b.n - a.n);
 }
 // 合并提 Jira：勾选多个还没提单的问题合成一张单；只有问题归属相同的才能合并（先勾的定归属，归属不同的勾选框置灰）
@@ -699,8 +702,9 @@ function jcRow(c, test, j, selCol){
   const x = c.x, it = x?.issue || {}, last = (it.regress || []).slice(-1)[0], open = x && JC.open.has(x.uid), cols = (test ? 6 : 4) + (selCol ? 1 : 0);
   const role = jcSelRole(), canSel = test && jcFileable(c), clash = canSel && role && x.role !== role && !JC.sel.has(x.uid);
   const selTd = selCol ? `<td onclick="event.stopPropagation()">${canSel ? `<input type="checkbox" ${JC.sel.has(x.uid) ? "checked" : ""} ${clash ? `disabled title="归属是${esc(ROLE[x.role] || x.role)}，和已选的（${esc(ROLE[role] || role)}）不同，不能合并到同一张单"` : ""} onchange="jcSel(${jsq(x.uid)}, ${jsq(x.role || "dev")}, this.checked)">` : ""}</td>` : "";
-  return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div>${manualPill(c.manual?.length ? c.manual : c.x?.manual_needs)}${c.x?.uncovered ? jcUncPill(c.x) : ""}${c.dry ? `<div class="hint wrapcell">${(c.dry.issues || []).map(i => "卡在：" + esc(i)).concat((c.dry.fixed || []).map(i => "已修：" + esc(i))).join("；")}</div>` : ""}</td>
-    <td style="white-space:nowrap">${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${x?.uncovered ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测：${esc(x.uncovered)}">待补测</span></div>` : ""}</td>
+  return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div>${manualPill(c.manual?.length ? c.manual : c.x?.manual_needs)}${jcUncOpen(c) ? jcUncPill(c.x) : ""}${c.dry ? `<div class="hint wrapcell">${(c.dry.issues || []).map(i => "卡在：" + esc(i)).concat((c.dry.fixed || []).map(i => "已修：" + esc(i))).join("；")}</div>` : ""}</td>
+    <td style="white-space:nowrap">${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${jcUncOpen(c) ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测，补测前不算通过：${esc(x.uncovered)}">待补测</span></div>`
+      : x?.retest ? `<div style="margin-top:5px"><span class="pill ${x.retest.verdict === "pass" ? "ok" : "bad"}" style="font-size:11px" title="${esc((x.retest.by || "") + " " + fmtT(x.retest.t) + (x.retest.note ? "：" + x.retest.note : ""))}">${x.retest.verdict === "pass" ? "已补测通过" : "补测未通过"}</span></div>` : ""}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
       <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>${jcMergedPill(x)}` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
@@ -789,7 +793,8 @@ function jcDetail(uid, test, inDrawer){
   const clues = [...(cx.impl_notes || []).map(x => [fmt(x), false]), ...(cx.inconsistencies || []).map(x => [fmt(x), true])];
   return `<div class="cd">
     ${r.uncovered ? `<div class="cd-unc"><span class="pill warn" style="font-size:11px">待补测${unc.length ? "：" + esc(unc.map(u => u.label).join("、")) : ""}</span> ${esc(r.uncovered)}
-      <div class="hint">结论只代表测到的部分；没测到的部分自动化工具和桥做不到，要人工补测${unc.filter(u => u.fix).length ? "。补能力的办法：" + esc(unc.filter(u => u.fix).map(u => `${u.label} → ${u.fix}`).join("；")) : ""}</div></div>` : ""}
+      <div class="hint">结论只代表测到的部分；没测到的部分自动化工具和桥做不到，要人工补测，补测前不算通过、任务不算闭环${unc.filter(u => u.fix && u.fix !== "人工").length ? "。补能力的办法：" + esc(unc.filter(u => u.fix && u.fix !== "人工").map(u => `${u.label} → ${u.fix}`).join("；")) : ""}</div>
+      ${jcRetestHtml(uid, r)}</div>` : ""}
     ${expect || r.actual ? `<div class="cd-cmp">
       <div><div class="cd-lab">期望</div><div class="cd-box exp">${expect ? esc(expect) : '<span class="hint">—</span>'}</div></div>
       <div><div class="cd-lab">实际 ${r.verdict ? vpill(r.verdict) : ""}</div><div class="cd-box ${vk}">${r.actual ? esc(r.actual) : '<span class="hint">—</span>'}</div></div></div>` : ""}
@@ -807,6 +812,25 @@ function jcDetail(uid, test, inDrawer){
     ${test && (r.issue || it.jira) ? `<div class="row" style="margin:0">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)}, undefined, ${inDrawer ? "{push:true}" : "undefined"})">提 Jira</button>` : ""}${r.issue ? `<button onclick="jcEditIssue(${jsq(uid)}, ${!!inDrawer})">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${jiraA(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}
   </div>`;
 }
+// 人工补测：QA 照「没测到的部分」手测后记结论。通过 → 这条闭环；未通过（要写看到了什么）→ 结论按失败算，走提 Jira / 回归
+function jcRetestHtml(uid, r){
+  const rt = r.retest;
+  if(rt && !JC.rtEdit?.has(uid)) return `<div class="row" style="margin:8px 0 0;gap:8px"><span class="pill ${rt.verdict === "pass" ? "ok" : "bad"}">${rt.verdict === "pass" ? "已补测通过" : "补测未通过"}</span>
+    <span class="hint">${esc(rt.by || "")} · ${fmtT(rt.t)}${r.ai_verdict ? `（AI 原结论「${esc(VERD[r.ai_verdict]?.[0] || r.ai_verdict)}」，现按失败算）` : ""}</span>${rt.note ? `<span style="white-space:pre-wrap">${esc(rt.note)}</span>` : ""}
+    <a href="javascript:void 0" onclick="event.stopPropagation();jcRtEdit(${jsq(uid)}, true, this)">改补测结论</a></div>`;
+  return `<div class="cd-rt" style="margin-top:8px" onclick="event.stopPropagation()"><textarea rows="2" style="width:100%;box-sizing:border-box" placeholder="补测看到了什么（未通过必填，通过可不填）" oninput="(JC.rtNote||(JC.rtNote={}))[${esc(JSON.stringify(uid))}]=this.value">${esc(JC.rtNote?.[uid] || rt?.note || "")}</textarea>
+    <div class="row" style="margin:6px 0 0"><button class="primary" onclick="jcRetest(${jsq(uid)}, 'pass', this)">补测通过</button><button onclick="jcRetest(${jsq(uid)}, 'fail', this)">补测未通过</button>
+    ${rt ? `<button onclick="jcRtEdit(${jsq(uid)}, false, this)">取消</button>` : ""}<span class="hint">未通过的会按「失败」进问题处理，可提 Jira</span></div></div>`;
+}
+async function jcRetest(uid, verdict, btn){
+  const note = btn.closest(".cd-rt").querySelector("textarea").value.trim();
+  if(verdict === "fail" && !note) return toast("补测未通过要写清看到了什么", "bad");
+  const r = await POST("/api/ledger/retest", {uid, verdict, note, project: JC.r?.job?.project}); if(!r.ok) return;
+  JC.rtEdit?.delete(uid); if(JC.rtNote) delete JC.rtNote[uid]; delete JC.det[uid];
+  toast(verdict === "pass" ? "已记补测通过，这条闭环了" + ((r.settled || []).length ? "；任务没闭环项了，转「已完成」" : "") : "已记补测未通过，这条按失败进问题处理", verdict === "pass" ? "ok" : "", 6000);
+  if(btn.closest("#drawer")){ await route(); jcOpen(uid); } else route();
+}
+function jcRtEdit(uid, on, el){ JC.rtEdit[on ? "add" : "delete"](uid); jcRender(); if(el.closest("#drawer")) jcOpen(uid); }
 // 一条实现线索：「标题——需求：…；配置：…；代码：…」拆成标题 + 分来源逐行；Python dict 形式的 {'value': X, 'ref': Y} 收成「X（Y）」
 const CLUE_SRC = "需求|配置|代码|文档|实现|工单|原作|设计";
 function cdClue(t, inc){
@@ -1471,7 +1495,7 @@ function briefPill(q){
   return `<span class="pill ${sk}">${esc(sl)}</span>`;
 }
 const JORPH = ["AI 已断开","bad"];   // 状态还是执行中 / 待领取，但执行它的 AI 进程已退出
-const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], waiting:["待回归闭环","warn"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
+const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], waiting:["待闭环","warn"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
 const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: "", _builtVer: "", _devSig: "", platform: (() => { try { return localStorage.getItem("dq.vtPlatform") || ""; } catch(e){ return ""; } })()};
 const PLAT = {android: "Android", ios: "iOS"};
 // 分平台查看：同一版本在 Android / iOS 分别测；选了平台后进度、最近结论、报告只算该平台，新建的测试任务也限定在该平台的设备上
@@ -2284,7 +2308,7 @@ function renderJobs(){
   const tests = js.filter(j => RUNK.includes(j.kind)), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
   $("#jlKpis").innerHTML = [["任务", js.length, `执行测试 ${tests.length} · 生成情报 ${js.length - tests.length}`],
     ["进行中", n("running") + n("queued") + orph, `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}${orph ? ` · <span style="color:var(--bad)">AI 已断开 ${orph}</span>` : ""}`],
-    ["已完成", n("done"), `待回归闭环 ${n("waiting")} · 取消 ${n("cancelled")} · 失败 ${n("failed")}`],
+    ["已完成", n("done"), `待闭环 ${n("waiting")} · 取消 ${n("cancelled")} · 失败 ${n("failed")}`],
     ["用例覆盖", `${done} / ${tot}`, "已出结论的用例 / 任务里的用例"]]
     .map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
   if(!js.length){ $("#jlBody").innerHTML = `<div class="card"><div class="empty">${all.length ? "没有符合条件的任务" : "还没有测试任务。到「版本测试」里选好需求 / 用例后点「开始测试」。"}</div></div>`; return; }
@@ -2310,7 +2334,7 @@ function jlVersionGroups(p, g){
   const vs = {}; g.forEach(j => (vs[j.version || ""] = vs[j.version || ""] || []).push(j));
   return Object.keys(vs).sort((a, b) => !a ? 1 : !b ? -1 : vcmp(b, a)).map(v => { const list = vs[v];
     const act = list.filter(j => ["queued","running"].includes(j.status)).length, wait = list.filter(j => j.status === "waiting").length;
-    return `<div class="row" style="margin:14px 0 4px;gap:10px"><b style="font-size:14px">${v ? esc(v) : "未关联版本"}</b><span class="hint">${list.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}${wait ? ` · <span style="color:var(--warn)">待回归闭环 ${wait}</span>` : ""}</span>
+    return `<div class="row" style="margin:14px 0 4px;gap:10px"><b style="font-size:14px">${v ? esc(v) : "未关联版本"}</b><span class="hint">${list.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}${wait ? ` · <span style="color:var(--warn)">待闭环 ${wait}</span>` : ""}</span>
         ${v ? `<a class="hint" href="#versions/${encodeURIComponent(p)}/${encodeURIComponent(v)}">版本页 →</a>` : ""}</div>
       <div class="tblscroll"><table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, false, child)).join("")}</table></div>`; }).join("");
 }

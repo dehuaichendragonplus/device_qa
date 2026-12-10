@@ -1092,7 +1092,7 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                     out["jira"] = f"回写 Jira 失败：{e}（控制台会重试）"
                 out["settled"] = J.settle(j["project"])   # 父测试任务问题全部闭环了就转「已完成」
             if j["status"] == "waiting":
-                out["note"] = "执行完了，但还有问题没回归闭环，任务转「待回归闭环」：问题全部关闭后自动转「已完成」，不用再调 finish"
+                out["note"] = "执行完了，但还有问题没回归闭环或待补测没人工补测，任务转「待闭环」：问题全部关闭、待补测全部补测完后自动转「已完成」，不用再调 finish"
                 out["loose_ends"] = J.loose_ends(j)
             return out
     except (J.JobError, FileNotFoundError, ValueError) as e:

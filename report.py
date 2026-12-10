@@ -17,6 +17,12 @@ ORDER = ("fail", "mismatch", "blocked", "observe", "skip", "pass")
 JUDGED = ("pass", "fail", "mismatch")
 
 
+def _retest_cell(rt):
+    if not rt:
+        return "**未补测**"
+    return R.RETEST_VERDICTS.get(rt.get("verdict"), rt.get("verdict")) + (f"：{_cell(rt.get('note'), 200)}" if rt.get("note") else "")
+
+
 def _cell(v, n=160):
     if v is None:
         return ""
@@ -142,6 +148,10 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
              "| 回归后 | " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"] if d["regressed"] else
             ["| " + " | ".join(str(c.get(v, 0)) for v in ORDER) + f" | {'%.1f%%' % (rate * 100) if rate is not None else '—'} |"]), "",
           "> 通过率 = 通过 /（通过 + 失败 + 不一致）；观察、受阻、跳过不计入。不一致 = 需求、配置、表现对不上，交策划确认，不判谁对。", ""]
+    open_unc = [r for r in latest if r.get("uncovered") and not r.get("retest")]
+    if open_unc:
+        L += [f"> ⚠ 上表的结论里有 {len(open_unc)} 条「待补测」（只测了一部分，还没人工补测），其中按通过算的 "
+              f"{sum(r.get('verdict') == 'pass' for r in open_unc)} 条不代表完整通过，见「待补测」一节。", ""]
     plats = sorted({(r.get("platform") or "").lower() for r in d["all"] if r.get("platform")})
     if not d["platform"] and len(plats) > 1:   # 同一版本在 Android / iOS 分别测：分平台列一遍（各平台每个用例取该平台最新结论）
         L += ["**分平台：**", "", "| 平台 | 已有结论 | " + " | ".join(VNAME[v] for v in ORDER) + " | 通过率 |", "|---|---|" + "---|" * (len(ORDER) + 1)]
@@ -181,10 +191,10 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
         L += ["无失败、不一致或受阻的用例。", ""]
     partial = [r for r in latest if r.get("uncovered")]
     if partial:
-        L += ["## 待补测（用例只测了一部分）", "", "| 需求 | 用例 | 结论 | 没测到的部分 | 会话 |", "|---|---|---|---|---|"]
+        L += ["## 待补测（用例只测了一部分）", "", "| 需求 | 用例 | 结论 | 没测到的部分 | 人工补测 | 会话 |", "|---|---|---|---|---|---|"]
         for r in sorted(partial, key=lambda r: (r.get("feature") or "", r.get("id") or "")):
             L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {VNAME.get(r.get('verdict'), r.get('verdict'))} | "
-                     f"{_cell(r.get('uncovered'), 400)} | `{r.get('session_id')}` |")
+                     f"{_cell(r.get('uncovered'), 400)} | {_retest_cell(r.get('retest'))} | `{r.get('session_id')}` |")
         L += ["", "> 结论只代表测到的那部分；没测到的部分要另外安排补测。", ""]
     manual = [r for r in latest if r.get("manual_needs")]
     if manual:   # 缺测试能力、开测前就转人工的用例：不是缺陷也不是环境故障，交 QA 手测
