@@ -15,7 +15,7 @@ kind="confirm"（回写策划答复：策划在 Jira 或飞书 / 微信里对「
 不需要设备，note 里放 QA 粘贴的答复原文）。
 kind="finalize"（定稿：需求情报的待确认项全部解决后，按确认 / 原作核实 / 定夺结果把期望和测试用例写成最终版，stage 改 final）。
   定稿不用人点：待确认清零（回写答复、以实现为准、情报任务收尾、控制台打开版本页）时 auto_finalize 处理——
-  没有要改写的（finalize_needs 为空：没改过值、定夺都是以代码 / 配置为准且有用例引用）直接标 final，不建任务；
+  没有要改写的（finalize_needs 为空：没改过值、没有「以需求为准」的定夺、「其他」定夺没有用例引用）直接标 final，不建任务；
   有要改写的才建定稿任务，配了 AI 启动命令就直接拉起。
 生成情报分两段：kind=brief 先写草稿（stage=draft）并汇报待确认项（移植功能先回原作核实）；待确认清零后 kind=finalize 出最终版。
 草稿阶段也能建执行测试任务：有依据（配置表 / 原作 / 实现基线 / 已确认）的用例照常判结论，只有期望挂在待确认项上的用例标 pending_on、先记观察，
@@ -397,9 +397,10 @@ def finish(job_id, summary="", status="done"):
 
 def finalize_needs(b):
     """定稿要 AI 改写什么（load_feature 的结果）→ 原因列表；空 = 草稿就是最终版，直接标定稿，不用建任务。
-    要改写的只有：策划改过值的字段（previous_value）；定夺成「其他说法」的阻塞类不一致（要按定夺改用例）；
-    定夺了、但没有用例用 from_resolution 引用的阻塞类不一致（可能要补用例）。
-    确认了原值的字段、被用例引用的「以代码 / 配置为准」定夺，用例判据已自动升级，不用改写。"""
+    要改写的只有：策划改过值的字段（previous_value）；定夺「以需求为准」的阻塞类不一致（照配置 / 代码写的用例要改成按需求期望）；
+    定夺「其他」、且有用例用 from_resolution 引用的（期望要按定夺说明落成具体判据）。
+    确认了原值的字段、「以代码 / 配置为准」的定夺（用例本来就读配置表 / 实现，或经 from_resolution 自动升级）、
+    没有用例引用的「其他」定夺（比如答复「不存在这个问题」），都不用改写。"""
     raw = P._read_json(b["path"]) if b.get("path") else {}
     out = [f"字段 {k} 策划改过值" for k, v in raw.items() if isinstance(v, dict) and "previous_value" in v]
     refs = {str(tp["expect"].get("from_resolution")) for tp in raw.get("test_points") or []
@@ -407,11 +408,11 @@ def finalize_needs(b):
     for x in raw.get("inconsistencies") or []:
         if not isinstance(x, dict) or x.get("kind", "conflict") not in P.BLOCKING_KINDS or not isinstance(x.get("resolution"), dict):
             continue
-        item = str(x.get("item"))
-        if x["resolution"].get("choice") not in ("code", "config"):
-            out.append(f"不一致「{item}」定夺为其他说法，要按定夺改用例")
-        elif item not in refs:
-            out.append(f"不一致「{item}」已定夺，但没有用例引用")
+        item, choice = str(x.get("item")), x["resolution"].get("choice")
+        if choice == "requirement":
+            out.append(f"不一致「{item}」定夺以需求为准，照配置 / 代码写的用例要改")
+        elif choice not in ("code", "config") and item in refs:
+            out.append(f"不一致「{item}」定夺为其他说法，引用它的用例要按定夺改写期望")
     return out
 
 
@@ -443,12 +444,14 @@ def auto_finalize(project, version, by="自动"):
                 continue
             if (b.get("source") or {}).get("kind") != "version" or b.get("stage") != "draft" or P.open_items(b):
                 continue
-            mt = os.path.getmtime(b["path"]) if b.get("path") and os.path.exists(b["path"]) else 0
-            if any(x.get("status") in ACTIVE or (x.get("created") or 0) >= mt
-                   for x in past if name in {it.get("feature") for it in x.get("items") or []}):
+            mine = [x for x in past if name in {it.get("feature") for it in x.get("items") or []}]
+            if any(x.get("status") in ACTIVE for x in mine):   # AI 正在定稿，不插手
                 continue
-            if not finalize_needs(b):   # 没有要改写的：直接定稿，不建任务
+            if not finalize_needs(b):   # 没有要改写的：直接定稿，不建任务（以前建过 / 取消过定稿任务也一样）
                 stamp_final(b, f"{by}（待确认清零、无需改写用例，自动定稿）")
+                continue
+            mt = os.path.getmtime(b["path"]) if b.get("path") and os.path.exists(b["path"]) else 0
+            if any((x.get("created") or 0) >= mt for x in mine):   # 情报改过之后跑过（失败 / 取消）的不自动重试
                 continue
             feats.append(name)
         if not feats:
@@ -769,7 +772,7 @@ def _finalize_instructions(j):
     return [f"这是「定稿情报与用例」任务：项目 {j['project']} 版本 {j.get('version')}。这些需求的待确认项已经全部解决（字段有 confirmed_by / 原作核实 source=port / 实现基线 source=impl，"
             "不一致有 resolution），按最终结论把情报和测试用例写成最终版。不需要设备。",
             f"先读 skill 目录 {os.path.join(HERE, 'skills', 'feature-brief-draft')} 的 schema.md 和 version-intel-workflow.md §5「定稿」。",
-            "items[].rewrite 列了每个需求为什么要改写（改过值的字段 / 定夺成其他说法 / 定夺了没有用例引用），先处理这些；为空的是人手动要求重新定稿，按下面全部检查一遍。",
+            "items[].rewrite 列了每个需求为什么要改写（改过值的字段 / 以需求为准的定夺 / 被用例引用的「其他」定夺），先处理这些；为空的是人手动要求重新定稿，按下面全部检查一遍。",
             "逐个需求（groups[].write_to）：读当前情报（feature_brief(project, 需求, version)），"
             "1) 策划改过值的字段（有 previous_value）和定夺了的不一致（resolution.choice / note），对应的用例按最终期望重写 expect、steps、observe；"
             "定夺结论是「以配置 / 代码为准」的，期望取那一方并写明出处；需要改配置 / 代码才对得上的，用例照最终期望写，等修好后测；"

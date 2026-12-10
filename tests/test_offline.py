@@ -2121,6 +2121,22 @@ class TestControlRoom(unittest.TestCase):
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
+    def test_finalize_needs(self):
+        """自动定稿判据：以代码 / 配置为准的定夺、没用例引用的「其他」定夺不用改写；改过值、以需求为准、被引用的「其他」定夺要 AI 改写。"""
+        import jobs as J
+        p = os.path.join(TMP, "finalize_needs.json")
+        def needs(raw):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(raw, f, ensure_ascii=False)
+            return J.finalize_needs({"path": p})
+        c = lambda item, choice: {"kind": "conflict", "item": item, "resolution": {"choice": choice, "by": "x"}}
+        tp = lambda item: {"id": "t", "expect": {"from_resolution": item}}
+        self.assertEqual(needs({"inconsistencies": [c("A", "config"), c("B", "code"), c("C", "other")],
+                                "test_points": [{"id": "t", "expect": {"from_config": {"table": "x"}}}]}), [])
+        self.assertEqual(len(needs({"inconsistencies": [c("A", "requirement")]})), 1)
+        self.assertEqual(len(needs({"inconsistencies": [c("C", "other")], "test_points": [tp("C")]})), 1)
+        self.assertEqual(needs({"rules": {"value": 1, "previous_value": 2}}), ["字段 rules 策划改过值"])
+
     def test_less_confirm_dryrun_manual(self):
         """确认减负 + 干跑校准：不一致默认结论不阻塞可否决；确认沿用上一版；钱和奖励对照表一次签；缺能力的用例进人工清单；干跑结果写回用例。"""
         import shutil as sh
