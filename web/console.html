@@ -251,6 +251,25 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:5px 14px;font-size:13px}
 .kv>div{min-width:0;overflow-wrap:anywhere}
 .kv>div:nth-child(odd){color:var(--muted)}
+/* 用例详情（测试任务展开 / 侧栏）：期望 vs 实际并排对照，元信息紧凑网格，步骤与探针分栏，实现线索折叠 */
+.cd{display:flex;flex-direction:column;gap:12px;padding:6px 2px;font-size:13px}
+.cd-lab{font-size:11.5px;color:var(--muted);font-weight:500;margin-bottom:4px;display:flex;align-items:center;gap:6px}
+.cd-cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
+.cd-box{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--line);border-radius:var(--radius-sm);padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.cd-box.ok{border-left-color:var(--ok)}.cd-box.bad{border-left-color:var(--bad)}.cd-box.warn{border-left-color:var(--warn)}.cd-box.exp{border-left-color:var(--accent)}
+.cd-unc{background:var(--warn-weak);border-radius:var(--radius-sm);padding:8px 12px;line-height:1.6;overflow-wrap:anywhere}
+.cd-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 18px}
+.cd-meta>div{min-width:0;overflow-wrap:anywhere;line-height:1.5}
+.cd-meta .cd-lab{margin-bottom:1px}
+.cd-note{border-left:3px solid var(--line);padding:2px 0 2px 10px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;color:var(--text2)}
+.cd-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px 18px}
+.cd-cols ol{margin:0;padding-left:20px;line-height:1.7}
+.cd-clues>summary{cursor:pointer;font-size:12px;color:var(--muted);font-weight:500;list-style:none}
+.cd-clues>summary::before{content:"▸ ";}.cd-clues[open]>summary::before{content:"▾ ";}
+.cd-clue{background:var(--panel);border:1px solid var(--line2);border-radius:var(--radius-sm);padding:8px 12px;margin-top:8px;font-size:12.5px;line-height:1.6;overflow-wrap:anywhere}
+.cd-clue .t{font-weight:600;margin-bottom:3px;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.cd-clue .seg{display:grid;grid-template-columns:3em 1fr;gap:6px;margin-top:2px}
+.cd-clue .seg>b{color:var(--muted);font-weight:500}
 
 /* KPI 指标卡 */
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:14px}

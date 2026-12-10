@@ -938,7 +938,20 @@ def job_issues(j):
         out.append({"uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"), "verdict": r.get("verdict"),
                     "role": it.get("role") or r.get("owner_role"), "owner_reason": r.get("owner_reason"), "issue": it,
                     "problem": r.get("verdict") in R.PROBLEM_VERDICTS or bool(it.get("jira")), "t": r.get("t"),
-                    "regress_jobs": rj.get(r["uid"], [])})
+                    "regress_jobs": rj.get(r["uid"], []), "manual_needs": r.get("manual_needs") or [],
+                    "uncovered": r.get("uncovered"), "uncovered_needs": r.get("uncovered_needs") or [],
+                    "uncovered_caps": _uncovered_caps(r) if r.get("uncovered") else []})
+    return out
+
+
+def _uncovered_caps(r):
+    """待补测缺的能力归类：标签可能带参数后缀（如「只能人工（看动画）」），按能力表的标签前缀归到能力大类，带补能力的办法。"""
+    out = []
+    for lab in r.get("uncovered_needs") or [""]:
+        c = max((c for c in J.CAP.CAPS.values() if lab and lab.startswith(c["label"])), key=lambda c: len(c["label"]), default=None)
+        x = {"label": c["label"], "fix": c["fix"]} if c else {"label": "未注明缺的能力" if not lab else lab, "fix": ""}
+        if x not in out:
+            out.append(x)
     return out
 
 
