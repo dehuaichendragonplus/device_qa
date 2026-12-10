@@ -870,11 +870,14 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         if un:
             job_item = dict(job_item, manual=un)
         ran = verdict in ("pass", "fail", "mismatch", "observe")
+        if not un and verdict in ("blocked", "skip") and job_item.get("manual"):   # 开测前就判了转人工的用例：没走，不是走不通
+            un = job_item["manual"]
         if ran or un or fixed or verdict == "blocked":
             import dryrun as DR
             try:
                 calib = DR.apply(job["project"], job["version"],
-                                 [{"feature": feature, "id": rec["id"], "ok": ran, "needs": [x["need"] for x in un], "fixed": fixed, "keep_fixed": True,
+                                 [{"feature": feature, "id": rec["id"], "ok": ran, "manual": bool(un) and not ran,   # 缺能力转人工 ≠ 走不通
+                                   "needs": [x["need"] for x in un if x.get("need")], "fixed": fixed, "keep_fixed": True,
                                    "issues": [] if ran or un else [f"{note or actual or '受阻'}"[:300]]}],
                                  job=job_id, conn=job.get("conn"), app=(getattr(s, "app_version", None) or {}).get("name"))
             except Exception as e:  # noqa: BLE001  回写标记失败不影响记结论

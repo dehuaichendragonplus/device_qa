@@ -2,6 +2,7 @@
 
 结果不进台账，写在用例自己身上（情报文件 test_points[].dryrun）：
     "dryrun": {"ok": true, "at": "2026-12-10", "job": "j…", "conn": "adb", "app": "1.0.8", "issues": ["…"], "fixed": ["…"]}
+缺测试能力、按这次的连接方式只能转人工的用例记 {"manual": true, …}（不写 ok）：没走，不等于走不通；换个连接方式（如 USB）可能就能测。
 干跑中发现用例需要当前没有的测试能力，把能力名补进用例的 needs（caps.py），以后开测前自动转人工。
 用例的操作信息（steps / setup / observe）之后被改过，标记不会自动失效——重新干跑即可覆盖；控制台按「标记是否存在 + ok」显示。
 """
@@ -27,7 +28,8 @@ def apply(project, version, results, job=None, conn=None, app=None):
         if not isinstance(r, dict) or not r.get("feature") or not r.get("id"):
             skipped.append({"item": r, "reason": "缺 feature / id"})
             continue
-        if not isinstance(r.get("ok"), bool):
+        manual = bool(r.get("manual")) and r.get("ok") is not True
+        if not manual and not isinstance(r.get("ok"), bool):
             skipped.append({"feature": r["feature"], "id": r["id"], "reason": "ok 要写 true / false"})
             continue
         f = r["feature"]
@@ -58,7 +60,7 @@ def apply(project, version, results, job=None, conn=None, app=None):
         old = tp.get("dryrun") if isinstance(tp.get("dryrun"), dict) else {}
         if r.get("keep_fixed") and old.get("fixed") and not r.get("fixed"):   # 正式测试里自动打的标记：别把之前修过什么的记录冲掉
             r = dict(r, fixed=old["fixed"])
-        mark = {"ok": r["ok"], "at": today}
+        mark = {"manual": True, "at": today} if manual else {"ok": r["ok"], "at": today}
         for k, v in (("job", job), ("conn", conn), ("app", app)):
             if v:
                 mark[k] = v
@@ -69,7 +71,7 @@ def apply(project, version, results, job=None, conn=None, app=None):
         tp["dryrun"] = mark
         tps[idx] = tp
         raw["test_points"] = tps
-        done.append({"feature": f, "id": r["id"], "ok": r["ok"], **({"needs": tp["needs"]} if needs else {})})
+        done.append({"feature": f, "id": r["id"], **({"manual": True} if manual else {"ok": r["ok"]}), **({"needs": tp["needs"]} if needs else {})})
     for p, raw in files.items():
         BM._write(p, raw)
     return {"applied": done, "skipped": skipped, "files": sorted(files),
@@ -92,7 +94,7 @@ def progress(j):
         d = (cache[f].get(i) or {}).get("dryrun") or {}
         if d.get("job") != j["id"]:
             continue
-        v = "pass" if d.get("ok") else "blocked"
+        v = "skip" if d.get("manual") else "pass" if d.get("ok") else "blocked"
         done[f"{f}/{i}"] = {"verdict": v, "t": None, "uid": None, "session_id": None, "issues": d.get("issues"), "fixed": d.get("fixed")}
         counts[v] = counts.get(v, 0) + 1
     manual = sum(1 for it in j.get("items") or [] if it.get("manual") and f"{it.get('feature')}/{it.get('id')}" not in done)
@@ -102,10 +104,11 @@ def progress(j):
 
 
 def summary(brief):
-    """一份情报（load_feature 的结果）的干跑概况：{total, ok, failed, never, manual_needs}。"""
+    """一份情报（load_feature 的结果）的干跑概况：{total, ok, failed, manual, never, …}。manual = 缺能力转人工（没走，不算走不通）。"""
     pts = brief.get("test_points") or []
     ok = sum(1 for t in pts if (t.get("dryrun") or {}).get("ok") is True)
-    bad = [t for t in pts if (t.get("dryrun") or {}).get("ok") is False]
-    return {"total": len(pts), "ok": ok, "failed": len(bad), "never": len(pts) - ok - len(bad),
+    man = sum(1 for t in pts if (t.get("dryrun") or {}).get("manual") and (t.get("dryrun") or {}).get("ok") is not True)
+    bad = [t for t in pts if (t.get("dryrun") or {}).get("ok") is False and not (t.get("dryrun") or {}).get("manual")]
+    return {"total": len(pts), "ok": ok, "failed": len(bad), "manual": man, "never": len(pts) - ok - len(bad) - man,
             "with_needs": sum(1 for t in pts if t.get("needs")),
             "failed_points": [{"id": t.get("id"), "title": t.get("title"), "issues": (t.get("dryrun") or {}).get("issues")} for t in bad]}

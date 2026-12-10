@@ -2251,7 +2251,10 @@ class TestControlRoom(unittest.TestCase):
             self.assertIn("自校准", r["hint"])
             tps = {t["id"]: t for t in P.load_feature("demo", "mp", "9.3.0")["test_points"]}
             self.assertEqual((tps["mp_entry"]["dryrun"]["ok"], tps["mp_entry"]["dryrun"]["fixed"]), (True, ["入口节点改为 Shop/PayBtn"]))
-            self.assertEqual((tps["mp_play"]["needs"], tps["mp_play"]["dryrun"]["ok"]), (["real_play:打完一局"], False))
+            self.assertEqual((tps["mp_play"]["needs"], tps["mp_play"]["dryrun"].get("manual"), "ok" in tps["mp_play"]["dryrun"]), (["real_play:打完一局"], True, False))   # 缺能力转人工 ≠ 走不通
+            import dryrun as DR
+            sm = DR.summary(P.load_feature("demo", "mp", "9.3.0"))
+            self.assertEqual((sm["ok"], sm["failed"], sm["manual"]), (1, 1, 2))   # mp_pay（开测前就转人工）、mp_play（测时发现缺能力）
             self.assertEqual(tps["mp_off"]["dryrun"]["issues"], ["节点找不到"])
             rows = {x["id"]: x for x in __import__("record").ledger() if x.get("job_id") == jid}
             self.assertEqual((rows["mp_play"]["verdict"], rows["mp_play"]["manual_needs"]), ("skip", ["真实对局 / 人工时序（打完一局）"]))

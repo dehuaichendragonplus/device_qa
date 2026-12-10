@@ -641,7 +641,8 @@ def version_detail(project, version, platform=None):
                 tot["pending_points"] += 1
             dr = tp.get("dryrun") if isinstance(tp.get("dryrun"), dict) else None
             if dr:
-                tot["dryrun"]["ok" if dr.get("ok") else "failed"] += 1
+                k = "ok" if dr.get("ok") else "manual" if dr.get("manual") else "failed"
+                tot["dryrun"][k] = tot["dryrun"].get(k, 0) + 1
             tps.append({"id": tp.get("id"), "title": tp.get("title"), "basis": tp.get("basis"), "kind": tp.get("kind"),
                         "steps": tp.get("steps"), "expect": tp.get("expect"), "note": tp.get("note"),
                         "needs": tp.get("needs") or None, "manual": [x["label"] for x in un] or None, "pending_on": po, "dryrun": dr,

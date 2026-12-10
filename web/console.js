@@ -1558,7 +1558,6 @@ function renderVersion(){
           <select id="vtDev" title="执行设备"><option value="">设备：自动挑空闲的</option></select>
           <label title="设备上登录的是测试账号，允许写操作（改存档、GM 赋值、改时间）"><input type="checkbox" id="vtTest" checked>测试账号</label>
           <input type="text" id="vtNote" placeholder="给 AI 的补充说明（可选）" style="width:190px">
-          <button onclick="vtDryrun()" title="正式开测前先干跑：AI 上真机把勾选用例的入口、造数（GM）、探针、观察点走一遍，只确认「测得出来」，不判对错、不进台账；走不通的就地修情报，缺能力的补进人工清单">干跑校准</button>
           <button id="vtBtnQueue" onclick="vtStart(false)">只建任务</button>
           <button id="vtBtnStart" class="primary" onclick="vtStart(true)">开始测试</button>
         </div>
@@ -1667,14 +1666,15 @@ function vtReqCard(q){
     ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th>${VT.platform ? `<th>最近结论（本版本 · ${PLAT[VT.platform]}）</th>` : Object.values(PLAT).map(n => `<th>${n}（本版本）</th>`).join("")}</tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
       const cell = l => l ? `${vpill(l.verdict)} <span class="hint">${fmtT(l.t)}</span>` : '<span class="hint">未测</span>';
       return `<tr><td><input type="checkbox" ${VT.sel.has(k) ? "checked" : ""} onchange="vtSel(${jsq(q.name)}, ${jsq(t.id)}, this.checked)"></td>
-        <td><b>${esc(t.title || t.id)}</b><div class="subid">${esc(t.id)}</div>${manualPill(t.manual)}${t.pending_on ? ` <span class="pill gray" style="font-size:11px" title="期望挂在待确认项「${esc(t.pending_on.key || t.pending_on.item)}」上，先记观察，答复后自动升级">待定</span>` : ""}${t.dryrun ? ` <span class="pill ${t.dryrun.ok ? "ok" : "warn"}" style="font-size:11px" title="${esc(`${t.dryrun.at || ""} 干跑${t.dryrun.ok ? "走通" : "走不通"}${(t.dryrun.issues || []).length ? "：" + t.dryrun.issues.join("；") : ""}`)}">${t.dryrun.ok ? "干跑 ✓" : "干跑 ✗"}</span>` : ""}</td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
+        <td><b>${esc(t.title || t.id)}</b><div class="subid">${esc(t.id)}</div>${manualPill(t.manual)}${t.pending_on ? ` <span class="pill gray" style="font-size:11px" title="期望挂在待确认项「${esc(t.pending_on.key || t.pending_on.item)}」上，先记观察，答复后自动升级">待定</span>` : ""}${t.dryrun ? (t.dryrun.manual && !t.dryrun.ok ? ` <span class="pill gray" style="font-size:11px" title="${esc(`${t.dryrun.at || ""} 缺测试能力，按当时的连接方式转人工，没走（不算走不通）；换 USB 连接或补上能力后可以再测`)}">校准 转人工</span>`
+          : ` <span class="pill ${t.dryrun.ok ? "ok" : "warn"}" style="font-size:11px" title="${esc(`${t.dryrun.at || ""} 校准${t.dryrun.ok ? "走通" : "走不通"}${(t.dryrun.issues || []).length ? "：" + t.dryrun.issues.join("；") : ""}`)}">${t.dryrun.ok ? "校准 ✓" : "校准 ✗"}</span>`) : ""}</td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
         ${VT.platform ? `<td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td>` : Object.keys(PLAT).map(p => `<td>${cell((t.last_by_platform || {})[p])}</td>`).join("")}</tr>`; }).join("")}</table>` : ""}</div>`;
 }
-// 干跑校准概况：正式开测前上真机把每条用例的入口 / 造数 / 探针走一遍，确认测得出来
+// 校准概况：正式测试边测边校准（测出结论 = 走得通；修过的操作信息记 fixed；缺能力转人工），老的干跑校准任务也写同一个标记
 function vtDryPill(q){
   const d = q.dryrun; if(!d || !d.total) return "";
-  if(!d.ok && !d.failed) return `<span class="pill gray" style="font-size:11px" title="还没干跑过：勾选用例后点「干跑校准」，AI 上真机只核对入口、造数、探针、观察点走不走得通，不判对错；走不通的就地修情报">未干跑</span>`;
-  return `<span class="pill ${d.failed ? "warn" : "ok"}" style="font-size:11px" title="干跑校准：走通 ${d.ok} 条，走不通 ${d.failed} 条，没跑过 ${d.never} 条${d.failed ? "\n走不通的：\n" + esc(d.failed_points.map(x => `${x.title || x.id}：${(x.issues || []).join("；")}`).join("\n")) : ""}">干跑 ${d.ok}/${d.total}${d.failed ? ` · 走不通 ${d.failed}` : ""}</span>`;
+  if(!d.ok && !d.failed && !d.manual) return `<span class="pill gray" style="font-size:11px" title="还没测过：正式测试会边测边校准入口、造数、探针、观察点，走不通的就地修情报">未校准</span>`;
+  return `<span class="pill ${d.failed ? "warn" : "ok"}" style="font-size:11px" title="校准（正式测试边测边写；老的干跑任务也算）：走通 ${d.ok} 条，走不通 ${d.failed} 条，缺能力转人工 ${d.manual || 0} 条（没走，不算走不通），没跑过 ${d.never} 条${d.failed ? "\n走不通的：\n" + esc(d.failed_points.map(x => `${x.title || x.id}：${(x.issues || []).join("；")}`).join("\n")) : ""}">校准 ${d.ok}/${d.total}${d.failed ? ` · 走不通 ${d.failed}` : ""}${d.manual ? ` · 转人工 ${d.manual}` : ""}</span>`;
 }
 // 这个需求有没有排队 / 执行中的生成情报、刷新任务（有就不再给按钮，避免重复建）
 function vtBusy(name){ return (VT.data?.jobs || []).find(j => ["brief", "refresh", "finalize"].includes(j.kind) && ["queued", "running"].includes(j.status) && (j.features || []).includes(name)); }
@@ -1708,17 +1708,6 @@ async function vtStart(start, allow_draft){
   if(start && r.launched) toast("已拉起 AI 开始测试", "ok", 4000);
   else if(start && r.launch_error) toast(esc(r.launch_error), "bad", 9000);
   else if(start) toast("已建任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
-  VT.sel = new Set();
-  location.hash = "#job/" + encodeURIComponent(r.job.id);
-}
-async function vtDryrun(){
-  const items = vtItems(); if(!items.length) return toast("先勾选要干跑的用例", "bad");
-  const devOpt = $("#vtDev").selectedOptions?.[0], platform = VT.platform || devOpt?.dataset?.platform || null;
-  const r = await POST("/api/jobs", {project: VT.project, version: VT.version, items, kind: "dryrun", serial: $("#vtDev").value || null, platform,
-    test_account: $("#vtTest").checked, note: $("#vtNote").value, start: true}); if(!r.ok) return;
-  if(r.launched) toast("已拉起 AI 干跑校准", "ok", 4000);
-  else if(r.launch_error) toast(esc(r.launch_error), "bad", 9000);
-  else toast("已建干跑任务。没有配置「AI 启动命令」：把任务页里的提示词发给任意 Agent", "", 9000);
   VT.sel = new Set();
   location.hash = "#job/" + encodeURIComponent(r.job.id);
 }
