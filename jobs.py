@@ -468,7 +468,8 @@ def auto_finalize(project, version, by="自动"):
 # ---------------------------------------------------------------- 回归闭环：问题全部关闭、回归任务全部结束，测试任务才算完成
 def loose_ends(j, rows=None, jobs=None):
     """测试任务还没闭环的项：本任务发现的问题（每个用例取最新结论）状态不是 回归通过已关闭 / 不是问题 / 重复，
-    还没人工补测的「待补测」结论（只测了一部分），以及挂在本任务下还没结束的回归任务。返回 [{kind: issue|uncovered|regress_job, ...}]。"""
+    还没人工补测的「待补测」结论（只测了一部分）、还没人工接手的「跳过」结论（AI 没测），以及挂在本任务下还没结束的回归任务。
+    返回 [{kind: issue|uncovered|skip|regress_job, ...}]。"""
     if j.get("kind") not in TESTLIKE:
         return []
     out, seen = [], set()
@@ -485,7 +486,10 @@ def loose_ends(j, rows=None, jobs=None):
         if problem and st not in CLOSED_ISSUE:
             out.append({"kind": "issue", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
                         "verdict": r.get("verdict"), "status": st, "status_name": R.ISSUE_STATUS.get(st, st), "jira": it.get("jira")})
-        if r.get("uncovered") and not r.get("retest"):
+        if r.get("verdict") == "skip" and not r.get("retest"):
+            out.append({"kind": "skip", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
+                        "verdict": "skip", "status": "skip", "status_name": "AI 没测，待人工测", "manual_needs": r.get("manual_needs") or []})
+        elif r.get("uncovered") and not r.get("retest"):
             out.append({"kind": "uncovered", "uid": r["uid"], "feature": r.get("feature"), "id": r.get("id"), "title": r.get("title"),
                         "verdict": r.get("verdict"), "status": "uncovered", "status_name": "待人工补测", "uncovered": r.get("uncovered")})
     for x in jobs if jobs is not None else list_jobs(j["project"], None, 1000):
@@ -508,7 +512,7 @@ def settle(project=None):
             if j["status"] != "waiting":
                 continue
             j["status"] = "done"
-            j["events"].append({"t": time.time(), "what": "问题全部回归闭环、待补测全部补测完，任务完成"})
+            j["events"].append({"t": time.time(), "what": "问题全部回归闭环、待补测与跳过的都由人工处理完，任务完成"})
             _save(j)
         done.append(j["id"])
     return done

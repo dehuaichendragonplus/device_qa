@@ -1318,7 +1318,7 @@ def main(argv=None):
     srv.daemon_threads = True
     threading.Thread(target=_jira_loop, daemon=True).start()
     try:   # 闭环规则变了（如待补测也算没闭环）：已收尾但还有没闭环项的测试任务改回「待闭环」
-        J.recheck_done(by="闭环规则复核（待补测要人工补测完）")
+        J.recheck_done(by="闭环规则复核（待补测、跳过的要人工处理完）")
     except Exception as e:  # noqa: BLE001
         print(f"[jobs] 闭环复核失败：{e}", flush=True)
     threading.Thread(target=U.watch, args=(lambda: float(SET.get("update_check_hours") or 0),), daemon=True).start()

@@ -1269,7 +1269,7 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertIn("time_travel", hint)
 
     def test_uncovered_counts_as_loose_until_retested(self):
-        """待补测不算通过：没人工补测前挂没闭环；补测通过闭环；补测未通过结论按失败算、进问题处理。"""
+        """待补测 / 跳过不算闭环：人工处理前挂没闭环；通过或确认不用测闭环；未通过结论按失败算、进问题处理。"""
         import record as R
         import jobs as JM
         d = os.path.join(R.out_root(), "demo", "20261210_s-unc0001")
@@ -1289,6 +1289,18 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertEqual((rows["u_a"]["verdict"], rows["u_b"]["verdict"], rows["u_b"]["ai_verdict"]), ("pass", "fail", "pass"))
         self.assertEqual(rows["u_b"]["issue"]["status"], "open")
         self.assertEqual(loose(), [("issue", "u_b")])                         # 补测未通过的变成没闭环的问题
+        # 跳过 = AI 没测：也挂没闭环；人工测通过按通过算，确认不用测要写原因、原结论不变
+        for i in ("s_a", "s_b"):
+            R.append(os.path.join(d, "results.jsonl"), {"id": i, "feature": "shop", "title": i, "verdict": "skip", "job_id": "j-unc",
+                                                         "manual_needs": ["杀进程重进 / 冷启动"], "t": time.time()})
+        self.assertEqual(loose(), [("issue", "u_b"), ("skip", "s_a"), ("skip", "s_b")])
+        with self.assertRaises(ValueError):
+            R.retest_set("s-unc0001/s_b", "waive", "")
+        R.retest_set("s-unc0001/s_a", "pass", "", by="QA")
+        R.retest_set("s-unc0001/s_b", "waive", "本版本不涉及冷启动", by="QA")
+        rows = {r["id"]: r for r in R.ledger() if r.get("job_id") == "j-unc"}
+        self.assertEqual((rows["s_a"]["verdict"], rows["s_a"]["ai_verdict"], rows["s_b"]["verdict"]), ("pass", "skip", "skip"))
+        self.assertEqual(loose(), [("issue", "u_b")])
 
     def test_qa_record_warns_on_config_basis(self):
         import mcp_server as M

@@ -323,15 +323,23 @@ def retests():
     return read_json(_retests_path(), {}) or {}
 
 
-RETEST_VERDICTS = {"pass": "补测通过", "fail": "补测未通过"}
+RETEST_VERDICTS = {"pass": "人工测通过", "fail": "人工测未通过", "waive": "确认不用测"}
+
+
+def needs_human(r):
+    """这条结论还要人接手：只测了一部分（待补测），或 AI 没测（跳过，多为缺测试能力转人工）。"""
+    return bool(r.get("uncovered")) or r.get("verdict") == "skip"
 
 
 def retest_set(uid, verdict, note="", by=""):
-    """QA 人工补测一条「待补测」结论里没测到的部分。补测通过 → 这条闭环；补测未通过 → 这条结论按「失败」算，走问题处理（提 Jira / 回归）。"""
+    """QA 人工接手一条「待补测」（没测到的部分）或「跳过」（AI 没测）的结论。
+    通过 → 闭环（跳过的结论改按通过算）；未通过 → 结论按「失败」算，走问题处理（提 Jira / 回归）；确认不用测（要写原因）→ 原结论不变，闭环。"""
     if verdict not in RETEST_VERDICTS:
-        raise ValueError(f"补测结论只能是 {list(RETEST_VERDICTS)}")
+        raise ValueError(f"人工结论只能是 {list(RETEST_VERDICTS)}")
     if verdict == "fail" and not str(note or "").strip():
-        raise ValueError("补测未通过要写清看到了什么")
+        raise ValueError("人工测未通过要写清看到了什么")
+    if verdict == "waive" and not str(note or "").strip():
+        raise ValueError("确认不用测要写原因")
     with _lock:
         cur = retests()
         cur[uid] = {"verdict": verdict, "note": str(note or "").strip(), "by": by, "t": time.time()}
@@ -375,11 +383,13 @@ def ledger(limit=None):
                    "app_version": av.get("name"), "app_code": av.get("code"), "bridge": meta.get("bridge"),
                    "agent": (meta.get("agent") or {}).get("name"), "test_account": meta.get("test_account"),
                    "revisions": revs[k], "dir": d}
-            rt = rts.get(uid) if r.get("uncovered") else None
-            if rt:   # 人工补测过：补测未通过的，结论按失败算（原 AI 结论留在 ai_verdict）
+            rt = rts.get(uid) if needs_human(r) else None
+            if rt:   # 人工接手过：未通过的结论按失败算，跳过的人工测通过按通过算（原 AI 结论留在 ai_verdict）
                 row["retest"] = rt
                 if rt["verdict"] == "fail" and r.get("verdict") not in PROBLEM_VERDICTS:
                     row["ai_verdict"], row["verdict"] = r.get("verdict"), "fail"
+                elif rt["verdict"] == "pass" and r.get("verdict") == "skip":
+                    row["ai_verdict"], row["verdict"] = "skip", "pass"
             it = iss.get(uid)
             if it:
                 row["issue"] = it

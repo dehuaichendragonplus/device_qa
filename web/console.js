@@ -636,20 +636,25 @@ function jcRows(r){
 // 用例表筛选分两组：「结论」看这次测出了什么；「问题处理」看问题处理到哪一步（没闭环 = 未提单 + 已提单 + 待回归 + 重开 + 待补测）
 // 待补测（只测了一部分、还没人工补测）从各结论里单列出来，不算通过；QA 补测完才回到原结论 / 闭环
 const jcUncOpen = c => !!(c.x?.uncovered && !c.x?.retest);
+// 跳过 = AI 没测（多为缺测试能力转人工）：QA 手测通过 / 未通过 / 确认不用测之前，也算没闭环
+const jcSkipOpen = c => c.verdict === "skip" && !!c.x && !c.x.retest;
+const jcHumanOpen = c => jcUncOpen(c) || jcSkipOpen(c);
+// 人工接手结论（待补测的补测、跳过的手测）
+const RTV = {pass: ["人工测通过", "ok"], fail: ["人工测未通过", "bad"], waive: ["确认不用测", "gray"]};
 const JC_CLOSED = ["verified", "closed", "invalid", "dup"];
 const JCF = [["all", "全部", () => true, "verdict"], ["problem", "有问题", c => ["fail","mismatch","blocked"].includes(c.verdict), "verdict"],
   ...VORDER.slice().reverse().map(v => [v, VERD[v][0], c => c.verdict === v && !jcUncOpen(c), "verdict"]), ["todo", "待测", c => !c.verdict, "verdict"],
   ["manual", "转人工", c => (c.manual || []).length || (c.x?.manual_needs || []).length, "verdict"],
   ["uncovered", "待补测", jcUncOpen, "verdict"],
-  ["unclosed", "没闭环", c => JC.loose?.has(c.key) || jcUncOpen(c), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
+  ["unclosed", "没闭环", c => JC.loose?.has(c.key) || jcHumanOpen(c), "issue"], ["unfiled", "未提单", c => JC.loose?.has(c.key) && !c.x?.issue?.jira, "issue"],
   ["filed", "已提单待修", c => JC.loose?.has(c.key) && !!c.x?.issue?.jira && !["fixed", "reopened"].includes(c.x?.issue?.status), "issue"],
   ["fixed", "已解决待回归", c => c.x?.issue?.status === "fixed", "issue"], ["reopened", "回归未通过", c => c.x?.issue?.status === "reopened", "issue"],
-  ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"], ["retested", "已人工补测", c => !!c.x?.retest, "issue"]];
+  ["closed", "已闭环", c => c.x?.problem && JC_CLOSED.includes(c.x?.issue?.status), "issue"], ["retested", "人工已处理", c => !!c.x?.retest, "issue"]];
 function jobCasesCard(r){
   const j = r.job, p = j.progress, rows = jcRows(r), test = ["test", "custom"].includes(j.kind), kids = r.children || [];
   // 没闭环的问题（后端 loose_ends）：作为筛选里的一类；待回归闭环的任务默认就看这一类
   JC.loose = new Set((r.loose_ends || []).filter(x => x.kind === "issue").map(x => `${x.feature}/${x.id}`));
-  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && (JC.loose.size || rows.some(jcUncOpen)) ? "unclosed" : "all", rtEdit: new Set(), cap: "", open: new Set(), det: {}, sel: new Map(), cx: new Set()});
+  if(JC.job !== j.id) Object.assign(JC, {job: j.id, f: j.status === "waiting" && (JC.loose.size || rows.some(jcHumanOpen)) ? "unclosed" : "all", rtEdit: new Set(), cap: "", open: new Set(), det: {}, sel: new Map(), cx: new Set()});
   JC.r = r;
   const fileable = test ? rows.filter(jcFileable) : [];
   for(const u of [...JC.sel.keys()]) if(!fileable.some(c => c.x.uid === u)) JC.sel.delete(u);   // 已提单 / 不在了的去掉
@@ -662,7 +667,7 @@ function jobCasesCard(r){
   return `<div class="card" id="jobCases" style="margin-bottom:12px"><h2>${j.kind === "custom" ? `检查项 ${p.done}<span class="hint">　AI 按测试目标自己拆的，记一条多一条</span>` : `测试用例 ${p.done} / ${p.total}`}<span class="sp"></span>
       ${test ? `${r.jira ? `<button onclick="jiraSync(${jsq(j.project)})" title="查 Jira 状态，已解决的变成待回归；回写已有的回归结论">同步 Jira</button>` : `<a class="hint" href="#settings/jira">配置 Jira 对接 →</a>`}
       <button class="${fixed ? "primary" : ""}" ${fixed ? "" : "disabled"} onclick="regressStart(${jsq(j.project)}, ${jsq(j.id)})">回归已解决的问题（${fixed}）</button>` : ""}</h2>
-    ${(() => { const cs = {...p.counts}, unc = rows.filter(jcUncOpen); unc.forEach(c => { if(cs[c.verdict]) cs[c.verdict]--; });
+    ${(() => { const cs = {}, unc = rows.filter(jcUncOpen); rows.forEach(c => { if(c.verdict && !jcUncOpen(c)) cs[c.verdict] = (cs[c.verdict] || 0) + 1; });
       return stackBar(cs, p.total, 10, unc.length ? [{n: unc.length, bg: UNC_BG, title: `待补测 ${unc.length}：只测了一部分，还没人工补测，不算通过`}] : []); })()}
     <div class="row" style="margin:10px 0 6px;flex-wrap:wrap;row-gap:6px">${[["verdict", "结论"], ["issue", "问题处理"]].map(([g, gl]) => { const ts = tabs.filter(t => t[3] === g);
         return ts.length ? `<span class="hint">${gl}</span><span class="seg">${ts.map(([k, t, n]) => `<button class="${JC.f === k ? "on" : ""}" onclick="JC.f='${k}';jcRender()">${esc(t)} ${n}</button>`).join("")}</span>` : ""; }).join("")}
@@ -704,8 +709,8 @@ function jcRow(c, test, j, selCol){
   const selTd = selCol ? `<td onclick="event.stopPropagation()">${canSel ? `<input type="checkbox" ${JC.sel.has(x.uid) ? "checked" : ""} ${clash ? `disabled title="归属是${esc(ROLE[x.role] || x.role)}，和已选的（${esc(ROLE[role] || role)}）不同，不能合并到同一张单"` : ""} onchange="jcSel(${jsq(x.uid)}, ${jsq(x.role || "dev")}, this.checked)">` : ""}</td>` : "";
   return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div>${manualPill(c.manual?.length ? c.manual : c.x?.manual_needs)}${jcUncOpen(c) ? jcUncPill(c.x) : ""}${c.dry ? `<div class="hint wrapcell">${(c.dry.issues || []).map(i => "卡在：" + esc(i)).concat((c.dry.fixed || []).map(i => "已修：" + esc(i))).join("；")}</div>` : ""}</td>
     <td style="white-space:nowrap">${jcUncOpen(c) && c.verdict === "pass" ? `${partialPill("测到的部分通过；没测到的部分要人工补测，补测前不算通过：" + x.uncovered)}<div class="hint" style="margin-top:3px">待人工补测</div>`
-      : `${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${jcUncOpen(c) ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测，补测前不算通过：${esc(x.uncovered)}">待补测</span></div>`
-      : x?.retest ? `<div style="margin-top:5px"><span class="pill ${x.retest.verdict === "pass" ? "ok" : "bad"}" style="font-size:11px" title="${esc((x.retest.by || "") + " " + fmtT(x.retest.t) + (x.retest.note ? "：" + x.retest.note : ""))}">${x.retest.verdict === "pass" ? "已补测通过" : "补测未通过"}</span></div>` : ""}`}</td>
+      : `${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${jcSkipOpen(c) ? `<div class="hint" style="margin-top:3px" title="AI 没测这条，要 QA 手测或确认不用测，之前不算闭环">待人工测</div>` : jcUncOpen(c) ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测，补测前不算通过：${esc(x.uncovered)}">待补测</span></div>`
+      : x?.retest ? `<div style="margin-top:5px"><span class="pill ${(RTV[x.retest.verdict] || [, "gray"])[1]}" style="font-size:11px" title="${esc((x.retest.by || "") + " " + fmtT(x.retest.t) + (x.retest.note ? "：" + x.retest.note : ""))}">${esc((RTV[x.retest.verdict] || [x.retest.verdict])[0])}</span></div>` : ""}`}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
       <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>${jcMergedPill(x)}` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
@@ -795,11 +800,13 @@ function jcDetail(uid, test, inDrawer){
   return `<div class="cd">
     ${r.uncovered ? `<div class="cd-unc"><span class="pill warn" style="font-size:11px">待补测${unc.length ? "：" + esc(unc.map(u => u.label).join("、")) : ""}</span> ${esc(r.uncovered)}
       <div class="hint">结论只代表测到的部分；没测到的部分自动化工具和桥做不到，要人工补测，补测前不算通过、任务不算闭环${unc.filter(u => u.fix && u.fix !== "人工").length ? "。补能力的办法：" + esc(unc.filter(u => u.fix && u.fix !== "人工").map(u => `${u.label} → ${u.fix}`).join("；")) : ""}</div>
-      ${jcRetestHtml(uid, r)}</div>` : ""}
+      ${jcRetestHtml(uid, r, "unc")}</div>` : ""}
+    ${r.verdict === "skip" || r.ai_verdict === "skip" ? `<div class="cd-unc" style="background:var(--line2)"><span class="pill gray" style="font-size:11px">AI 没测${(r.manual_needs || []).length ? "：缺 " + esc(r.manual_needs.join("、")) : ""}</span> ${esc(r.note || r.actual || "")}
+      <div class="hint">跳过的用例 AI 一步都没测；QA 手测后记结论，或写明原因确认不用测，之前任务不算闭环</div>${jcRetestHtml(uid, r, "skip")}</div>` : ""}
     ${expect || r.actual ? `<div class="cd-cmp">
       <div><div class="cd-lab">期望</div><div class="cd-box exp">${expect ? esc(expect) : '<span class="hint">—</span>'}</div></div>
       <div><div class="cd-lab">实际 ${r.uncovered && !r.retest && r.verdict === "pass" ? partialPill() : r.verdict ? vpill(r.verdict) : ""}</div><div class="cd-box ${vk}">${r.actual ? esc(r.actual) : '<span class="hint">—</span>'}</div></div></div>` : ""}
-    ${r.note || tp.note ? `<div><div class="cd-lab">备注</div><div class="cd-note">${esc(r.note || tp.note)}</div></div>` : ""}
+    ${(r.note || tp.note) && !(r.verdict === "skip" || r.ai_verdict === "skip") ? `<div><div class="cd-lab">备注</div><div class="cd-note">${esc(r.note || tp.note)}</div></div>` : ""}
     <div class="cd-meta">${meta("依据", r.basis)}${meta("需求来源", tp.ref)}
       ${meta("包版本 / 设备", [[r.app_version, r.app_code && `(${r.app_code})`].filter(Boolean).join(" "), r.model, r.platform].filter(Boolean).join(" · "))}
       ${r.session_id ? meta("会话", `<a href="#session/${encodeURIComponent(r.session_id)}">${esc(r.session_id)} → 回放</a>`, true) : ""}
@@ -813,22 +820,24 @@ function jcDetail(uid, test, inDrawer){
     ${test && (r.issue || it.jira) ? `<div class="row" style="margin:0">${r.issue && !it.jira ? `<button class="primary" onclick="jiraDraft(${jsq(uid)}, undefined, ${inDrawer ? "{push:true}" : "undefined"})">提 Jira</button>` : ""}${r.issue ? `<button onclick="jcEditIssue(${jsq(uid)}, ${!!inDrawer})">问题处理（归属 / 状态 / 备注）</button>` : ""}${it.jira ? `<span class="hint">Jira <b>${jiraA(it.jira)}</b> ${esc(it.jira_status || "")}</span>` : ""}</div>` : ""}
   </div>`;
 }
-// 人工补测：QA 照「没测到的部分」手测后记结论。通过 → 这条闭环；未通过（要写看到了什么）→ 结论按失败算，走提 Jira / 回归
-function jcRetestHtml(uid, r){
-  const rt = r.retest;
-  if(rt && !JC.rtEdit?.has(uid)) return `<div class="row" style="margin:8px 0 0;gap:8px"><span class="pill ${rt.verdict === "pass" ? "ok" : "bad"}">${rt.verdict === "pass" ? "已补测通过" : "补测未通过"}</span>
-    <span class="hint">${esc(rt.by || "")} · ${fmtT(rt.t)}${r.ai_verdict ? `（AI 原结论「${esc(VERD[r.ai_verdict]?.[0] || r.ai_verdict)}」，现按失败算）` : ""}</span>${rt.note ? `<span style="white-space:pre-wrap">${esc(rt.note)}</span>` : ""}
-    <a href="javascript:void 0" onclick="event.stopPropagation();jcRtEdit(${jsq(uid)}, true, this)">改补测结论</a></div>`;
-  return `<div class="cd-rt" style="margin-top:8px" onclick="event.stopPropagation()"><textarea rows="2" style="width:100%;box-sizing:border-box" placeholder="补测看到了什么（未通过必填，通过可不填）" oninput="(JC.rtNote||(JC.rtNote={}))[${esc(JSON.stringify(uid))}]=this.value">${esc(JC.rtNote?.[uid] || rt?.note || "")}</textarea>
-    <div class="row" style="margin:6px 0 0"><button class="primary" onclick="jcRetest(${jsq(uid)}, 'pass', this)">补测通过</button><button onclick="jcRetest(${jsq(uid)}, 'fail', this)">补测未通过</button>
-    ${rt ? `<button onclick="jcRtEdit(${jsq(uid)}, false, this)">取消</button>` : ""}<span class="hint">未通过的会按「失败」进问题处理，可提 Jira</span></div></div>`;
+// 人工接手：待补测（只测了一部分）QA 照「没测到的部分」补测；跳过（AI 没测）QA 手测。
+// 通过 → 闭环（跳过的按通过算）；未通过（要写看到了什么）→ 按失败算，走提 Jira / 回归；确认不用测（要写原因）→ 原结论不变，闭环
+function jcRetestHtml(uid, r, mode){
+  const rt = r.retest, w = mode === "unc" ? "补测" : "手测";
+  if(rt && !JC.rtEdit?.has(uid)) return `<div class="row" style="margin:8px 0 0;gap:8px"><span class="pill ${(RTV[rt.verdict] || [, "gray"])[1]}">${esc((RTV[rt.verdict] || [rt.verdict])[0])}</span>
+    <span class="hint">${esc(rt.by || "")} · ${fmtT(rt.t)}${r.ai_verdict ? `（AI 原结论「${esc(VERD[r.ai_verdict]?.[0] || r.ai_verdict)}」，现按${esc(VERD[r.verdict]?.[0] || r.verdict)}算）` : ""}</span>${rt.note ? `<span style="white-space:pre-wrap">${esc(rt.note)}</span>` : ""}
+    <a href="javascript:void 0" onclick="event.stopPropagation();jcRtEdit(${jsq(uid)}, true, this)">改人工结论</a></div>`;
+  return `<div class="cd-rt" style="margin-top:8px" onclick="event.stopPropagation()"><textarea rows="2" style="width:100%;box-sizing:border-box" placeholder="${w}看到了什么（未通过必填）；确认不用测的写原因" oninput="(JC.rtNote||(JC.rtNote={}))[${esc(JSON.stringify(uid))}]=this.value">${esc(JC.rtNote?.[uid] || rt?.note || "")}</textarea>
+    <div class="row" style="margin:6px 0 0"><button class="primary" onclick="jcRetest(${jsq(uid)}, 'pass', this)">${w}通过</button><button onclick="jcRetest(${jsq(uid)}, 'fail', this)">${w}未通过</button><button onclick="jcRetest(${jsq(uid)}, 'waive', this)">确认不用测</button>
+    ${rt ? `<button onclick="jcRtEdit(${jsq(uid)}, false, this)">取消</button>` : ""}<span class="hint">未通过的按「失败」进问题处理，可提 Jira</span></div></div>`;
 }
 async function jcRetest(uid, verdict, btn){
   const note = btn.closest(".cd-rt").querySelector("textarea").value.trim();
-  if(verdict === "fail" && !note) return toast("补测未通过要写清看到了什么", "bad");
+  if(verdict === "fail" && !note) return toast("未通过要写清看到了什么", "bad");
+  if(verdict === "waive" && !note) return toast("确认不用测要写原因", "bad");
   const r = await POST("/api/ledger/retest", {uid, verdict, note, project: JC.r?.job?.project}); if(!r.ok) return;
   JC.rtEdit?.delete(uid); if(JC.rtNote) delete JC.rtNote[uid]; delete JC.det[uid];
-  toast(verdict === "pass" ? "已记补测通过，这条闭环了" + ((r.settled || []).length ? "；任务没闭环项了，转「已完成」" : "") : "已记补测未通过，这条按失败进问题处理", verdict === "pass" ? "ok" : "", 6000);
+  toast((verdict === "fail" ? "已记人工测未通过，这条按失败进问题处理" : `已记「${RTV[verdict][0]}」，这条闭环了`) + ((r.settled || []).length ? "；任务没闭环项了，转「已完成」" : ""), verdict === "fail" ? "" : "ok", 6000);
   if(btn.closest("#drawer")){ await route(); jcOpen(uid); } else route();
 }
 function jcRtEdit(uid, on, el){ JC.rtEdit[on ? "add" : "delete"](uid); jcRender(); if(el.closest("#drawer")) jcOpen(uid); }

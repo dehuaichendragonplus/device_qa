@@ -17,9 +17,11 @@ ORDER = ("fail", "mismatch", "blocked", "observe", "skip", "pass")
 JUDGED = ("pass", "fail", "mismatch")
 
 
-def _retest_cell(rt):
+def _retest_cell(rt, none="**未补测**"):
     if not rt:
-        return "**未补测**"
+        return none
+    if rt.get("verdict") == "waive":
+        return "确认不用测" + (f"：{_cell(rt.get('note'), 200)}" if rt.get("note") else "")
     return R.RETEST_VERDICTS.get(rt.get("verdict"), rt.get("verdict")) + (f"：{_cell(rt.get('note'), 200)}" if rt.get("note") else "")
 
 
@@ -203,9 +205,9 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
         for r in manual:
             for n in r["manual_needs"]:
                 by[n] = by.get(n, 0) + 1
-        L += ["## 人工清单（缺测试能力，交 QA 手测）", "", "| 需求 | 用例 | 需要的能力 |", "|---|---|---|"]
+        L += ["## 人工清单（缺测试能力，交 QA 手测）", "", "| 需求 | 用例 | 需要的能力 | 人工测 |", "|---|---|---|---|"]
         for r in sorted(manual, key=lambda r: (r.get("feature") or "", r.get("id") or "")):
-            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {_cell('、'.join(r['manual_needs']), 200)} |")
+            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {_cell('、'.join(r['manual_needs']), 200)} | {_retest_cell(r.get('retest'), '**未测**')} |")
         L += ["", "> 按能力合计：" + "；".join(f"{k} {v} 条" for k, v in sorted(by.items(), key=lambda x: -x[1]))
               + "。补上对应能力（项目配置 capabilities，见 docs/11 §9）后这些用例就能自动测。", ""]
     if d["regressed"]:
