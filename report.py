@@ -151,7 +151,7 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
     open_unc = [r for r in latest if r.get("uncovered") and not r.get("retest")]
     if open_unc:
         L += [f"> ⚠ 上表的结论里有 {len(open_unc)} 条「待补测」（只测了一部分，还没人工补测），其中按通过算的 "
-              f"{sum(r.get('verdict') == 'pass' for r in open_unc)} 条不代表完整通过，见「待补测」一节。", ""]
+              f"{sum(r.get('verdict') == 'pass' for r in open_unc)} 条只是「部分通过」（测到的部分通过），不代表完整通过，见「待补测」一节。", ""]
     plats = sorted({(r.get("platform") or "").lower() for r in d["all"] if r.get("platform")})
     if not d["platform"] and len(plats) > 1:   # 同一版本在 Android / iOS 分别测：分平台列一遍（各平台每个用例取该平台最新结论）
         L += ["**分平台：**", "", "| 平台 | 已有结论 | " + " | ".join(VNAME[v] for v in ORDER) + " | 通过率 |", "|---|---|" + "---|" * (len(ORDER) + 1)]
@@ -193,7 +193,8 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
     if partial:
         L += ["## 待补测（用例只测了一部分）", "", "| 需求 | 用例 | 结论 | 没测到的部分 | 人工补测 | 会话 |", "|---|---|---|---|---|---|"]
         for r in sorted(partial, key=lambda r: (r.get("feature") or "", r.get("id") or "")):
-            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {VNAME.get(r.get('verdict'), r.get('verdict'))} | "
+            vn = "部分通过" if r.get("verdict") == "pass" and not r.get("retest") else VNAME.get(r.get("verdict"), r.get("verdict"))
+            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {vn} | "
                      f"{_cell(r.get('uncovered'), 400)} | {_retest_cell(r.get('retest'))} | `{r.get('session_id')}` |")
         L += ["", "> 结论只代表测到的那部分；没测到的部分要另外安排补测。", ""]
     manual = [r for r in latest if r.get("manual_needs")]

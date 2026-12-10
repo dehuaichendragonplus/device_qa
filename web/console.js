@@ -703,8 +703,9 @@ function jcRow(c, test, j, selCol){
   const role = jcSelRole(), canSel = test && jcFileable(c), clash = canSel && role && x.role !== role && !JC.sel.has(x.uid);
   const selTd = selCol ? `<td onclick="event.stopPropagation()">${canSel ? `<input type="checkbox" ${JC.sel.has(x.uid) ? "checked" : ""} ${clash ? `disabled title="归属是${esc(ROLE[x.role] || x.role)}，和已选的（${esc(ROLE[role] || role)}）不同，不能合并到同一张单"` : ""} onchange="jcSel(${jsq(x.uid)}, ${jsq(x.role || "dev")}, this.checked)">` : ""}</td>` : "";
   return `<tr class="${x ? "click" : ""}" ${x ? `onclick="jcToggle(${jsq(x.uid)})"` : ""}>${selTd}<td>${x ? `<span class="hint">${open ? "▾" : "▸"}</span> ` : ""}<b>${esc(c.title)}</b><div class="hint mono">${esc(c.feature)} / ${esc(c.id)}</div>${manualPill(c.manual?.length ? c.manual : c.x?.manual_needs)}${jcUncOpen(c) ? jcUncPill(c.x) : ""}${c.dry ? `<div class="hint wrapcell">${(c.dry.issues || []).map(i => "卡在：" + esc(i)).concat((c.dry.fixed || []).map(i => "已修：" + esc(i))).join("；")}</div>` : ""}</td>
-    <td style="white-space:nowrap">${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${jcUncOpen(c) ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测，补测前不算通过：${esc(x.uncovered)}">待补测</span></div>`
-      : x?.retest ? `<div style="margin-top:5px"><span class="pill ${x.retest.verdict === "pass" ? "ok" : "bad"}" style="font-size:11px" title="${esc((x.retest.by || "") + " " + fmtT(x.retest.t) + (x.retest.note ? "：" + x.retest.note : ""))}">${x.retest.verdict === "pass" ? "已补测通过" : "补测未通过"}</span></div>` : ""}</td>
+    <td style="white-space:nowrap">${jcUncOpen(c) && c.verdict === "pass" ? `${partialPill("测到的部分通过；没测到的部分要人工补测，补测前不算通过：" + x.uncovered)}<div class="hint" style="margin-top:3px">待人工补测</div>`
+      : `${c.verdict ? vpill(c.verdict) : (j.status === "running" ? '<span class="hint">待测</span>' : '<span class="hint">—</span>')}${jcUncOpen(c) ? `<div style="margin-top:5px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的部分要人工补测，补测前不算通过：${esc(x.uncovered)}">待补测</span></div>`
+      : x?.retest ? `<div style="margin-top:5px"><span class="pill ${x.retest.verdict === "pass" ? "ok" : "bad"}" style="font-size:11px" title="${esc((x.retest.by || "") + " " + fmtT(x.retest.t) + (x.retest.note ? "：" + x.retest.note : ""))}">${x.retest.verdict === "pass" ? "已补测通过" : "补测未通过"}</span></div>` : ""}`}</td>
     ${test ? `<td>${x?.problem && x.role ? `<span class="pill gray" title="${esc(it.role ? "QA 指定" : "AI 判定：" + (x.owner_reason || ""))}">${esc(ROLE[x.role] || x.role)}</span>` : '<span class="hint">—</span>'}</td>
       <td>${x?.problem ? `${ipill(it.status || "open")}${it.jira ? ` <b>${jiraA(it.jira)}</b><span class="hint"> ${esc(it.jira_status || "")}${it.assignee ? " · " + esc(it.assignee) : ""}</span>${jcMergedPill(x)}` : ""}${jcRegLine(x)}` : '<span class="hint">—</span>'}</td>` : ""}
     <td class="hint" style="white-space:nowrap">${c.t ? fmtT(c.t) : ""}</td>
@@ -797,7 +798,7 @@ function jcDetail(uid, test, inDrawer){
       ${jcRetestHtml(uid, r)}</div>` : ""}
     ${expect || r.actual ? `<div class="cd-cmp">
       <div><div class="cd-lab">期望</div><div class="cd-box exp">${expect ? esc(expect) : '<span class="hint">—</span>'}</div></div>
-      <div><div class="cd-lab">实际 ${r.verdict ? vpill(r.verdict) : ""}</div><div class="cd-box ${vk}">${r.actual ? esc(r.actual) : '<span class="hint">—</span>'}</div></div></div>` : ""}
+      <div><div class="cd-lab">实际 ${r.uncovered && !r.retest && r.verdict === "pass" ? partialPill() : r.verdict ? vpill(r.verdict) : ""}</div><div class="cd-box ${vk}">${r.actual ? esc(r.actual) : '<span class="hint">—</span>'}</div></div></div>` : ""}
     ${r.note || tp.note ? `<div><div class="cd-lab">备注</div><div class="cd-note">${esc(r.note || tp.note)}</div></div>` : ""}
     <div class="cd-meta">${meta("依据", r.basis)}${meta("需求来源", tp.ref)}
       ${meta("包版本 / 设备", [[r.app_version, r.app_code && `(${r.app_code})`].filter(Boolean).join(" "), r.model, r.platform].filter(Boolean).join(" · "))}
@@ -1665,7 +1666,7 @@ function vtReqCard(q){
           <span class="hint" style="white-space:nowrap">已测 ${tested} / ${tps.length}${last.fail ? ` · <b style="color:var(--v-fail)">失败 ${last.fail}</b>` : ""}${last.mismatch ? ` · 不一致 ${last.mismatch}` : ""}</span>
           <span style="flex:1;min-width:100px;max-width:260px">${stackBar(last, tps.length, 8)}</span>
           <span class="hint" style="font-size:11.5px">已确认 ${basis.confirmed || 0} · 配置 ${basis.config || 0}${basis.port ? ` · 原作 ${basis.port}` : ""}${basis.impl ? ` · 实现 ${basis.impl}` : ""} · 探索 ${basis.explore || 0}</span>
-          ${q.stage === "draft" ? `<span class="pill warn" style="font-size:11px" title="情报还在收集阶段：现在就能开测——有依据的用例照常判结论，只有挂在待确认项上的用例先记观察；待确认项清零后点「定稿」出最终版的情报和用例">草稿${q.open_items ? `（待确认 ${q.open_items}）` : "（可定稿）"}</span>` : q.stage === "final" ? `<span class="pill ok" style="font-size:11px" title="待确认项已清零，情报和用例已定稿">已定稿</span>` : ""}
+          ${q.stage === "draft" ? `<span class="pill warn" style="font-size:11px" title="情报还在收集阶段：现在就能开测——有依据的用例照常判结论，只有挂在待确认项上的用例先记观察；待确认项清零后自动建定稿任务，出最终版的情报和用例">草稿${q.open_items ? `（待确认 ${q.open_items}）` : "（待定稿）"}</span>` : q.stage === "final" ? `<span class="pill ok" style="font-size:11px" title="待确认项已清零，情报和用例已定稿">已定稿</span>` : ""}
           ${q.pending.length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="待确认的期望字段（没依据的 + 标了「请看一眼」的）：${esc(q.pending.map(k => FIELD_NAMES[k] || k).join("、"))}${(q.reference || []).length ? `\n操作类字段 ${q.reference.length} 个（入口 / 造数 / 观察等）不计入，${q.reference_verified ? "已有用例跑出结论，算实测过" : "跑一遍用例即实测验证"}` : ""}">待确认 ${q.pending.length}</span>` : ""}
           ${q.inconsistencies.length ? `<span class="pill bad" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="${esc((q.inconsistency_items || []).filter(x => INC_BLOCK.has(x.kind) && !x.resolved).map(x => typeof x.item === "string" ? x.item : (x.item.item || JSON.stringify(x.item))).join("\n"))}">不一致 ${q.inconsistencies.length}</span>` : ""}
           ${(q.observed_points || []).length ? `<span class="pill warn" style="font-size:11px;cursor:pointer" onclick="vtConfirm()" title="这些用例没有确认过的期望，测出来只能记「观察」；请策划说观察到的是不是想要的效果：\n${esc(q.observed_points.join("\n"))}">观察待定期望 ${q.observed_points.length}</span>` : ""}
@@ -1682,7 +1683,7 @@ function vtReqCard(q){
           : q.brief === "missing" ? `<button class="primary" onclick="vtBriefJob(${jsq(q.name)}, ${jsq(q.title || q.name)}, false)">让 AI 生成情报</button>`
           : ["inherit","base"].includes(q.brief) ? `<button onclick="vtRefreshJob([${jsq(q.name)}])" title="按最新代码刷新入口 / UI 路径 / GM / 探针，期望不动">刷新代码</button>`
           : q.stage === "draft" && q.open_items ? `<button onclick="vtConfirm()" title="待确认项清零后才能定稿">去确认（${q.open_items}）</button>`
-          : q.stage === "draft" ? `<button class="primary" onclick="vtFinalizeJob([${jsq(q.name)}])" title="待确认项已清零：让 AI 按确认结果出最终版情报和测试用例">定稿</button>` : ""}
+          : q.stage === "draft" ? `<button onclick="vtFinalizeJob([${jsq(q.name)}])" title="待确认项清零后会自动定稿；自动定稿的任务失败 / 被取消、情报之后又没改过时不再自动重试，在这里手动重来">重新定稿</button>` : ""}
         ${tps.length ? `<button onclick="VT.open.has(${jsq(q.name)}) ? VT.open.delete(${jsq(q.name)}) : VT.open.add(${jsq(q.name)});renderVersion()">${open ? "收起用例 ▴" : `选择用例 ▾`}${ns ? `（${ns}）` : ""}</button>` : ""}
         <span class="menu-wrap"><button onclick="vtReqMore(this, ${jsq(q.name)}, ${jsq(q.title || q.name)}, ${jsq(q.brief)})" title="更多操作">⋯</button></span>
       </div>
