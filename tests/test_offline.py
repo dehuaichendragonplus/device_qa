@@ -2093,9 +2093,19 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(P.open_items(b), 0)
             self.assertEqual([t["basis"] for t in b["test_points"]], ["confirmed", "port", "confirmed"])   # 用例跟着确认 / 定夺升级
             import jobs as J
-            st, v = self.get("/api/version?project=demo&version=8.8.0")              # 待确认清零：打开版本页就自动建定稿任务，不用人点
+            self.assertEqual(J.finalize_needs(b), [])                                      # 只确认了原值、定夺以代码为准且有用例引用：不用改写
+            st, v = self.get("/api/version?project=demo&version=8.8.0")              # 待确认清零：打开版本页就自动定稿，不用人点
             self.assertEqual(st, 200, v)
+            b = P.load_feature("demo", "fz", "8.8.0")
+            self.assertEqual(b["stage"], "final"); self.assertIn("自动定稿", P._read_json(b["path"])["finalized_by"])
+            self.assertEqual([x for x in J.list_jobs("demo", "8.8.0") if x["kind"] == "finalize"], [])   # 直接标定稿，不建 AI 任务
+            raw = P._read_json(b["path"])                                                  # 策划改过值：要 AI 改写用例，才建定稿任务
+            raw.update(stage="draft"); raw["rules"]["previous_value"] = "每天 1 次"
+            with open(b["path"], "w", encoding="utf-8") as f:
+                json.dump(raw, f, ensure_ascii=False)
+            st, v = self.get("/api/version?project=demo&version=8.8.0")
             fin = [x for x in J.list_jobs("demo", "8.8.0") if x["kind"] == "finalize"]
+            self.assertEqual(fin[0]["items"][0]["rewrite"], ["字段 rules 策划改过值"])
             self.assertEqual([(x["status"], x["items"][0]["feature"]) for x in fin], [("queued", "fz")])
             self.assertIsNone(J.auto_finalize("demo", "8.8.0"))                            # 已有进行中的不重复建
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})

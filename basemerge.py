@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile as P  # noqa: E402
 import jsonkeep as JK  # noqa: E402
 
-_DROP = ("touches", "carried_from", "refreshed", "version", "removes", "stage", "finalized", "basis")
+_DROP = ("touches", "carried_from", "refreshed", "version", "removes", "stage", "finalized", "finalized_by", "basis")
 _KEEP_BASE = ("history", "updated_in", "status", "doc")   # 基础说明书自己的来历 / 说明不被版本覆盖（基础没有时才用版本的）
 REWRITE_RE = re.compile(r"由\s*([A-Za-z0-9_]+)\s*/\s*([A-Za-z0-9_\-.]+)\s*改写")
 
