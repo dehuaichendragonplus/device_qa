@@ -682,6 +682,8 @@ def version_detail(project, version, platform=None):
                     dryrun=DR.summary(b), manual=sum(1 for t in tps if t.get("manual")), pending_points=sum(1 for t in tps if t.get("pending_on")),
                     defaulted=ikc.get("defaulted", 0), change_notes=P._read_json(b["path"]).get("change_notes") if b.get("path") else None)
         reqs.append(item)
+    if any(q.get("is_version") and q.get("stage") == "draft" and not q.get("open_items") for q in reqs):
+        J.auto_finalize(project, version, "控制台")   # 待确认已清零的草稿自动定稿，不用人点
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
     tot["platforms"] = pstat
@@ -841,6 +843,13 @@ def _cf(fn, project, version, *a):
         raise ApiError(str(e), 404)
     except (CF.ConfirmError, JF.JiraError, ValueError) as e:
         raise ApiError(str(e))
+
+
+def _cf_fin(fn, project, version, *a):
+    """回写答复 / 以实现为准之后：待确认清零的需求自动建定稿任务。"""
+    out = _cf(fn, project, version, *a)
+    J.auto_finalize(project, version, "确认回写")
+    return out
 
 
 def change_notes(project, version=None, since=None):
@@ -1189,8 +1198,8 @@ POST_ROUTES = {
     "/api/jira/merge/file": lambda b: _jf(JF.file_merged, b.get("uids") or [], b.get("summary") or None, b.get("description") or None),
     "/api/jira/sync": jira_sync,
     "/api/confirm/send": lambda b: _cf(CF.send, b.get("project"), b.get("version"), b.get("keys") or None),
-    "/api/confirm/apply": lambda b: _cf(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),
-    "/api/confirm/accept_impl": lambda b: _cf(CF.accept_impl, b.get("project"), b.get("version"), b.get("codes"), b.get("by")),
+    "/api/confirm/apply": lambda b: _cf_fin(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),
+    "/api/confirm/accept_impl": lambda b: _cf_fin(CF.accept_impl, b.get("project"), b.get("version"), b.get("codes"), b.get("by")),
     "/api/confirm/money/sign": lambda b: _cf(CF.sign_money, b.get("project"), b.get("version"), b.get("by"), b.get("codes") or None),
     "/api/confirm/inherit": lambda b: _cf(CF.inherit, b.get("project"), b.get("version"), b.get("names") or None, False),
     "/api/regress": regress_create,

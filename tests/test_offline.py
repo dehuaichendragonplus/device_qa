@@ -2092,12 +2092,22 @@ class TestControlRoom(unittest.TestCase):
             b = P.load_feature("demo", "fz", "8.8.0")
             self.assertEqual(P.open_items(b), 0)
             self.assertEqual([t["basis"] for t in b["test_points"]], ["confirmed", "port", "confirmed"])   # 用例跟着确认 / 定夺升级
+            import jobs as J
+            st, v = self.get("/api/version?project=demo&version=8.8.0")              # 待确认清零：打开版本页就自动建定稿任务，不用人点
+            self.assertEqual(st, 200, v)
+            fin = [x for x in J.list_jobs("demo", "8.8.0") if x["kind"] == "finalize"]
+            self.assertEqual([(x["status"], x["items"][0]["feature"]) for x in fin], [("queued", "fz")])
+            self.assertIsNone(J.auto_finalize("demo", "8.8.0"))                            # 已有进行中的不重复建
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
-            self.assertEqual(st, 200, r)
-            g = self.ai("qa_job", op="next", job_id=r["job"]["id"])
+            self.assertEqual((st, r.get("existing"), r["job"]["id"]), (200, True, fin[0]["id"]))
+            g = self.ai("qa_job", op="next", job_id=fin[0]["id"])
             self.assertTrue(g["groups"][0]["write_to"].endswith(os.path.join("8.8.0", "fz.json")))
             self.assertTrue(any("stage='final'" in x for x in g["instructions"]))
-            self.ai("qa_job", op="finish", job_id=r["job"]["id"], summary="x")
+            self.ai("qa_job", op="finish", job_id=fin[0]["id"], summary="x", status="failed")
+            self.assertIsNone(J.auto_finalize("demo", "8.8.0"))                            # 失败后情报没改过：不自动重试，留给人「重新定稿」
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
+            self.assertEqual(st, 200, r); self.assertFalse(r.get("existing"))
+            self.post("/api/job/cancel", {"id": r["job"]["id"]})
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 

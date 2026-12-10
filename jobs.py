@@ -14,6 +14,7 @@ AI 自己拆出检查项逐条 qa_record，结论照样进台账 / 报告 / 提�
 kind="confirm"（回写策划答复：策划在 Jira 或飞书 / 微信里对「待策划确认」单的答复，格式不限，AI 读懂后用 qa_job(op=confirm_apply) 回写情报；
 不需要设备，note 里放 QA 粘贴的答复原文）。
 kind="finalize"（定稿：需求情报的待确认项全部解决后，按确认 / 原作核实 / 定夺结果把期望和测试用例写成最终版，stage 改 final）。
+  定稿不用人点：待确认清零（回写答复、以实现为准、情报任务收尾、控制台打开版本页）时 auto_finalize 自动建定稿任务，配了 AI 启动命令就直接拉起。
 生成情报分两段：kind=brief 先写草稿（stage=draft）并汇报待确认项（移植功能先回原作核实）；待确认清零后 kind=finalize 出最终版。
 草稿阶段也能建执行测试任务：有依据（配置表 / 原作 / 实现基线 / 已确认）的用例照常判结论，只有期望挂在待确认项上的用例标 pending_on、先记观察，
 待确认项解决后判据自动升级，不用等定稿。
@@ -387,7 +388,45 @@ def finish(job_id, summary="", status="done"):
         j["finished"] = round(time.time(), 3)
         j["events"].append({"t": time.time(), "what": "AI 收尾：" + STATUS[status] + (f"；还有 {len(loose)} 项没闭环，转「待闭环」" if loose else "")})
         j = _save(j)
+    if j.get("kind") in ("brief", "refresh", "confirm") and j.get("version"):   # 情报写完 / 答复回写完，待确认清零的直接定稿
+        auto_finalize(j["project"], j["version"], "情报任务收尾")
     return j
+
+
+def auto_finalize(project, version, by="自动"):
+    """待确认项已清零、还停在草稿的本版本情报，自动建「定稿情报与用例」任务（配了 AI 启动命令就拉起）。
+    已有进行中的定稿任务不重复建；情报最后一次改动之后已经跑过（失败 / 取消）的不再自动重试，留给人在控制台点「重新定稿」。
+    不抛异常（挂在回写 / 收尾 / 页面加载的路径上），返回建好的任务或 None。"""
+    try:
+        if not (project and version):
+            return None
+        m = P.load_version(project, version)
+        past = [x for x in list_jobs(project, version, 1000) if x.get("kind") == "finalize"]
+        feats = []
+        for r in m.get("requirements") or []:
+            name = (r or {}).get("name")
+            if not name:
+                continue
+            try:
+                b = P.load_feature(project, name, version)
+            except Exception:  # noqa: BLE001
+                continue
+            if (b.get("source") or {}).get("kind") != "version" or b.get("stage") != "draft" or P.open_items(b):
+                continue
+            mt = os.path.getmtime(b["path"]) if b.get("path") and os.path.exists(b["path"]) else 0
+            if any(x.get("status") in ACTIVE or (x.get("created") or 0) >= mt
+                   for x in past if name in {it.get("feature") for it in x.get("items") or []}):
+                continue
+            feats.append(name)
+        if not feats:
+            return None
+        j = create(project, version, [{"feature": f} for f in feats], "finalize", by=by)
+        if SET.get("agent_command"):
+            with contextlib.suppress(JobError):
+                j = launch(j["id"])
+        return j
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---------------------------------------------------------------- 回归闭环：问题全部关闭、回归任务全部结束，测试任务才算完成

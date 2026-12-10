@@ -983,11 +983,17 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
             by = next((a.get("by") for a in answers or [] if isinstance(a, dict) and a.get("by")), None)
             if not by:
                 raise S.QAError("bad_args", "confirm_accept_impl 要在 answers 里带一条 {by: 答复人}")
-            return CF.accept_impl(project, version, codes, by=by)
+            out = CF.accept_impl(project, version, codes, by=by)
+            if not job_id:   # 回写任务里由任务收尾统一定稿，免得定稿和后续回写同时改一份情报
+                J.auto_finalize(project, version, "确认回写")
+            return out
         for a in answers or []:
             if isinstance(a, dict) and a.get("action") in ("confirm", "change", "choose") and not a.get("by"):
                 raise S.QAError("bad_args", f"{a.get('code')} 缺 by（答复人）：只回写有人明确答复的项")
-        return CF.apply(project, version, answers or [])
+        out = CF.apply(project, version, answers or [])
+        if not job_id:
+            J.auto_finalize(project, version, "确认回写")
+        return out
     except (CF.ConfirmError, FileNotFoundError) as e:
         raise S.QAError("bad_args", str(e))
 
