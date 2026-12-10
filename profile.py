@@ -302,7 +302,7 @@ def load(name_or_path, _seen=None):
 #   probes：功能专属的数值探针 {名字: {"reflect": 表达式}}，qa_probes(feature=...) 时和项目探针合并读取（只读观察，不是期望）。
 _FEATURE_META = ("name", "title", "project", "doc", "status", "updated", "schema", "version",
                  "updated_in", "carried_from", "refreshed", "history", "removes", "generated_by_job", "generated_for", "stage", "finalized",
-                 "basis")   # 来历 / 合并记录，不是要确认的字段
+                 "basis", "dryrun", "change_notes", "inherited")   # 来历 / 合并记录，不是要确认的字段
 _FEATURE_SPECIAL = ("test_points", "probes", "touches")
 FEATURE_RULE = ("期望值判据：basis=confirmed（人确认）可判通过 / 失败；basis=config（期望取自配置表，ref 指明表 / 行 / 字段）"
                 "可判「与配置表一致 / 不一致」，须先用 config_table 读出实际表值再比，字段含义是推断的要在报告注明「含义待策划确认」；"
@@ -337,6 +337,8 @@ INCONSISTENCY_KINDS = {
                  "hint": "文档 / 工单比实现新（可能没做完）、工单问题没答复、与原作不同又没说明要改，测试结果只能判「不一致」"},
     "impl_issue": {"label": "实现存疑", "owner": "dev", "blocking": True,
                    "hint": "实现自相矛盾、疑似测试残留 / 临时写法、配置填了代码又写死兜底，交程序确认是否有意"},
+    "defaulted": {"label": "默认结论", "owner": "planner",
+                  "hint": "文档 / 工单和实现说法不同，但对应工单已关闭 / 已验收：按仓库里现成的一方（代码或配置）走，只通知不阻塞；不同意在「待确认」里否决"},
     "doc_outdated": {"label": "文档过时", "owner": None, "hint": "文档 / 工单早于实现的改动，以实现为准，仅备注两边说法"},
     "stale_doc": {"label": "说明书过期", "owner": "qa", "hint": "device-qa 自己的基础说明书 / app_map / 老用例口径过期，用例测通后随基础说明书合入更新"},
     "config_unused": {"label": "配置冗余", "owner": "dev", "hint": "配置表有、代码不读或数据形态异常，交程序确认是否清理"},
@@ -344,10 +346,28 @@ INCONSISTENCY_KINDS = {
 }
 
 
+DEFAULT_CHOICES = ("code", "config")   # 默认结论只能取仓库里现成的一方
+
+
+def inconsistency_default(item):
+    """conflict 条目写了 default（"code" / "config"，或 {choice, why}）→ 默认结论取哪一方；没写、写了别的、或标了 hold 的返回 None。
+    默认结论 = 不等人答复就按这一方走（用例判据跟着升到 impl / config），只通知；策划不同意可以在待确认里否决（照常定夺）。"""
+    if not isinstance(item, dict) or item.get("hold"):
+        return None
+    d = item.get("default")
+    c = d.get("choice") if isinstance(d, dict) else d
+    return c if c in DEFAULT_CHOICES else None
+
+
 def inconsistency_kind(item):
-    """没写 kind 或写错的按 conflict 处理（保守：宁可交策划看一眼）。"""
+    """没写 kind 或写错的按 conflict 处理（保守：宁可交策划看一眼）。conflict 带默认结论的归到 defaulted（不阻塞）。"""
     k = item.get("kind") if isinstance(item, dict) else None
-    return k if k in INCONSISTENCY_KINDS else "conflict"
+    if k == "defaulted":   # 只能由 conflict + default 推出来，不能直接写
+        k = "conflict"
+    k = k if k in INCONSISTENCY_KINDS else "conflict"
+    if k == "conflict" and inconsistency_default(item):
+        return "defaulted"
+    return k
 
 
 def inconsistency_list(fields_or_raw):
@@ -441,7 +461,7 @@ def _field_basis(v):
     return "unconfirmed"
 
 
-def _point_basis(tp, fields=None, resolved=None):
+def _point_basis(tp, fields=None, resolved=None, defaulted=None):
     if tp.get("confirmed_by"):
         return "confirmed"
     ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
@@ -456,6 +476,8 @@ def _point_basis(tp, fields=None, resolved=None):
     fr = ex.get("from_resolution")   # 期望来自策划对某条不一致的定夺（resolution 里记了定夺人）
     if isinstance(fr, str) and fr in (resolved or ()):
         return "confirmed"
+    if isinstance(fr, str) and fr in (defaulted or {}):   # 不一致按默认结论走：判据取那一方（实现基线 / 配置表），不算人确认
+        return "impl" if defaulted[fr] == "code" else "config"
     ff = ex.get("from_field")   # 期望来自本说明书的某个期望字段：字段确认 / 核实了，用例跟着升级
     fb = ((fields or {}).get(ff) or {}).get("basis") if isinstance(ff, str) else None
     if fb in ("confirmed", "port", "config", "impl"):
@@ -756,12 +778,14 @@ def load_feature(project, name, version=None):
                         if basis != "unconfirmed" and basis != "plain":
                             by_basis["unconfirmed"].append(k)
             incs = inconsistency_list(fields)
-            incs = [{"kind": inconsistency_kind(x), "owner": inconsistency_owner(x), "value": x, "resolved": inconsistency_resolved(x)} for x in incs]   # value 是原文（对象或字符串）
-            resolved = {str(x.get("item")) for x in inconsistency_list(fields) if inconsistency_resolved(x)}
+            incs = [{"kind": inconsistency_kind(x), "owner": inconsistency_owner(x), "value": x, "resolved": inconsistency_resolved(x),
+                     **({"default": inconsistency_default(x)} if inconsistency_kind(x) == "defaulted" else {})} for x in incs]   # value 是原文（对象或字符串）
+            resolved = {str(x.get("item")) for x in inconsistency_list(fields) if isinstance(x, dict) and inconsistency_resolved(x)}
+            defaulted = {str(x["value"].get("item")): x["default"] for x in incs if x.get("default") and not x["resolved"]}
             points = []
             for tp in raw.get("test_points") or []:
                 if isinstance(tp, dict) and not tp.get("deprecated"):
-                    points.append({**tp, "basis": _point_basis(tp, fields, resolved)})
+                    points.append({**tp, "basis": _point_basis(tp, fields, resolved, defaulted)})
             count = {b: sum(1 for t in points if t["basis"] == b) for b in ("confirmed", "config", "port", "impl", "explore")}
             warnings = _config_refs_check(project, raw)
             return {"name": raw.get("name") or name, "title": raw.get("title"), "project": raw.get("project") or project,

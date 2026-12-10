@@ -15,7 +15,11 @@ kind="confirm"（回写策划答复：策划在 Jira 或飞书 / 微信里对「
 不需要设备，note 里放 QA 粘贴的答复原文）。
 kind="finalize"（定稿：需求情报的待确认项全部解决后，按确认 / 原作核实 / 定夺结果把期望和测试用例写成最终版，stage 改 final）。
 生成情报分两段：kind=brief 先写草稿（stage=draft）并汇报待确认项（移植功能先回原作核实）；待确认清零后 kind=finalize 出最终版。
-草稿阶段的需求默认不能建执行测试任务（allow_draft 才行，结论只当探索）。
+草稿阶段也能建执行测试任务：有依据（配置表 / 原作 / 实现基线 / 已确认）的用例照常判结论，只有期望挂在待确认项上的用例标 pending_on、先记观察，
+待确认项解决后判据自动升级，不用等定稿。
+kind="dryrun"（干跑校准：上真机把每条用例的入口、造数、探针、观察点走一遍，只验证「这条用例测得出来」，不判对错、不进台账；
+走不通的就地修情报的操作信息，修不了的写明原因 / 补上 needs，结果用 qa_job(op=dryrun_apply) 写回用例的 dryrun 标记）。
+用例的 needs（需要的测试能力，见 caps.py）在建任务和领任务时与设备能力比对：缺能力的用例进人工清单（items[].manual），AI 不执行、直接记 skip。
 测试 / 回归任务里 AI 记某个用例通过时，这个用例随即更新进基础说明书（basemerge.merge_point），不另建任务。
 """
 import contextlib
@@ -31,16 +35,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compat as C  # noqa: E402
 import profile as P  # noqa: E402
 import record as R  # noqa: E402
+import caps as CAP  # noqa: E402
 import settings as SET  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"queued": "等待 AI 领取", "running": "AI 执行中", "waiting": "待回归闭环", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
 CLOSED_ISSUE = ("verified", "closed", "invalid", "dup")   # 问题闭环：回归通过已关闭 / Jira 上直接关闭 / 不是问题 / 重复
 KINDS = {"test": "执行测试", "custom": "自定义测试", "brief": "生成需求情报", "refresh": "按最新代码刷新情报", "regress": "回归测试",
-         "confirm": "回写策划答复", "finalize": "定稿情报与用例"}
+         "confirm": "回写策划答复", "finalize": "定稿情报与用例", "dryrun": "干跑校准"}
 TESTLIKE = ("test", "custom")   # 测出问题要回归闭环的任务
-DEVICE_KINDS = ("test", "custom", "regress")   # 要上真机的任务
-VERSION_LOCKED = ("test", "custom")   # 带版本时，手机上装的包版本必须就是这个版本（回归可能在更新的包上验）
+DEVICE_KINDS = ("test", "custom", "regress", "dryrun")   # 要上真机的任务
+VERSION_LOCKED = ("test", "custom", "dryrun")   # 带版本时，手机上装的包版本必须就是这个版本（回归可能在更新的包上验）
 PLATFORMS = {"android": "Android", "ios": "iOS"}
 ACTIVE = ("queued", "running")
 
@@ -176,7 +181,8 @@ def _resolve_items(project, version, items, kind):
             if i not in tps:
                 raise JobError(f"需求 {feat} 没有测试用例 {i}")
             out.append({"feature": feat, "id": i, "title": tps[i].get("title") or i, "basis": tps[i].get("basis"),
-                        "brief": (b.get("source") or {}).get("kind") or "base"})
+                        "brief": (b.get("source") or {}).get("kind") or "base",
+                        **({"needs": [str(n) for n in tps[i]["needs"]]} if isinstance(tps[i].get("needs"), list) and tps[i]["needs"] else {})})
     seen, uniq = set(), []
     for x in out:
         k = (x["feature"], x.get("id"))
@@ -218,13 +224,11 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
         if same:
             raise DuplicateJob(same[0])
     its = _resolve_items(project, version, items, kind)
-    if kind == "test" and not allow_draft:   # 草稿情报的期望还没定，测出来的结论站不住
-        dr = drafts(project, version, its)
-        if dr:
-            raise JobError("这些需求的情报还是草稿，期望和用例没定稿：" + "、".join(f"{f}（待确认 {n}）" if n else f"{f}（待定稿）" for f, n in dr)
-                           + "。先在「待策划确认」清零并定稿；确实要先测，勾选「草稿也测」（结论只当探索）")
+    # 草稿不挡开测（allow_draft 只为兼容老调用，不再起作用）：有依据的用例照常判，期望挂在待确认项上的用例由 detail 标 pending_on、先记观察
+    if kind in ("test", "dryrun"):   # 缺测试能力的用例直接标进人工清单（设备还没定时按 adb 算，领任务拿到会话后再比一次）
+        mark_manual(its, P.load(project), CAP.conn_of(serial))
     cfg_basis = None
-    if kind == "test" and version:   # 情报 / 用例按哪版配置表写的，必须和测试会读到的配置表一致，否则测出来的「不一致」站不住
+    if kind in ("test", "dryrun") and version:   # 情报 / 用例按哪版配置表写的，必须和测试会读到的配置表一致，否则测出来的「不一致」站不住
         cfg_basis = config_gate(project, version, [x["feature"] for x in its if x.get("feature")])
     its, dups = active_dups(project, version, kind, its)   # 已有进行中任务在做的项不重复建
     if dups and not its:
@@ -260,6 +264,43 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
             raise DuplicateJob(dups[0])
         _save(job)
     return job
+
+
+def mark_manual(items, prof, conn=None):
+    """按能力给任务的用例标人工清单：needs 里有当前不具备的 → it["manual"] = [{need, cap, label, fix}]；都具备的去掉标记。返回人工清单条数。"""
+    avail = CAP.available(prof, conn)
+    n = 0
+    for it in items or []:
+        un = CAP.unmet(it.get("needs"), avail)
+        if un:
+            it["manual"] = un
+            n += 1
+        else:
+            it.pop("manual", None)
+    return n
+
+
+def set_conn(job_id, conn):
+    """领任务 / 开会话后知道了连接方式：按实际能力重算人工清单（局域网直连没有 adb，杀进程类用例转人工）。"""
+    with _lock():
+        j = get(job_id)
+        if j.get("kind") not in ("test", "dryrun") or j.get("conn") == conn or not conn:
+            return j
+        j["conn"] = conn
+        mark_manual(j["items"], P.load(j["project"]), conn)
+        return _save(j)
+
+
+def _pending_on(tp, b):
+    """用例的期望挂在哪个还没解决的待确认项上（字段名 / 不一致 item）；没有返回 None。"""
+    ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
+    ff, fr = ex.get("from_field"), ex.get("from_resolution")
+    if isinstance(ff, str) and ff in (b.get("unconfirmed") or []):
+        return {"type": "field", "key": ff}
+    if isinstance(fr, str) and any(str((x["value"].get("item") if isinstance(x["value"], dict) else x["value"])) == fr
+                                   and x["kind"] in P.BLOCKING_KINDS and not x["resolved"] for x in b.get("inconsistencies") or []):
+        return {"type": "conflict", "item": fr}
+    return None
 
 
 def app_version_matches(test_version, app_version):
@@ -456,6 +497,7 @@ def detail(job_id, with_points=True):
     for it in j["items"]:
         groups.setdefault(it["feature"], []).append(it)
     feats = []
+    avail = CAP.available(P.load(j["project"]), j.get("conn") or CAP.conn_of(j.get("serial"))) if j["kind"] in ("test", "dryrun") else {}
     if j["kind"] == "regress":   # 修复方的回复以最新同步的为准（建任务之后 Jira 上可能又补了说明）
         iss = R.issues()
         for it in j["items"]:
@@ -464,14 +506,30 @@ def detail(job_id, with_points=True):
                 it["fix_notes"] = [{k: c.get(k) for k in ("author", "author_name", "created", "body")} for c in ns]
     for feat, its in groups.items():
         g = {"feature": feat, "items": its}
-        if with_points and j["kind"] in ("test", "regress") and feat:
+        if with_points and j["kind"] in ("test", "regress", "dryrun") and feat:
             try:
                 b = P.load_feature(j["project"], feat, j.get("version"))
                 want = {x.get("id") for x in its}
                 g["title"] = b.get("title")
                 src = b.get("source") or {}
                 g["brief_from"] = {"version": "本版本需求情报", "inherit": f"沿用 {src.get('from')} 的需求情报", "base": "基础说明书"}.get(src.get("kind"), "基础说明书")
-                g["test_points"] = [tp for tp in b.get("test_points") or [] if tp.get("id") in want]
+                man = {x.get("id"): x["manual"] for x in its if x.get("manual")}
+                pts = []
+                for tp in b.get("test_points") or []:
+                    if tp.get("id") not in want:
+                        continue
+                    tp = dict(tp)
+                    if tp["id"] in man:   # 缺测试能力：不执行，直接记 skip（qa_record 自动带上 manual_needs）
+                        tp["manual"] = man[tp["id"]]
+                    elif tp.get("needs"):
+                        hw = CAP.how(tp["needs"], avail)
+                        if hw:
+                            tp["needs_how"] = hw
+                    po = _pending_on(tp, b) if tp.get("basis") == "explore" else None
+                    if po:
+                        tp["pending_on"] = po
+                    pts.append(tp)
+                g["test_points"] = pts
                 # 完整情报：规则、入口、造数（GM）、探针、日志、BI、已知限制、不一致……执行前通读，期望以它为准
                 g["brief"] = {k: v for k, v in b.items() if k not in ("test_points", "touches", "rule")}
                 g["brief"]["test_point_ids"] = [tp.get("id") for tp in b.get("test_points") or []]
@@ -502,6 +560,17 @@ def detail(job_id, with_points=True):
         out["base_dir"] = base_dir(j["project"])
         out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
         out["generated_bases"] = generated_bases(j)
+        try:   # 开发时随代码提交的变更情报：先汇总它们，再用 git 记录查漏
+            import changenote as CN
+            repo = CN.repo_of(j["project"])
+            if repo:
+                notes = CN.for_version(repo, j.get("version"))
+                out["change_notes"] = {"repo": repo, "dir": CN.notes_dir(repo), "count": len(notes),
+                                       "notes": [{k: v for k, v in n.items() if k != "_problems"} | ({"_problems": n["_problems"]} if n["_problems"] else {})
+                                                 for n in notes],
+                                       "check": f"python3 {os.path.join(HERE, 'changenote.py')} --repo {shlex.quote(repo)} check --since <上一个发版点>"}
+        except Exception as e:  # noqa: BLE001
+            out["change_notes"] = {"error": str(e)}
     if with_points and j["kind"] in TESTLIKE and j.get("version"):
         try:   # 版本背景：本版本的标题、需求文档、需求清单
             m = P.load_version(j["project"], j["version"])
@@ -511,6 +580,10 @@ def detail(job_id, with_points=True):
             pass
     if with_points and j["kind"] in ("test", "custom", "regress"):
         out["rule"] = P.FEATURE_RULE
+    if j["kind"] in ("test", "dryrun"):
+        out["capabilities"] = {k: v for k, v in avail.items() if v["ok"] and v["how"] != "工具自带"}
+        out["manual_list"] = [{"feature": it["feature"], "id": it.get("id"), "title": it.get("title"), "needs": [x["label"] for x in it["manual"]]}
+                              for it in j["items"] if it.get("manual")]
     return out
 
 
@@ -570,13 +643,19 @@ def _custom_instructions(j):
 INC_KINDS_GUIDE = ("每条带 kind：doc_outdated（文档 / 工单早于实现的改动，以实现为准，仅备注两边说法）/ conflict（文档 / 工单比实现新、可能没做完，"
                    "工单问题没答复，或与原作不同又没说明要改，交策划）/ impl_issue（实现自相矛盾、疑似测试残留 / 临时写法、配置填了代码又写死兜底，交程序）"
                    "/ stale_doc（device-qa 老说明书、app_map、老用例口径过期）/ config_unused（配置表有、代码不读或数据异常，交程序）"
-                   "/ note（三方其实一致、只是配置表没字段，仅备注）；先后分不清的写 note 并附两边出处，不要默认写 conflict")
+                   "/ note（三方其实一致、只是配置表没字段，仅备注）；先后分不清的写 note 并附两边出处，不要默认写 conflict。"
+                   "conflict 的默认结论：文档 / 工单和实现说法不同，但对应工单已经关闭 / 已验收、或文档之后实现又改过，实际多半以仓库里现成的一方为准——"
+                   "这类写 default: {choice: 'code' | 'config', why: 一句话理由}，不计入待确认、不挡定稿，只知会策划（策划可否决）；"
+                   "只有文档比实现新**且**对应工单还没关（可能没做完）、或涉及钱 / 奖励口径的，才不写 default（要策划定夺）；impl_issue 不能写 default")
 # 期望依据口径（实现基线），生成情报的任务共用
 IMPL_GUIDE = ("期望依据：需求文档 / 工单常是中间稿，以当前实现为准是默认——配置表有的写 source='config'，只有代码里有的写 source='impl'、"
               "value 写代码的实际写法、ref 指到代码文件:行（用例 expect.from_impl 写同样的 ref），不进待确认。"
               "只有必须有人看一眼的才标 review={reason, owner: planner|dev|qa, kind: residue|money|self_conflict|port_diff|pending_req}："
               "疑似测试残留 / 临时写法、价格 / 计费点 / 概率 / 限购 / 奖励发放口径、实现自相矛盾、与原作不同又没说明要改、文档或工单比实现新可能没做完。"
-              "review 只列事实，不替人下结论。")
+              "review 只列事实，不替人下结论。"
+              "用例的 needs：这条用例要用到的测试能力（" + CAP.guide() + "），写能力名、可带参数（如 build_variant:EndBoostMode=0）；"
+              "不需要特殊能力的不写。开测前工具按设备和项目声明的能力比对，缺能力的用例直接转人工。"
+              "一条用例里只有一部分要特殊能力的，拆成两条：能自动测的一条、要特殊能力的一条。")
 
 
 def _confirm_instructions(j):
@@ -616,7 +695,33 @@ def _finalize_instructions(j):
             "全部写完 qa_job(op='finish', summary=…)：每个需求改了哪些用例（新增 / 重写 / 删除）、用例判据分布（confirmed / config / port / impl / explore）、还剩哪些 explore 及原因。"]
 
 
+def _dryrun_instructions(j):
+    dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
+    return [f"这是「干跑校准」任务：项目 {j['project']} 版本 {j.get('version')}，共 {len(j['items'])} 个测试用例。目的只有一个：确认每条用例**测得出来**，"
+            "不判对错、不调 qa_record（干跑结果不进台账）。",
+            f"先 guide(topic='feature_test') 看流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。"
+            f"手机上装的包版本必须是 {j.get('version')}。",
+            "每个 groups[].brief 是该需求的完整情报，groups[].test_points 是要干跑的用例。逐条走一遍，只核对「怎么操作、怎么观察」：",
+            "  1) 入口：brief.entry 和用例 steps 里的界面 / 节点，用 ui_state / ui_tree 核对节点真的存在、能点到；",
+            "  2) 造数：setup 和 steps 里的 GM，先 gm_list 核对分类和成员名存在，再实际执行，确认状态真的造出来了（用探针或界面读回）；",
+            "  3) 观察：observe 里的探针用 qa_probes(feature=…) 读一遍（读不出就是表达式错了），界面节点用 ui_tree 核对，日志关键字用 logs_read(grep=…) 试一次能否命中；",
+            "  4) 期望能不能算：from_config 的表 / 行 / 字段用 config_table 读得到；占位（<UnlockLevel-1> 这类）代得出具体值。",
+            "走不通的就地修情报（文件路径是 groups[].brief.path，保留原格式，只改这些操作信息）：entry / in_level_ui 等入口和 UI 节点路径、setup 造数步骤、"
+            "probes 探针表达式、test_points 的 steps / observe / setup。真机跑通的字段标 source='device'。"
+            "**不许改**：期望类字段的 value / source / ref / confirmed_by，test_points 的 expect / confirmed_by / id。发现表现和期望对不上不是干跑要管的事，"
+            "只在 issues 里记一句，留给正式测试判。",
+            "修不了的分两种：a) 这条用例需要当前没有的测试能力（杀进程、断网、沙盒支付、新号、另一种包、真实对局…）→ needs 写上对应能力名（"
+            + CAP.guide() + "；可带参数，如 build_variant:EndBoostMode=0），以后开测前自动转人工；"
+            "b) 情报本身有问题（入口找不到、GM 不存在、状态造不出来、探针读不出又修不了）→ ok=false，issues 写清卡在哪一步、看到了什么。",
+            "带 manual 的用例（已知缺能力）不用干跑，原样跳过。能力怎么用看返回的 capabilities 和用例的 needs_how。",
+            "每干跑完几条就回写一次：qa_job(op='dryrun_apply', results=[{feature, id, ok: true|false, issues: [...], needs: [...], fixed: ['改了什么']}])。"
+            "ok=true 表示这条用例从入口到观察全部走得通；needs 填了且当前不具备的，ok 写 false。",
+            "全部做完：session_close，再 qa_job(op='finish', summary=…)：走通几条、修了哪些操作信息、转人工几条（按能力分组）、还有哪些走不通及原因。"]
+
+
 def instructions(j):
+    if j["kind"] == "dryrun":
+        return _dryrun_instructions(j)
     if j["kind"] == "finalize":
         return _finalize_instructions(j)
     if j["kind"] == "confirm":
@@ -642,6 +747,12 @@ def instructions(j):
                 f"按 skill {os.path.join(HERE, 'skills', 'feature-brief-draft', 'SKILL.md')} 的流程：读需求文档（版本清单 doc / 需求的 doc 字段、guide 里的手册）、"
                 "读代码与配置表，写到每个需求的 write_to 路径。没有依据的字段不要写 confirmed_by。",
                 IMPL_GUIDE,
+                "变更情报（返回里的 change_notes）：开发时随代码提交的「这次改了什么、依据是谁说的、怎么触发、怎么看」。有的话先读它们，再读代码："
+                "a) how_to_test 的入口 / GM / 探针 / 观察点直接用（照样要在代码里核一遍成员名）；b) intent 里 from=planner / dev / qa 且带 who + quote 的规则点，"
+                "是人在开发时已经表过态的——对应的期望字段写 confirmed_by=who、confirm_quote=quote、ref='变更情报 <id>'，不再进待确认（这是 confirmed_by 唯一允许 AI 代填的情况，"
+                "quote 必须原样照抄变更情报里的原话）；from=ai / ticket / port 的照常按配置表 → 原作 → 实现取依据；c) review / not_done / needs 照搬进情报对应位置；"
+                "d) 情报顶层写 change_notes: [用到的变更情报 id]。然后跑 change_notes.check 里的命令查漏（把 <上一个发版点> 换成实际的 tag / 提交）："
+                "gaps 是没有变更情报的提交，这部分照老办法读 diff 反推，并在 summary 里列出哪些工单 / 提交缺变更情报。",
                 "已有情报的需求（groups[].base 不为空）：以 feature_brief(project, 需求, version) 返回的情报为底，只改本版本变化的部分；本版本删掉的玩法对应的老用例 id 写进 removes。",
                 f"先补基础情报（必做）：本需求改动或依赖的老功能（玩法、界面、系统、活动），在 base_features 里没有的，先按同一个 skill 给它生成基础情报，"
                 f"写到 base_dir/<功能名>.json。基础情报描述上一次发版时的样子：期望依据同上（配置表 / 实现基线）；读代码优先用上一个发版 tag 的版本（git tag / git log），"
@@ -656,6 +767,7 @@ def instructions(j):
                 "用例 expect.from_port 写同样的 ref；原作也查不到、或本项目需求明确改了原作的，才留给策划。原作和本项目配置 / 代码说法不同、本项目又没说明要改的写进 inconsistencies（kind=conflict，写明原作依据）。",
                 "这一步只出草稿：每份需求情报写 stage='draft'。期望待定的用例照样写，expect 写 from_field（指向它依赖的期望字段名）或 from_resolution（指向它依赖的不一致 item），"
                 "策划确认 / 定夺后用例判据自动升级；定稿任务再按最终期望补全。不要自己写 confirmed_by，不要写 stage='final'。"
+                "草稿阶段就能开测：有依据的用例照常判结论，只有挂在待确认项上的用例先记观察，所以能落到配置表 / 原作 / 实现基线的期望不要偷懒写成 from_field。"
                 "以实现为准的字段（source=impl）不算待确认，待确认只剩没依据的字段、标了 review 的字段和 conflict / impl_issue 不一致。",
                 "全部写完调 qa_job(op='finish', summary=…)，summary 按 version-intel-workflow.md §4 写，**待确认项单独成节、逐条列**："
                 "每条写需求、字段或不一致项、各方说法与出处、该谁确认（策划 / 程序 / 原作已核实）。QA 会在控制台「待策划确认」发给策划，清零后建「定稿情报与用例」任务出最终版。"]
@@ -673,12 +785,21 @@ def instructions(j):
             "observe 的 actual 只写看到的事实，策划会据此确认期望（控制台「待确认」里自动列出）；"
             "用例只测了一部分（某个分支 / 边界 / 时间点没测到、需要另外的链路或造数）的，没测到的部分写进 uncovered（写清是什么、为什么没测），不要只埋在 actual 里，控制台会标成「待补测」；"
             "fail / mismatch / blocked 要带 owner_role（dev 程序 / planner 策划 / art 美术 / qa QA）和 owner_reason，提单时按它指派给对应岗位。",
+            "人工清单：test_points 里带 manual 的用例缺测试能力（杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…，manual_list 是汇总），**不要尝试执行**，"
+            "直接 qa_record(verdict='skip', id, feature, title, note='转人工')，控制台自动归进人工清单交 QA 手测。"
+            "用例的 needs_how 写了这条用例要用的能力在本项目怎么做（比如假支付 GM），照着做；返回的 capabilities 是本项目额外具备的能力。"
+            "执行中才发现缺能力的，记 blocked，note 写明缺什么能力（下次写进用例的 needs）。",
+            "待定用例：带 pending_on 的用例期望还挂在待确认项上（策划 / 程序没答复），照常执行、只记 observe 写清看到的事实；待确认项解决后判据自动升级，不用重写用例。"
+            "其余用例不受草稿影响，照依据判结论。",
             "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]
 
 
 def progress(j, rows=None):
-    """台账里带这个 job_id 的结论 → 每个用例最新结论。"""
+    """台账里带这个 job_id 的结论 → 每个用例最新结论。干跑任务不进台账：进度取用例上的 dryrun 标记。"""
+    if j.get("kind") == "dryrun":
+        import dryrun as DR
+        return DR.progress(j)
     rows = rows if rows is not None else [r for r in R.ledger() if r.get("job_id") == j["id"]]
     latest = {}
     for r in sorted(rows, key=lambda r: r.get("t") or 0):
@@ -741,6 +862,10 @@ def state(j):
 # ---------------------------------------------------------------- 拉起 Agent
 def prompt(j):
     what = KINDS.get(j["kind"], "执行测试")
+    if j["kind"] == "dryrun":
+        return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}，版本 {j.get('version')}，"
+                f"{len(j['items'])} 条用例），严格按返回的 instructions 逐条干跑：只核对入口、造数、探针、观察点走不走得通，不判对错、不调 qa_record；"
+                "走不通的修情报的操作信息，结果用 qa_job(op=\"dryrun_apply\") 回写，最后 qa_job(op=\"finish\") 收尾。不要问我问题。")
     if j["kind"] in ("brief", "refresh", "finalize"):
         return (f"用 device-qa MCP {what}：调用 qa_job(op=\"next\", job_id=\"{j['id']}\") 领取任务（项目 {j['project']}，版本 {j.get('version')}，"
                 f"{len(j['items'])} 个需求），严格按返回的 instructions 写情报，最后 qa_job(op=\"finish\") 收尾。不要问我问题；"

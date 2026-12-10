@@ -38,6 +38,8 @@ import jobs as J  # noqa: E402
 import report as RP  # noqa: E402
 import basemerge as BM  # noqa: E402
 import confirm as CF  # noqa: E402
+import caps as CAP  # noqa: E402
+import dryrun as DR  # noqa: E402
 import jiraflow as JF  # noqa: E402
 import updater as U  # noqa: E402
 
@@ -603,7 +605,9 @@ def version_detail(project, version, platform=None):
     except Exception as e:  # noqa: BLE001
         fp, cb = {"error": str(e)}, {}
     reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
-                     "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0, "observed": 0}
+                     "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0, "observed": 0,
+                     "manual": 0, "pending_points": 0, "dryrun": {"ok": 0, "failed": 0}}
+    avail = CAP.available(P.load(project))   # 设备还没定：按 adb 连接算能力
     for r in m["requirements"]:
         item = dict(r)
         c = cb.get(r["name"]) or {}
@@ -629,8 +633,18 @@ def version_detail(project, version, platform=None):
                 if pl:
                     pstat[p]["tested"] += 1
                     pstat[p]["last"][pl["verdict"]] = pstat[p]["last"].get(pl["verdict"], 0) + 1
+            un = CAP.unmet(tp.get("needs"), avail)
+            po = J._pending_on(tp, b) if tp.get("basis") == "explore" else None
+            if un:
+                tot["manual"] += 1
+            if po:
+                tot["pending_points"] += 1
+            dr = tp.get("dryrun") if isinstance(tp.get("dryrun"), dict) else None
+            if dr:
+                tot["dryrun"]["ok" if dr.get("ok") else "failed"] += 1
             tps.append({"id": tp.get("id"), "title": tp.get("title"), "basis": tp.get("basis"), "kind": tp.get("kind"),
                         "steps": tp.get("steps"), "expect": tp.get("expect"), "note": tp.get("note"),
+                        "needs": tp.get("needs") or None, "manual": [x["label"] for x in un] or None, "pending_on": po, "dryrun": dr,
                         "last": c["last"], "runs": c["runs"], "last_by_platform": by_p})
             tot["test_points"] += 1
             tot["basis"][tp.get("basis")] = tot["basis"].get(tp.get("basis"), 0) + 1
@@ -663,7 +677,9 @@ def version_detail(project, version, platform=None):
                     inconsistency_counts=ikc, reference=ref, reference_verified=ran, brief_path=b.get("path"),
                     confirmed=len(b.get("confirmed") or []), config=len(b.get("config") or []), unconfirmed=len(b.get("unconfirmed") or []),
                     port=len(b.get("port") or []), impl=len(b.get("impl") or []), is_version=(b.get("source") or {}).get("kind") == "version",
-                    stage=b.get("stage"), open_items=P.open_items(b), observed_points=observed)
+                    stage=b.get("stage"), open_items=P.open_items(b), observed_points=observed,
+                    dryrun=DR.summary(b), manual=sum(1 for t in tps if t.get("manual")), pending_points=sum(1 for t in tps if t.get("pending_on")),
+                    defaulted=ikc.get("defaulted", 0), change_notes=P._read_json(b["path"]).get("change_notes") if b.get("path") else None)
         reqs.append(item)
     rows, sess = _job_rows(), R.list_sessions()
     jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
@@ -824,6 +840,38 @@ def _cf(fn, project, version, *a):
         raise ApiError(str(e), 404)
     except (CF.ConfirmError, JF.JiraError, ValueError) as e:
         raise ApiError(str(e))
+
+
+def change_notes(project, version=None, since=None):
+    """项目仓库里的变更情报（开发时随代码提交的）；给了 since（上一个发版点）顺带查漏。本机没有项目仓库时返回 repo=None。"""
+    import changenote as CN
+    _need(project, "项目名")
+    repo = CN.repo_of(project)
+    if not repo:
+        return {"repo": None, "notes": [], "note": "本机找不到这个项目的代码仓库（设置 → project_repos 可以配）；变更情报随代码提交，在有代码仓库的机器上才看得到"}
+    notes = CN.for_version(repo, version)
+    out = {"repo": repo, "dir": CN.notes_dir(repo),
+           "notes": [{"id": n.get("id"), "feature": n.get("feature"), "version": n.get("version"), "title": n.get("title"), "date": n.get("date"),
+                      "author": n.get("author"), "file": n["_file"], "problems": n["_problems"], "intent": len(n.get("intent") or []),
+                      "human_intent": len(CN.human_intents(n)), "review": len(n.get("review") or []), "not_done": n.get("not_done") or [],
+                      "needs": n.get("needs") or []} for n in notes]}
+    if since:
+        try:
+            out["check"] = CN.check(repo, since)
+        except ValueError as e:
+            raise ApiError(str(e))
+    return out
+
+
+def capabilities(project):
+    """这个项目具备 / 不具备哪些测试能力（caps.py），以及缺的怎么补。"""
+    prof = P.load(_need(project, "项目名"))
+    out = []
+    for conn in ("adb", "lan"):
+        av = CAP.available(prof, conn)
+        out.append({"conn": conn, "caps": [{"name": k, "label": CAP.CAPS.get(k, CAP.CAPS["manual"])["label"], "ok": v["ok"], "how": v["how"],
+                                              "fix": CAP.CAPS.get(k, CAP.CAPS["manual"])["fix"]} for k, v in av.items()]})
+    return {"project": project, "by_conn": out}
 
 
 def jira_status():
@@ -1028,6 +1076,11 @@ GET_ROUTES = {
     "/api/confirm": lambda q: _cf(CF.items, _q1(q, "project"), _q1(q, "version")),
     "/api/confirm/text": lambda q: _cf(CF.text, _q1(q, "project"), _q1(q, "version"), _q1(q, "jira") or None, _q1(q, "fmt") or "markdown"),
     "/api/confirm/pull": lambda q: _cf(CF.pull, _q1(q, "project"), _q1(q, "version")),
+    "/api/confirm/money": lambda q: _cf(CF.money_sheet, _q1(q, "project"), _q1(q, "version")),
+    "/api/confirm/money/text": lambda q: _cf(CF.money_text, _q1(q, "project"), _q1(q, "version")),
+    "/api/confirm/inherit": lambda q: _cf(CF.inherit, _q1(q, "project"), _q1(q, "version"), None, True),
+    "/api/changes": lambda q: change_notes(_q1(q, "project"), _q1(q, "version") or None, _q1(q, "since") or None),
+    "/api/caps": lambda q: capabilities(_q1(q, "project")),
     "/api/boot": boot_info,
     "/api/jira": lambda q: jira_status(),
     "/api/ledger/item": lambda q: ledger_item(_need(_q1(q, "uid"), "台账编号")),
@@ -1116,6 +1169,8 @@ POST_ROUTES = {
     "/api/confirm/send": lambda b: _cf(CF.send, b.get("project"), b.get("version"), b.get("keys") or None),
     "/api/confirm/apply": lambda b: _cf(CF.apply, b.get("project"), b.get("version"), b.get("answers"), b.get("by")),
     "/api/confirm/accept_impl": lambda b: _cf(CF.accept_impl, b.get("project"), b.get("version"), b.get("codes"), b.get("by")),
+    "/api/confirm/money/sign": lambda b: _cf(CF.sign_money, b.get("project"), b.get("version"), b.get("by"), b.get("codes") or None),
+    "/api/confirm/inherit": lambda b: _cf(CF.inherit, b.get("project"), b.get("version"), b.get("names") or None, False),
     "/api/regress": regress_create,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},

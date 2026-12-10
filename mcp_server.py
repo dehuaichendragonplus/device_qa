@@ -140,6 +140,8 @@ GUIDE = {
 3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
 4 人确认：把计划给用户过目（有现成用例时跳过）。
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
+  用例带 manual（缺测试能力：杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…）的不执行，直接 qa_record(verdict='skip') 归进人工清单；
+  用例带 needs_how 的照它写的办法用项目提供的能力（假支付 GM、断网开关等）；带 pending_on 的期望还在等人答复，照常执行、只记 observe。
 6 记录：每个测试点得出结论就调 qa_record（id / 标题 / 结论 / 期望 / 实际 / 依据 / 证据），控制台监控室实时可见，也是报告的数据源。
 7 报告：逐条 期望 / 实际 / 结论（通过 / 失败 / 与配置不一致 / 观察）/ 依据（表名+行+字段 或 确认人）/ 证据。
 红线：猜出来的期望不能当结论；需求、配置、表现三者对不上时单列「不一致」，只列事实，不判哪边对。
@@ -275,6 +277,16 @@ def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready
     if _JOB.get("id"):   # 本进程正在执行测试任务：会话登记到任务上，控制台从任务直接进监控
         R.session_meta(s, job_id=_JOB["id"])
     r = s.summary()
+    if _JOB.get("id"):   # 连接方式定了：按这台设备实际具备的能力重算任务的人工清单（局域网直连杀不了进程）
+        try:
+            before = {it.get("id") for it in J.get(_JOB["id"]).get("items") or [] if it.get("manual")}
+            jj = J.set_conn(_JOB["id"], J.CAP.conn_of(s.serial))
+            now = [it for it in jj.get("items") or [] if it.get("manual")]
+            if {it.get("id") for it in now} != before:
+                r["manual_list_changed"] = {"count": len(now), "ids": [it.get("id") for it in now],
+                                            "note": "这台设备的连接方式下，这些用例缺测试能力，已进人工清单：不执行，直接记 skip。qa_job(op='get') 可看最新清单"}
+        except Exception:  # noqa: BLE001
+            pass
     r["commands"] = _commands(s.features)
     r["app_id"] = (s.ping or {}).get("app_id")
     try:
@@ -796,6 +808,14 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
            "uncovered": (uncovered or "").strip() or None, "job_id": job_id, "test_version": (job or {}).get("version"),
            "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
+    job_item = next((it for it in (job or {}).get("items") or [] if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)
+    if job_item and job_item.get("manual") and verdict in ("skip", "blocked"):   # 缺测试能力的用例：归进人工清单，不算环境阻塞
+        rec["manual_needs"] = [x["label"] for x in job_item["manual"]]
+        rec["verdict"] = verdict = "skip"
+        rec.pop("owner_role", None)
+        rec.pop("owner_reason", None)
+        if not rec.get("note") or rec["note"].strip() == "转人工":
+            rec["note"] = J.CAP.manual_text(job_item["manual"])
     rec = {k: v for k, v in rec.items() if v not in (None, "")}
     if cfg_warn:
         rec["config_warning"] = cfg_warn
@@ -806,7 +826,12 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         latest[r["id"]] = r["verdict"]
     counts = {v: list(latest.values()).count(v) for v in VERDICTS if v in latest.values()}
     out = {"recorded": rec["id"], "verdict": VERDICTS[verdict], "summary": counts, "total": len(latest)}
-    if verdict in R.PROBLEM_VERDICTS and not owner_role:
+    if rec.get("manual_needs"):
+        out["manual"] = "已归进人工清单（" + "、".join(rec["manual_needs"]) + "），交 QA 手测"
+    elif job_item and job_item.get("manual"):
+        out["hint"] = ("这条用例在人工清单里（缺 " + "、".join(x["label"] for x in job_item["manual"]) + "），本不用执行；"
+                       "既然测出了结论就照常记，下次可以把用例的 needs 去掉。")
+    elif verdict in R.PROBLEM_VERDICTS and not owner_role:
         out["hint"] = "有问题的结论请带 owner_role（dev / planner / art / qa）和 owner_reason，提单时按它指派给对应岗位。"
     elif verdict == "observe" and job and (tpb := next((it.get("basis") for it in job.get("items") or []
                                                          if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)) not in (None, "explore"):
@@ -876,15 +901,33 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
       "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对、观察用例的表现就是想要的 / change 字段或观察用例改为 value / choose 不一致定夺 "
       "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。答复「以实现为准」的：字段 action=confirm、note='以实现为准'，"
       "不一致 choice=code、note='以实现为准'（也可以 op=confirm_accept_impl 带 codes 和 answers=[{by}] 一次处理）。只回写明确表态的，拿不准的留给人。",
-      {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply", "confirm_accept_impl"], "description": "操作"},
+      {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply", "confirm_accept_impl", "dryrun_apply"],
+              "description": "操作"},
        "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
        "status": {"type": "string", "enum": ["done", "failed"], "description": "finish 时：done 完成（默认）/ failed 没法完成"},
        "project": d(STR, "confirm_* 时：项目（默认取所领任务的）"), "version": d(STR, "confirm_* 时：版本（默认取所领任务的）"),
        "answers": {"type": "array", "items": {"type": "object"}, "description": "confirm_apply 时：要回写的策划答复"},
-       "codes": {"type": "array", "items": {"type": "string"}, "description": "confirm_accept_impl 时：答复「以实现为准」的编号（Q1…）"}},
+       "codes": {"type": "array", "items": {"type": "string"}, "description": "confirm_accept_impl 时：答复「以实现为准」的编号（Q1…）"},
+       "results": {"type": "array", "items": {"type": "object"},
+                   "description": "dryrun_apply 时（干跑校准任务）：[{feature, id, ok: 这条用例从入口到观察是否全部走得通, issues: [卡在哪], needs: [需要的测试能力], fixed: [修了情报的什么]}]"}},
       ["op"], session=False)
-def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version=None, answers=None, codes=None):
+def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version=None, answers=None, codes=None, results=None):
     try:
+        if op == "dryrun_apply":
+            import dryrun as DR
+            jid = job_id or _JOB.get("id")
+            j = J.get(jid) if jid else None
+            if not j or j.get("kind") != "dryrun":
+                raise S.QAError("bad_args", "dryrun_apply 只用于干跑校准任务：先 qa_job(op='next') 领取")
+            with SESSIONS_LOCK:
+                ss = [s for s in SESSIONS.values() if not s.closed and s.project == j["project"]]
+            app = next((((getattr(s, "app_version", None) or {}).get("name")) for s in ss), None)
+            try:
+                out = DR.apply(j["project"], j.get("version"), results, job=jid, conn=j.get("conn"), app=app)
+            except DR.DryrunError as e:
+                raise S.QAError("bad_args", str(e))
+            out["progress"] = (lambda pg: f"{pg['done']}/{pg['total']}")(J.progress(j))
+            return out
         if op.startswith("confirm_"):
             return _confirm_op(op, job_id or _JOB.get("id"), project, version, answers, codes)
         if op == "list":
@@ -904,6 +947,9 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                                 + "。先 session_close 这些会话，换对的设备 / 装对的包再 session_open（任务已领取，重新 qa_job(op='get') 即可继续）")
             for s in open_s:
                 R.session_meta(s, job_id=j["id"])
+            conn = next((J.CAP.conn_of(s.serial) for s in open_s if s.project == j["project"]), None) or J.CAP.conn_of(j.get("serial"))
+            if conn:   # 知道了连接方式：按实际能力重算人工清单
+                J.set_conn(j["id"], conn)
             out = J.detail(j["id"])
             if j.get("kind") in CS.AUTO_SYNC_KINDS:   # 出情报 / 用例前先把配置表快照同步到项目仓库最新，免得按旧表写期望
                 out["config_sync"] = cs = CS.auto_sync(j["project"])
@@ -931,6 +977,14 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                                                "note": "已把配置表截止提交标注进这些需求的情报和 version.json；推送配置仓库时一起推"}
                     except Exception as e:  # noqa: BLE001
                         out["config_basis"] = {"error": f"标注配置表依据失败：{e}（可运行 qa_setup.py stamp-intel 补标）"}
+                    try:   # 和上一版一字不差、上一版确认过的字段 / 用例 / 不一致：把确认带过来，不让人重复确认
+                        import confirm as CF
+                        ih = CF.inherit(j["project"], j["version"], [x.get("feature") for x in j["items"] if x.get("feature")])
+                        if ih["inherited"]:
+                            out["inherited"] = {"count": len(ih["inherited"]), "items": ih["inherited"][:30],
+                                                "note": "这些项内容和上一版完全相同，已沿用上一版的确认 / 定夺，不再计入待确认"}
+                    except Exception as e:  # noqa: BLE001
+                        out["inherited"] = {"error": f"沿用上一版确认失败（不影响情报）：{e}"}
             if j.get("kind") == "regress":   # 回归结论回写 Jira（控制台也会定时做，这里只是让它更快）
                 import jiraflow as JF
                 try:

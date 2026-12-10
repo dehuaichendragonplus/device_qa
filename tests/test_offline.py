@@ -592,7 +592,7 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertNotIn("inconsistencies", b["unconfirmed"] + b["reference"])
         self.assertEqual(b["fields"]["setup"]["kind"], "reference")
         # 没写 kind、写错的、字符串都按 conflict
-        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "impl_issue": 1, "doc_outdated": 1, "stale_doc": 1, "config_unused": 1,
+        self.assertEqual(b["inconsistency_counts"], {"conflict": 4, "impl_issue": 1, "defaulted": 0, "doc_outdated": 1, "stale_doc": 1, "config_unused": 1,
                                                      "note": 1, "resolved": 0, "blocking": 5})
         self.assertEqual(b["inconsistencies"][-1], {"kind": "conflict", "owner": "planner", "value": "一句话", "resolved": False})
         self.assertEqual(next(x for x in b["inconsistencies"] if x["kind"] == "impl_issue")["owner"], "dev")
@@ -601,7 +601,7 @@ class TestFeatureBrief(unittest.TestCase):
         d = C.intel_project("demo")
         self.assertEqual([x["field"] for x in d["pending"] if x["feature"] == "kinds"], ["rules"])
         self.assertEqual(len([x for x in d["inconsistencies"] if x["feature"] == "kinds"]), 9)
-        self.assertEqual({x["kind"] for x in d["inconsistencies"] if x["feature"] == "kinds"}, set(P.INCONSISTENCY_KINDS))
+        self.assertEqual({x["kind"] for x in d["inconsistencies"] if x["feature"] == "kinds"}, set(P.INCONSISTENCY_KINDS) - {"defaulted"})
         import brief_report
         import contextlib
         buf = io.StringIO()
@@ -1998,7 +1998,7 @@ class TestControlRoom(unittest.TestCase):
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
     def test_draft_port_finalize_gate(self):
-        """收集阶段出草稿：原作核实算已解决、用例跟随字段 / 定夺升级；草稿默认不能开测；待确认清零才能定稿。"""
+        """收集阶段出草稿：原作核实算已解决、用例跟随字段 / 定夺升级；草稿也能开测（挂在待确认项上的用例标 pending_on）；待确认清零才能定稿。"""
         import shutil as sh
         import profile as P
         d = os.path.join(TMP, "finalize_profiles")
@@ -2022,12 +2022,17 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((b["stage"], b["port"], b["unconfirmed"], P.open_items(b)), ("draft", ["cooldown"], ["rules"], 2))   # 原作核实不算待确认
             self.assertEqual([t["basis"] for t in b["test_points"]], ["explore", "port", "explore"])
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}]})
-            self.assertEqual(st, 400); self.assertIn("草稿", r["error"])                    # 草稿默认不能开测
+            self.assertEqual(st, 400); self.assertIn("配置表", r["error"])                  # 只剩配置表门禁，草稿本身不挡
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
             self.assertEqual(st, 400); self.assertIn("待确认", r["error"])                  # 没清零不能定稿
             self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "8.8.0"})[0], 200)
-            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}], "allow_draft": True})
-            self.assertEqual(st, 200, r); self.post("/api/job/cancel", {"id": r["job"]["id"]})
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}]})
+            self.assertEqual(st, 200, r)                                                    # 草稿也能开测
+            g = self.ai("qa_job", op="get", job_id=r["job"]["id"])
+            po = {t["id"]: t.get("pending_on") for t in g["groups"][0]["test_points"]}     # 挂在待确认项上的用例标出来，其余照常判
+            self.assertEqual(po, {"fz_rules": {"type": "field", "key": "rules"}, "fz_cd": None, "fz_win": {"type": "conflict", "item": "窗口时长"}})
+            self.assertTrue(any("pending_on" in x for x in g["instructions"]))
+            self.post("/api/job/cancel", {"id": r["job"]["id"]})
             import confirm as CF
             CF.apply("demo", "8.8.0", [{"code": "Q1", "action": "confirm", "by": "王五"},
                                        {"code": "Q2", "action": "choose", "choice": "code", "by": "王五"}])
@@ -2042,6 +2047,197 @@ class TestControlRoom(unittest.TestCase):
             self.ai("qa_job", op="finish", job_id=r["job"]["id"], summary="x")
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_less_confirm_dryrun_manual(self):
+        """确认减负 + 干跑校准：不一致默认结论不阻塞可否决；确认沿用上一版；钱和奖励对照表一次签；缺能力的用例进人工清单；干跑结果写回用例。"""
+        import shutil as sh
+        import profile as P
+        import confirm as CF
+        import jobs as J
+        d = os.path.join(TMP, "lessconfirm_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            def write(ver, name, obj):
+                vd = os.path.join(d, "features", "demo", "versions", ver)
+                os.makedirs(vd, exist_ok=True)
+                with open(os.path.join(vd, name + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(obj, f, ensure_ascii=False, indent=2)
+                return os.path.join(vd, name + ".json")
+            money = {"reason": "价格口径", "owner": "planner", "kind": "money"}
+            for ver in ("9.1.0", "9.2.0"):
+                write(ver, "version", {"version": ver, "status": "testing", "requirements": [{"name": "gift", "title": "礼包", "owner": "策划 王五"}]})
+            write("9.1.0", "gift", {"name": "gift", "title": "礼包",
+                                    "price": {"value": "6.99 美元", "source": "impl", "ref": "Gift.cs:10", "review": money, "confirmed_by": "王五", "confirmed_at": "2026-12-01"},
+                                    "inconsistencies": [{"item": "冷却", "requirement": "30 秒", "code": "60 秒", "kind": "conflict",
+                                                         "resolution": {"choice": "code", "by": "王五", "at": "2026-12-01"}}],
+                                    "test_points": [{"id": "g_old", "title": "老用例", "expect": {"value": "入口可见"}, "confirmed_by": "王五"}]})
+            p92 = write("9.2.0", "gift", {
+                "name": "gift", "title": "礼包", "stage": "draft",
+                "price": {"value": "6.99 美元", "source": "impl", "ref": "Gift.cs:12", "review": money},
+                "rewards": {"value": "金币 1000", "source": "impl", "ref": "Gift.cs:30", "review": {**money, "reason": "奖励口径"}},
+                "inconsistencies": [{"item": "冷却", "requirement": "30 秒", "code": "60 秒", "kind": "conflict"},
+                                    {"item": "窗口时长", "requirement": "30 分钟", "code": "60 分钟", "kind": "conflict",
+                                     "default": {"choice": "code", "why": "工单已关闭，文档没回填"}},
+                                    {"item": "上限", "requirement": "3 次", "code": "5 次", "kind": "conflict", "default": "code", "hold": True}],
+                "test_points": [{"id": "g_old", "title": "老用例", "expect": {"value": "入口可见"}},
+                                {"id": "g_win", "title": "窗口", "expect": {"from_resolution": "窗口时长"}},
+                                {"id": "g_cap", "title": "上限", "expect": {"from_resolution": "上限"}},
+                                {"id": "g_price", "title": "价格显示", "expect": {"from_field": "price"}},
+                                {"id": "g_pay", "title": "支付到账", "expect": {"from_impl": {"ref": "Gift.cs:40"}}, "needs": ["iap"]},
+                                {"id": "g_kill", "title": "杀进程后进度保留", "expect": {"from_impl": {"ref": "Gift.cs:50"}}, "needs": ["kill_process"]}]})
+            b = P.load_feature("demo", "gift", "9.2.0")
+            c = b["inconsistency_counts"]
+            self.assertEqual((c["defaulted"], c["conflict"], c["blocking"]), (1, 2, 2))            # 默认结论不阻塞；标了 hold 的照常阻塞
+            basis = {t["id"]: t["basis"] for t in b["test_points"]}
+            self.assertEqual((basis["g_win"], basis["g_cap"]), ("impl", "explore"))                # 默认结论取代码一方 → 实现基线
+            it = CF.items("demo", "9.2.0")
+            self.assertEqual((it["total"], it["optional"]), (4, 1))                                # price、rewards、冷却、上限；窗口时长只知会
+            txt = CF.text("demo", "9.2.0")
+            self.assertIn("不用回复", txt["text"]); self.assertEqual((txt["count"], txt["optional"]), (4, 1))
+            # 沿用上一版：price 写法没变、冷却三方说法没变、老用例没变 → 带过来；rewards 是新的不动
+            self.assertEqual(len(self.get("/api/confirm/inherit?project=demo&version=9.2.0")[1]["inherited"]), 3)   # 预览不写文件
+            self.assertEqual(CF.items("demo", "9.2.0")["total"], 4)
+            st, r = self.post("/api/confirm/inherit", {"project": "demo", "version": "9.2.0"})
+            self.assertEqual(sorted((x["type"], x["key"], x["from"]) for x in r["inherited"]),
+                             [("conflict", "冷却", "9.1.0"), ("field", "price", "9.1.0"), ("point", "g_old", "9.1.0")])
+            with open(p92, encoding="utf-8") as f:
+                raw = json.load(f)
+            self.assertEqual((raw["price"]["confirmed_by"], raw["price"]["confirmed_from"], raw["price"]["ref"]), ("王五", "9.1.0", "Gift.cs:12"))
+            self.assertEqual(raw["inconsistencies"][0]["resolution"]["from"], "9.1.0")
+            self.assertEqual(CF.items("demo", "9.2.0")["total"], 2)
+            # 钱和奖励对照表：只剩 rewards（本版新增），一次签字
+            st, ms = self.get("/api/confirm/money?project=demo&version=9.2.0")
+            self.assertEqual([(x["key"], x["state"]) for x in ms["rows"]], [("rewards", "new")])
+            self.assertEqual(self.post("/api/confirm/money/sign", {"project": "demo", "version": "9.2.0"})[0], 400)   # 没写确认人不签
+            st, r = self.post("/api/confirm/money/sign", {"project": "demo", "version": "9.2.0", "by": "王五"})
+            self.assertEqual(len(r["applied"]), 1)
+            self.assertEqual(CF.items("demo", "9.2.0")["total"], 1)
+            # 默认结论可以否决：照常定夺
+            code = next(x["code"] for q in CF.items("demo", "9.2.0")["requirements"] for x in q["items"] if x.get("optional"))
+            r = CF.apply("demo", "9.2.0", [{"code": code, "action": "choose", "choice": "requirement", "by": "王五"}])
+            self.assertEqual(len(r["applied"]), 1)
+            self.assertEqual(CF.items("demo", "9.2.0")["optional"], 0)
+            self.assertEqual({t["id"]: t["basis"] for t in P.load_feature("demo", "gift", "9.2.0")["test_points"]}["g_win"], "confirmed")
+            # 人工清单：缺沙盒支付的用例建任务时就标出来；局域网直连再加上杀进程的
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "9.2.0"})[0], 200)
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "9.2.0", "kind": "test", "items": [{"feature": "gift"}]})
+            self.assertEqual(st, 200, r)
+            jid = r["job"]["id"]
+            self.assertEqual([x["id"] for x in J.get(jid)["items"] if x.get("manual")], ["g_pay"])
+            g = self.ai("qa_job", op="get", job_id=jid)
+            self.assertEqual([x["id"] for x in g["manual_list"]], ["g_pay"])
+            self.assertTrue(next(t for t in g["groups"][0]["test_points"] if t["id"] == "g_pay")["manual"])
+            self.assertEqual(sorted(x["id"] for x in J.set_conn(jid, "lan")["items"] if x.get("manual")), ["g_kill", "g_pay"])
+            self.post("/api/job/cancel", {"id": jid})
+            st, v = self.get("/api/version?project=demo&version=9.2.0")
+            q = v["requirements"][0]
+            self.assertEqual((q["manual"], v["totals"]["manual"], q["dryrun"]["never"]), (1, 1, 6))
+            # 项目声明了假支付 GM：不再转人工，用法给到测试 AI
+            pp = os.path.join(d, "demo.json")
+            with open(pp, encoding="utf-8") as f:
+                prof = json.load(f)
+            prof["capabilities"] = {"iap": {"how": "GM [支付, FakePay]"}}
+            with open(pp, "w", encoding="utf-8") as f:
+                json.dump(prof, f, ensure_ascii=False)
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "9.2.0", "kind": "dryrun", "items": [{"feature": "gift"}]})
+            self.assertEqual(st, 200, r)
+            jid = r["job"]["id"]
+            self.assertIn("dryrun_apply", r["prompt"])
+            g = self.ai("qa_job", op="next", job_id=jid)
+            self.assertEqual(g["manual_list"], [])
+            self.assertEqual(next(t for t in g["groups"][0]["test_points"] if t["id"] == "g_pay")["needs_how"], {"iap": "GM [支付, FakePay]"})
+            self.assertTrue(any("不判对错" in x for x in g["instructions"]))
+            o = self.ai("qa_job", op="dryrun_apply", results=[
+                {"feature": "gift", "id": "g_win", "ok": True, "fixed": ["入口节点路径改成 Hall/TopRight/Gift"]},
+                {"feature": "gift", "id": "g_kill", "ok": False, "issues": ["探针 gift_progress 读不出"], "needs": ["second_device"]},
+                {"feature": "gift", "id": "nope", "ok": True}])
+            self.assertEqual((len(o["applied"]), len(o["skipped"]), o["progress"]), (2, 1, "2/6"))
+            with open(p92, encoding="utf-8") as f:
+                raw = json.load(f)
+            tp = {t["id"]: t for t in raw["test_points"]}
+            self.assertEqual((tp["g_win"]["dryrun"]["ok"], tp["g_win"]["dryrun"]["job"]), (True, jid))
+            self.assertEqual(tp["g_kill"]["needs"], ["kill_process", "second_device"])
+            self.assertEqual(self.ai("qa_job", op="finish", job_id=jid, summary="x")["status"], "done")
+            st, v = self.get("/api/version?project=demo&version=9.2.0")
+            dr = v["requirements"][0]["dryrun"]
+            self.assertEqual((dr["ok"], dr["failed"], dr["never"]), (1, 1, 4))
+            st, cp = self.get("/api/caps?project=demo")
+            self.assertTrue(next(c for c in cp["by_conn"][1]["caps"] if c["name"] == "iap")["ok"])
+            self.assertFalse(next(c for c in cp["by_conn"][1]["caps"] if c["name"] == "kill_process")["ok"])
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_manual_point_recorded_as_skip(self):
+        """人工清单里的用例：AI 记 skip / blocked 都归成「转人工」，不算环境阻塞、不要归属岗位。"""
+        import shutil as sh
+        d = os.path.join(TMP, "manual_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            vd = os.path.join(d, "features", "demo", "versions", "9.3.0")
+            os.makedirs(vd, exist_ok=True)
+            with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": "9.3.0", "status": "testing", "requirements": [{"name": "mp", "title": "支付"}]}, f, ensure_ascii=False)
+            with open(os.path.join(vd, "mp.json"), "w", encoding="utf-8") as f:
+                json.dump({"name": "mp", "title": "支付", "test_points": [
+                    {"id": "mp_pay", "title": "到账", "expect": {"from_impl": {"ref": "Pay.cs:1"}}, "needs": ["iap:沙盒账号"]}]}, f, ensure_ascii=False)
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "9.3.0"})[0], 200)
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "9.3.0", "kind": "test", "items": [{"feature": "mp"}]})
+            self.assertEqual(st, 200, r)
+            jid = r["job"]["id"]
+            self.ai("qa_job", op="next", job_id=jid)
+            FakeDevice.versions["devManual"] = "9.3.0"
+            o = self.ai("session_open", project="demo", serial="devManual", launch=False, test_account=True)
+            r = self.ai("qa_record", session_id=o["session_id"], id="mp_pay", feature="mp", title="到账", verdict="blocked", note="转人工")
+            self.assertIn("人工清单", r["manual"])
+            row = next(x for x in __import__("record").ledger() if x.get("job_id") == jid)
+            self.assertEqual((row["verdict"], row["manual_needs"]), ("skip", ["内购支付（沙盒）（沙盒账号）"]))
+            self.assertIn("内购支付", row["note"])
+            self.ai("session_close", session_id=o["session_id"])
+            self.ai("qa_job", op="finish", job_id=jid, summary="x")
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+    def test_change_notes(self):
+        """变更情报：格式校验（人说的话要留名字和原话）、按版本取、用 git 记录查漏。"""
+        import subprocess as sp
+        import shutil as sh
+        import changenote as CN
+        repo = os.path.join(TMP, "cn_repo")
+        sh.rmtree(repo, ignore_errors=True); os.makedirs(os.path.join(repo, "Assets"))
+
+        def git(*a):
+            sp.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+
+        def commit(path, msg):
+            with open(os.path.join(repo, path), "a", encoding="utf-8") as f:
+                f.write("x\n")
+            git("add", "-A"); git("commit", "-m", msg)
+        git("init", "-q")
+        commit("Assets/a.cs", "init"); git("tag", "release/1.0.0")
+        commit("Assets/a.cs", "feat: FOO-1 循环段改 12 格")
+        commit("Assets/b.cs", "feat: FOO-2 新增推送礼包")
+        commit("Assets/c.cs", "fix: 修一个空引用")
+        os.makedirs(os.path.join(repo, "docs")); commit("docs/x.md", "docs: FOO-9 只改文档")
+        p = CN.scaffold(repo, "FOO-1", feature="endless", title="循环段", version="1.0.1")
+        self.assertTrue(p.endswith(os.path.join("Tools", "device_qa", "changes", "FOO-1.json")))
+        self.assertTrue(CN.load_all(repo)[0]["_problems"])                                  # 空模板：changes 没写
+        note = {"id": "FOO-1", "version": "1.0.1", "feature": "endless", "changes": [{"what": "循环起点读表"}],
+                "intent": [{"rule": "循环 12 格", "from": "planner", "who": "王五", "quote": "循环段改成最后 12 格"},
+                           {"rule": "领完不消失", "from": "ai", "ref": "a.cs:1"}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(note, f, ensure_ascii=False)
+        self.assertEqual(CN.validate(note), [])
+        self.assertTrue(CN.validate({**note, "intent": [{"rule": "x", "from": "planner"}]}))   # 说是策划说的却没有原话
+        self.assertEqual(len(CN.human_intents(note)), 1)
+        self.assertEqual([n["id"] for n in CN.for_version(repo, "1.0.1")], ["FOO-1"])
+        self.assertEqual(CN.for_version(repo, "2.0.0"), [])
+        r = CN.check(repo, "release/1.0.0")
+        self.assertEqual((r["commits"], r["covered"]), (3, 1))                              # 只改文档的提交不算
+        self.assertEqual(sorted(g["key"] for g in r["gaps"]), ["FOO-2", "（无工单号）"])
+        with self.assertRaises(ValueError):
+            CN.check(repo, "no-such-tag")
 
     def test_jira_file_sync_regress(self):
         """AI 判问题归属 → 一键提单指派给该岗位 → Jira 已解决同步成待回归 → 回归任务挂在原任务下 → 未通过评论 + 重开、通过评论 + 关闭。"""

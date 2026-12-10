@@ -6,7 +6,11 @@
   - 观察用例（type=point）：用例判据是 explore、本版本台账里最近一次结论是「观察」，而且期望没有挂到上面两类待确认项上
     （挂上了的随那一项确认自动升级，不重复列）。策划答「确认」= AI 观察到的表现就是想要的效果，「改为」= 给出正确期望；
     回写到用例的 expect.value + confirmed_by，下一轮就能判通过 / 失败。
-以实现为准（basis=impl）的字段不进清单。每项带 owner（planner / dev / qa），按「角色 + 人」分组提单。
+以实现为准（basis=impl）的字段不进清单。
+默认结论（optional=true）：conflict 写了 default 的不一致，不等答复就按仓库里现成的一方（代码 / 配置）走，不计入待确认数、不挡定稿；
+清单里照样列出并带编号，策划不同意时照常回复「Qn 需求 / 其他 …」否决。
+减少重复确认的三件事（本文件后半）：inherit 沿用上一版没变的确认；money_sheet 把钱和奖励类字段汇成一张对照表一次签；
+观察用例带上截图证据（evidence），控制台按「验收卡」展示，策划看图点是 / 不是。每项带 owner（planner / dev / qa），按「角色 + 人」分组提单。
 每一项有一个本版本内稳定的编号 Q1、Q2…（存在本机 <state>/confirm/<项目>/<版本>.json，重发、重新导出编号不变），
 策划按编号逐行回复：
   Q1 确认              字段写得对
@@ -141,6 +145,22 @@ def _latest_results(project, version):
     return out
 
 
+_IMG_RE = re.compile(r"\.(png|jpe?g|webp)$", re.I)
+
+
+def _images(res):
+    """一条台账结论里的截图证据（绝对路径；记的是相对路径时按会话产物目录补全）。"""
+    out, d = [], None
+    for e in (str(x) for x in (res or {}).get("evidence") or []):
+        if not _IMG_RE.search(e):
+            continue
+        if not os.path.isabs(e):
+            d = d or (R.find_session_dir(res.get("session_id")) if res.get("session_id") else None)
+            e = os.path.join(d, e) if d else e
+        out.append(e)
+    return out
+
+
 def _expect_text(tp):
     ex = tp.get("expect")
     if isinstance(ex, dict):
@@ -171,7 +191,7 @@ def items(project, version):
     m = P.load_version(project, version)
     st = _load_state(project, version)
     latest = _latest_results(project, version)
-    reqs, total = [], 0
+    reqs, total, optional = [], 0, 0
     for r in m["requirements"]:
         name = r["name"]
         try:
@@ -201,6 +221,17 @@ def items(project, version):
                         "config": _side(raw.get("config")) if isinstance(raw, dict) else "",
                         "code_side": code_side,
                         "note": raw.get("note") if isinstance(raw, dict) else None})
+        for it in b.get("inconsistencies") or []:   # 默认结论：不计数、不阻塞，只列出来给人否决的机会
+            if it["kind"] != "defaulted" or it["resolved"]:
+                continue
+            raw = it["value"]
+            dflt = raw.get("default")
+            owner = it.get("owner") or "planner"
+            out.append({"code": _code(st, f"{name}|C|{_inc_ident(raw)}"), "type": "conflict", "kind": "defaulted", "optional": True,
+                        "default": it["default"], "default_why": dflt.get("why") if isinstance(dflt, dict) else None,
+                        "ident": _inc_ident(raw), "owner": owner, "group": group_of(rq, owner), "can_accept_impl": False,
+                        "item": raw.get("item"), "requirement": _side(raw.get("requirement")), "config": _side(raw.get("config")),
+                        "code_side": _side(raw.get("code")), "note": raw.get("note")})
         pending_conflicts = {str(x["value"].get("item") if isinstance(x["value"], dict) else x["value"])
                              for x in b.get("inconsistencies") or [] if x["kind"] in P.BLOCKING_KINDS and not x["resolved"]}
         for tp, res in _observed_points(b, name, latest, pending_conflicts):
@@ -208,6 +239,7 @@ def items(project, version):
             out.append({"code": _code(st, f"{name}|T|{tp['id']}"), "type": "point", "id": tp["id"], "title": tp.get("title") or res.get("title"),
                         "observed": observed, "expect": _expect_text(tp), "note": tp.get("note"), "uncovered": res.get("uncovered"),
                         "result_uid": res.get("uid"), "session_id": res.get("session_id"), "tested_at": res.get("t"),
+                        "evidence": _images(res), "steps": res.get("steps") or None, "app_version": res.get("app_version"),
                         "owner": "planner", "group": group_of(rq, "planner"), "can_accept_impl": bool(observed)})
         resolved = [{"item": (x["value"].get("item") if isinstance(x["value"], dict) else x["value"]), **x["value"]["resolution"]}
                     for x in b.get("inconsistencies") or [] if x["resolved"]]
@@ -215,7 +247,8 @@ def items(project, version):
                      for k in b.get("confirmed") or [] if b["fields"][k].get("confirmed_at")]
         confirmed += [{"key": t["id"], "type": "point", "title": t.get("title"), "by": t.get("confirmed_by"), "at": t.get("confirmed_at")}
                       for t in b.get("test_points") or [] if t.get("confirmed_by") and t.get("confirmed_at")]
-        total += len(out)
+        total += sum(1 for x in out if not x.get("optional"))
+        optional += sum(1 for x in out if x.get("optional"))
         keys = jira_keys(r.get("jira"))
         reqs.append({"name": name, "title": r.get("title") or b.get("title"), "jira": keys[0] if keys else None,
                      "planner": rq["planner"], "dev": rq["dev"], "path": b["path"], "source": b.get("source"),
@@ -231,7 +264,8 @@ def items(project, version):
         r["tickets"] = list(dict.fromkeys(x["ticket"] for x in r["items"] if x["ticket"])) or ([r["ticket"]] if r["ticket"] else [])
     tickets = {tk["key"]: {**tk, "planner": group_person(who) if group_role(who) == "planner" else None,
                            "role": group_role(who), "person": group_person(who) or None} for who, tk in st["tickets"].items()}
-    return {"project": project, "version": version, "total": total, "requirements": reqs, "sent": sent, "tickets": tickets, "choices": CHOICES}
+    return {"project": project, "version": version, "total": total, "optional": optional, "requirements": reqs, "sent": sent, "tickets": tickets,
+            "choices": CHOICES}
 
 
 # ---------------------------------------------------------------- 发给策划
@@ -260,12 +294,22 @@ def _lines(req, jira=False):
                      + (f"（出处：{_short(x['ref'], 160)}）" if x.get("ref") else "")
                      + (f"；代码里：{_short(x['impl_note'], 160)}" if x.get("impl_note") else "")
                      + (f"；请看一眼的原因：{_short(x['review']['reason'], 160)}" if x.get("review") and x["review"].get("reason") else ""))
+        elif x.get("optional"):
+            continue
         else:
             lab = "实现存疑" if x.get("kind") == "impl_issue" else "不一致"
             L.append(f"{li} {b}{x['code']} {lab}：{_short(x['item'], 120)}{b}")
             for lab, k in (("需求", "requirement"), ("配置", "config"), ("代码", "code_side")):
                 if x.get(k):
                     L.append(f"{'**' if jira else '  -'} {lab}：{x[k]}")
+    opt = [x for x in req["items"] if x.get("optional")]
+    if opt:
+        L += ["", f"{li} 以下按默认结论处理，{b}不用回复{b}；不同意才回复「Q编号 需求 / 其他 <说明>」："]
+        for x in opt:
+            side = {"code": "代码", "config": "配置"}.get(x["default"], x["default"])
+            L.append(f"{'**' if jira else '  -'} {x['code']} {_short(x['item'], 120)}：按{side}走（{_short(x.get('code_side') if x['default'] == 'code' else x.get('config'), 160)}）"
+                     + (f"；文档说法：{_short(x['requirement'], 160)}" if x.get("requirement") else "")
+                     + (f"；理由：{_short(x['default_why'], 120)}" if x.get("default_why") else ""))
     return L + [""]
 
 
@@ -279,15 +323,17 @@ def text(project, version, jira_key=None, fmt="markdown", names=None, group=None
         if its and (not jira_key or r["jira"] == jira_key) and (not names or r["name"] in names):
             reqs.append({**r, "items": its})
     jira = fmt == "jira"
-    n = sum(len(r["items"]) for r in reqs)
+    n = sum(1 for r in reqs for x in r["items"] if not x.get("optional"))
+    n_opt = sum(1 for r in reqs for x in r["items"] if x.get("optional"))
     role = group_role(group) if group is not None else None
     mark = {"dev": MARKS[1], "planner": MARK}.get(role, MARKS[2])
     who = ROLE_CN.get(role, "策划 / 程序")
-    head = [f"{mark}{version} 共 {n} 项需要{who}确认（只列必须有人看一眼的；说不清原需求的直接回「以实现为准」）", ""] + _HOWTO + [""]
+    head = [f"{mark}{version} 共 {n} 项需要{who}确认（只列必须有人看一眼的；说不清原需求的直接回「以实现为准」）"
+            + (f"；另有 {n_opt} 项已按默认结论处理，仅知会" if n_opt else ""), ""] + (_HOWTO if n else []) + [""]
     body = []
     for r in reqs:
         body += _lines(r, jira)
-    return {"text": "\n".join(head + body).rstrip() + "\n", "count": n, "requirements": [r["name"] for r in reqs]}
+    return {"text": "\n".join(head + body).rstrip() + "\n", "count": n, "optional": n_opt, "requirements": [r["name"] for r in reqs]}
 
 
 def send(project, version, keys=None):
@@ -329,7 +375,8 @@ def send(project, version, keys=None):
             entry = {"comment_id": res.get("id")}
         else:
             titles = "、".join(r["title"] or r["name"] for r in reqs)
-            fields = {"project": {"key": pkey}, "summary": f"【待{ROLE_CN.get(role, '策划')}确认】{project} {version} {titles}：共 {t['count']} 项"[:250],
+            fields = {"project": {"key": pkey}, "summary": (f"【待{ROLE_CN.get(role, '策划')}确认】{project} {version} {titles}：共 {t['count']} 项" if t["count"]
+                                  else f"【知会{ROLE_CN.get(role, '策划')}】{project} {version} {titles}：{t['optional']} 项按默认结论处理")[:250],
                       "description": t["text"] + "\n\n请直接在本单评论里回复（格式不限，写清是哪一项；按编号回复最快）。回复后由 device-qa 的 AI 读取并回写测试情报。"
                       + ("\n\n相关需求工单：" + "、".join(dict.fromkeys(r["jira"] for r in reqs if r["jira"])) if any(r["jira"] for r in reqs) else ""),
                       "labels": list(dict.fromkeys((conf.get("labels") or []) + ["device-qa-confirm"]))}
@@ -590,3 +637,184 @@ def accept_impl(project, version, codes=None, by=None):
     res = apply(project, version, answers, by=by)
     res["skipped"] = skipped + res["skipped"]
     return res
+
+
+# ---------------------------------------------------------------- 沿用上一版的确认
+_CONFIRM_KEYS = ("confirmed_by", "confirmed_at", "confirm_note", "confirm_quote", "confirmed_from")
+_POINT_VOLATILE = _CONFIRM_KEYS + ("basis", "dryrun", "needs", "note", "verified_in", "verified_by", "deprecated")
+
+
+def _prev_source(project, name, version):
+    """比 version 早、最近一次写过这个需求的情报（没有就用基础说明书）→ (来源标签, 路径, 原文)；都没有返回 None。"""
+    for vv in P._version_names(project):
+        if not P._vless(vv, version):
+            continue
+        for d in P.version_dirs(project, vv):
+            p = os.path.join(d, name + ".json")
+            if os.path.isfile(p):
+                return vv, p, P._read_json(p)
+    p = P._base_feature_path(project, name)
+    return ("基础说明书", p, P._read_json(p)) if p else None
+
+
+def _cfg_sha(raw):
+    return (raw.get("basis") or {}).get("content_sha1") if isinstance(raw.get("basis"), dict) else None
+
+
+def _strip_point(tp):
+    return {k: v for k, v in tp.items() if k not in _POINT_VOLATILE}
+
+
+def inherit(project, version, names=None, dry=False):
+    """沿用确认：本版本情报里的期望字段 / 测试用例 / 不一致，内容和上一版（或基础说明书）一字不差、上一版有人确认或定夺过的，
+    把那次确认带过来（标 confirmed_from / resolution.from），不再让同一个人对同一句话确认第二次。
+    保守规则：值必须完全相同；取自配置表的字段还要求两版情报标注的配置表内容摘要相同（表改过就重新确认）；
+    本版本已经有人确认 / 定夺的不动。dry=True 只返回会沿用哪些，不写文件。"""
+    m = P.load_version(project, version)
+    out, files = [], {}
+    for r in m["requirements"]:
+        name = r["name"]
+        if names and name not in names:
+            continue
+        path = None
+        for d in P.version_dirs(project, version):
+            p = os.path.join(d, name + ".json")
+            if os.path.isfile(p):
+                path = p
+        prev = _prev_source(project, name, version) if path else None
+        if not path or not prev:
+            continue
+        frm, _, old = prev
+        raw = P._read_json(path)
+        if not raw or not old:
+            continue
+        same_cfg = _cfg_sha(raw) is not None and _cfg_sha(raw) == _cfg_sha(old)
+        changed = False
+        for k, v in list(raw.items()):
+            if k in P._FEATURE_META or k in P._FEATURE_SPECIAL or P.field_kind(k, v) != "expect":
+                continue
+            o = old.get(k)
+            if not (isinstance(v, dict) and "value" in v and isinstance(o, dict)) or v.get("confirmed_by") or not o.get("confirmed_by"):
+                continue
+            if v.get("value") in (None, "") or v.get("value") != o.get("value"):
+                continue
+            if v.get("source") == "config" and not same_cfg:   # 表改过（或没标注，比不了）：取自配置表的确认不沿用
+                continue
+            nv = {**v, "confirmed_by": o["confirmed_by"], "confirmed_from": o.get("confirmed_from") or frm}
+            if o.get("confirmed_at"):
+                nv["confirmed_at"] = o["confirmed_at"]
+            raw[k] = nv
+            changed = True
+            out.append({"feature": name, "type": "field", "key": k, "by": o["confirmed_by"], "from": nv["confirmed_from"]})
+        old_tp = {t.get("id"): t for t in old.get("test_points") or [] if isinstance(t, dict) and t.get("id")}
+        tps = raw.get("test_points") or []
+        for i, t in enumerate(tps):
+            o = old_tp.get(t.get("id")) if isinstance(t, dict) else None
+            if not o or t.get("confirmed_by") or not o.get("confirmed_by") or _strip_point(t) != _strip_point(o):
+                continue
+            ex = t.get("expect") if isinstance(t.get("expect"), dict) else {}
+            if ex.get("from_config") and not same_cfg:
+                continue
+            nt = {**t, "confirmed_by": o["confirmed_by"], "confirmed_from": o.get("confirmed_from") or frm}
+            if o.get("confirmed_at"):
+                nt["confirmed_at"] = o["confirmed_at"]
+            tps[i] = nt
+            changed = True
+            out.append({"feature": name, "type": "point", "key": t["id"], "by": o["confirmed_by"], "from": nt["confirmed_from"]})
+        lst = raw.get("inconsistencies")
+        lst = lst.get("value") if isinstance(lst, dict) else lst
+        olst = old.get("inconsistencies")
+        olst = olst.get("value") if isinstance(olst, dict) else olst
+        old_inc = {_inc_ident(x): x for x in olst or [] if isinstance(x, dict) and P.inconsistency_resolved(x)}
+        for i, it in enumerate(lst or []):
+            if not isinstance(it, dict) or P.inconsistency_resolved(it):
+                continue
+            o = old_inc.get(_inc_ident(it))
+            if not o or any(it.get(k) != o.get(k) for k in ("requirement", "config", "code")):
+                continue
+            it["resolution"] = {**o["resolution"], "from": o["resolution"].get("from") or frm}
+            lst[i] = it
+            changed = True
+            out.append({"feature": name, "type": "conflict", "key": _inc_ident(it), "by": o["resolution"].get("by"), "from": it["resolution"]["from"]})
+        if changed:
+            files[path] = raw
+    if not dry:
+        for p, raw in files.items():
+            BM._write(p, raw)
+    return {"inherited": out, "files": sorted(files), "dry": bool(dry)}
+
+
+# ---------------------------------------------------------------- 钱和奖励对照表：一张表一次签
+MONEY_KINDS = ("money",)
+
+
+def money_sheet(project, version):
+    """本版本所有「钱和奖励口径」类待确认字段（review.kind=money）汇成一张表：当前写法、出处、上一版写法、有没有变、真机截图。
+    策划扫一眼，没问题的一次签字（sign_money）；只有标了「变了 / 新增」的行值得细看。"""
+    d = items(project, version)
+    latest = _latest_results(project, version)
+    rows = []
+    for r in d["requirements"]:
+        mine = [x for x in r["items"] if x["type"] == "field" and (x.get("review") or {}).get("kind") in MONEY_KINDS]
+        if not mine:
+            continue
+        prev = _prev_source(project, r["name"], version)
+        frm, old = (prev[0], prev[2]) if prev else (None, {})
+        try:
+            b = P.load_feature(project, r["name"], version)
+        except (FileNotFoundError, ValueError):
+            b = {}
+        cur_raw = P._read_json(r["path"]) if r.get("path") else {}
+        same_cfg = _cfg_sha(cur_raw) is not None and _cfg_sha(cur_raw) == _cfg_sha(old)
+        for x in mine:
+            o = old.get(x["key"]) if isinstance(old.get(x["key"]), dict) else None
+            pv = o.get("value") if o else None
+            if o is None or pv in (None, ""):
+                state = "new"
+            elif pv != x["value"]:
+                state = "changed"
+            elif x.get("source") == "config" and not same_cfg:
+                state = "table_changed"   # 写法没变，但配置表本身改过（或比不了）
+            else:
+                state = "same"
+            shots, pts = [], []
+            for tp in b.get("test_points") or []:
+                ex = tp.get("expect") if isinstance(tp.get("expect"), dict) else {}
+                if ex.get("from_field") != x["key"]:
+                    continue
+                res = latest.get((r["name"], tp.get("id")))
+                pts.append({"id": tp.get("id"), "title": tp.get("title"), "verdict": (res or {}).get("verdict"), "actual": _short((res or {}).get("actual"), 200) if res else None})
+                shots += _images(res)
+            rows.append({"code": x["code"], "feature": r["name"], "title": r["title"], "key": x["key"], "label": FIELD_CN.get(x["key"], x["key"]),
+                         "value": x["value"], "source": x.get("source"), "ref": x.get("ref"), "reason": (x.get("review") or {}).get("reason"),
+                         "group": x["group"], "state": state, "previous": pv, "previous_from": frm if o else None,
+                         "previous_by": o.get("confirmed_by") if o else None, "points": pts, "evidence": shots[:6]})
+    order = {"changed": 0, "new": 1, "table_changed": 2, "same": 3}
+    rows.sort(key=lambda x: order[x["state"]])
+    return {"project": project, "version": version, "rows": rows,
+            "counts": {k: sum(1 for x in rows if x["state"] == k) for k in order},
+            "state_cn": {"changed": "写法变了", "new": "本版新增", "table_changed": "写法没变、配置表改过", "same": "和上一版一样"}}
+
+
+def money_text(project, version, fmt="markdown"):
+    """对照表的文字版（贴飞书 / Jira）。"""
+    s = money_sheet(project, version)
+    if not s["rows"]:
+        return {"text": "", "count": 0}
+    L = [f"【device-qa 钱和奖励对照表】{version} 共 {len(s['rows'])} 项，请一次过目：没问题回复「钱表全部确认」；个别不对回复「Q编号 改为 …」。", ""]
+    for x in s["rows"]:
+        L.append(f"- **{x['code']} {x['title'] or x['feature']} · {x['label']}**［{s['state_cn'][x['state']]}］：{_short(x['value'], 400)}"
+                 + (f"（上一版 {x['previous_from']}：{_short(x['previous'], 200)}）" if x["state"] == "changed" else "")
+                 + (f"（出处：{_short(x['ref'], 120)}）" if x.get("ref") else ""))
+    return {"text": "\n".join(L) + "\n", "count": len(s["rows"])}
+
+
+def sign_money(project, version, by, codes=None):
+    """一次签字：对照表里的行全部（或 codes 指定的）按当前写法确认。by 必须是签字的人。"""
+    if not (by or "").strip():
+        raise ConfirmError("缺确认人")
+    rows = money_sheet(project, version)["rows"]
+    want = [x["code"] for x in rows if codes is None or x["code"] in codes]
+    if not want:
+        return {"applied": [], "skipped": [], "files": []}
+    return apply(project, version, [{"code": c, "action": "confirm", "note": "钱和奖励对照表一次确认"} for c in want], by=by.strip())

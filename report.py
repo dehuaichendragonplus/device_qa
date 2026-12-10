@@ -186,6 +186,17 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
             L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {VNAME.get(r.get('verdict'), r.get('verdict'))} | "
                      f"{_cell(r.get('uncovered'), 400)} | `{r.get('session_id')}` |")
         L += ["", "> 结论只代表测到的那部分；没测到的部分要另外安排补测。", ""]
+    manual = [r for r in latest if r.get("manual_needs")]
+    if manual:   # 缺测试能力、开测前就转人工的用例：不是缺陷也不是环境故障，交 QA 手测
+        by = {}
+        for r in manual:
+            for n in r["manual_needs"]:
+                by[n] = by.get(n, 0) + 1
+        L += ["## 人工清单（缺测试能力，交 QA 手测）", "", "| 需求 | 用例 | 需要的能力 |", "|---|---|---|"]
+        for r in sorted(manual, key=lambda r: (r.get("feature") or "", r.get("id") or "")):
+            L.append(f"| {_cell(r.get('feature'))} | {_cell(r.get('title'))}<br>`{r.get('id')}` | {_cell('、'.join(r['manual_needs']), 200)} |")
+        L += ["", "> 按能力合计：" + "；".join(f"{k} {v} 条" for k, v in sorted(by.items(), key=lambda x: -x[1]))
+              + "。补上对应能力（项目配置 capabilities，见 docs/11 §9）后这些用例就能自动测。", ""]
     if d["regressed"]:
         L += ["## 回归记录", "", "| 需求 | 用例 | 原结论 | 回归结论 | Jira | 处理状态 | 回归任务 | 包版本 | 回归时间 |", "|---|---|---|---|---|---|---|---|---|"]
         for x in sorted(d["regressed"], key=lambda x: x["now"].get("t") or 0):
