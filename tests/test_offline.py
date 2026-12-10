@@ -2238,6 +2238,44 @@ class TestControlRoom(unittest.TestCase):
         self.assertEqual(sorted(g["key"] for g in r["gaps"]), ["FOO-2", "（无工单号）"])
         with self.assertRaises(ValueError):
             CN.check(repo, "no-such-tag")
+        # 提交前检查：改了业务代码却没有变更情报 → 拦
+        ck = lambda msg, staged: CN.commit_check(repo, msg, staged)[0]
+        self.assertTrue(ck("docs: 改文档", ["docs/a.md", "Assets/a.prefab", "Assets/a.cs.meta"]))          # 没改业务代码
+        self.assertFalse(ck("feat: 加个功能", ["Assets/d.cs"]))
+        self.assertIn("[no-note]", CN.commit_check(repo, "feat: 加个功能", ["Assets/d.cs"])[1])
+        self.assertTrue(ck("feat: 加个功能", ["Assets/d.cs", "Tools/device_qa/changes/X-1.json"]))          # 这次提交带了变更情报
+        self.assertTrue(ck("fix(FOO-1): 返工", ["Assets/d.cs"]))                                           # 工单已有变更情报
+        self.assertFalse(ck("fix(FOO-7): 新工单", ["Assets/d.cs"]))
+        self.assertTrue(ck("refactor: 挪文件 [no-note]", ["Assets/d.cs"]))
+        self.assertTrue(ck("Merge branch 'dev'", ["Assets/d.cs"]))
+        # 真钩子走一遍：安装 → 没有变更情报的代码提交被拦 → 带上就能提交 → warn 模式只提醒
+        import qa_setup as QS
+        hook = os.path.join(repo, ".git", "hooks", "commit-msg")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(hook, 0o755)
+        msgs = QS.install_hook(repo)
+        self.assertTrue(os.path.isfile(os.path.join(repo, "Tools", "device_qa", "changenote.py")))
+        self.assertTrue(os.path.isfile(hook + ".local"))                                                    # 原有钩子保留并串起来
+        self.assertTrue(any("钩子已安装" in x for x in msgs))
+        self.assertTrue(any("钩子已更新" in x for x in QS.install_hook(repo)))                                # 重复安装幂等
+        git("add", "-A"); git("commit", "-m", "chore: 装检查脚本和变更情报 FOO-1")
+
+        def try_commit(path, msg, extra=None):
+            with open(os.path.join(repo, path), "a", encoding="utf-8") as f:
+                f.write("y\n")
+            sp.run(["git", "-C", repo, "add", "-A"], check=True, capture_output=True)
+            return sp.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", msg], capture_output=True, text=True)
+        r = try_commit("Assets/e.cs", "feat: FOO-8 没写变更情报")
+        self.assertNotEqual(r.returncode, 0); self.assertIn("提交被拦下", r.stderr)
+        with open(os.path.join(repo, "Tools", "device_qa", "changes", "FOO-8.json"), "w", encoding="utf-8") as f:
+            json.dump({"id": "FOO-8", "changes": [{"what": "x"}]}, f)
+        self.assertEqual(try_commit("Assets/e.cs", "feat: FOO-8 带上变更情报").returncode, 0)
+        git("config", "deviceqa.changenote", "warn")
+        r = try_commit("Assets/f.cs", "feat: FOO-9 只提醒")
+        self.assertEqual(r.returncode, 0); self.assertIn("提醒", r.stderr)
+        QS.install_hook(repo, uninstall=True)
+        self.assertFalse(os.path.isfile(hook + ".local")); self.assertTrue(os.path.isfile(hook))            # 卸载后还原原有钩子
 
     def test_jira_file_sync_regress(self):
         """AI 判问题归属 → 一键提单指派给该岗位 → Jira 已解决同步成待回归 → 回归任务挂在原任务下 → 未通过评论 + 重开、通过评论 + 关闭。"""

@@ -1,7 +1,16 @@
 {
-    "version": "0.12.0",
+    "version": "0.13.0",
     "date": "2026-12-10",
     "changelog": [
+        {
+            "version": "0.13.0",
+            "date": "2026-12-10",
+            "notes": [
+                "提交前检查变更情报：qa_setup.py hooks <项目仓库> 安装 git commit-msg 钩子，提交改了业务代码却没有变更情报时拦下；提交里带变更情报、提交信息的工单号已有变更情报、或写 [no-note] 即可通过；git config deviceqa.changenote warn / off 可改成只提醒或关掉",
+                "检查脚本 changenote.py 复制到项目仓库 Tools/device_qa/ 随仓库提交，开发机器不装 device-qa 也能新建 / 列出 / 查漏变更情报",
+                "skill change-note 1.1.0：命令改用项目仓库里的脚本，补充提交前检查的说明"
+            ]
+        },
         {
             "version": "0.12.0",
             "date": "2026-12-10",

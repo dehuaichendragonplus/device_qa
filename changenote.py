@@ -41,6 +41,14 @@ AI 自己概括的不算，写 from="ai"。
     python3 <device-qa>/changenote.py new FOODF1-123 --feature endless_gift --title "…"    # 生成一份空模板
     python3 <device-qa>/changenote.py list                                                  # 列出已有的变更情报和格式问题
     python3 <device-qa>/changenote.py check --since release/1.0.7                           # 查漏：这个发版点之后哪些提交没有变更情报
+
+提交前检查（git commit-msg 钩子，qa_setup.py hooks <项目仓库> 安装；本文件会被复制到 <项目仓库>/Tools/device_qa/changenote.py，
+只用标准库，项目里可以直接 python3 Tools/device_qa/changenote.py … 调用，不依赖本机有没有 device-qa）：
+    这次提交改了业务代码（.cs / .lua / .ts 等），就必须满足其一，否则拦下：
+      a) 这次提交里带着一份变更情报（Tools/device_qa/changes/ 下有新增 / 修改）；
+      b) 提交信息里的工单号（如 fix(FOODF1-15): …）已经有对应的变更情报文件；
+      c) 提交信息里写了 [no-note]（确实不需要：纯重构、改注释、编辑器工具等）。
+    合并 / 回滚 / fixup 提交不查。只想提醒不想拦：git config deviceqa.changenote warn；关掉：git config deviceqa.changenote off。
 """
 import argparse
 import json
@@ -58,6 +66,10 @@ _ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 # 只动了这些路径的提交不需要变更情报（文档、工具自身、情报文件）
 IGNORE_PREFIX = ("docs/", "Docs/", ".claude/", ".device-qa/", "Tools/device_qa/", ".github/", ".serena/")
 IGNORE_SUFFIX = (".md", ".meta")
+# 提交前检查只看这些后缀的业务代码（配置表、预制体、美术资源由策划 / 美术改，不拦）
+CODE_EXT = (".cs", ".lua", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".m", ".mm")
+SKIP_MARK = "[no-note]"
+MODES = ("block", "warn", "off")
 
 
 def _git(repo, *args):
@@ -204,6 +216,52 @@ def check(repo, since, until="HEAD"):
             "problems": [{"file": n["_file"], "problems": n["_problems"]} for n in notes if n["_problems"]]}
 
 
+def commit_check(repo, message, staged=None, mode=None):
+    """提交前检查。返回 (ok, 说明)：ok=False 表示该拦（mode=warn 时调用方只提醒）。staged 不给就读暂存区。"""
+    mode = mode or (_git(repo, "config", "--get", "deviceqa.changenote") or "").strip() or "block"
+    if mode not in MODES:
+        mode = "block"
+    if mode == "off" or os.environ.get("DQA_SKIP_CHANGENOTE"):
+        return True, "已关闭"
+    first = (message or "").lstrip().splitlines()[0] if (message or "").strip() else ""
+    if first.startswith(("Merge ", "Revert ", "fixup! ", "squash! ", "amend! ")) or SKIP_MARK in (message or ""):
+        return True, "不检查"
+    gd = (_git(repo, "rev-parse", "--git-dir") or "").strip()
+    if gd and os.path.exists(os.path.join(gd if os.path.isabs(gd) else os.path.join(repo, gd), "MERGE_HEAD")):
+        return True, "合并提交"
+    if staged is None:
+        out = _git(repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
+        staged = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    staged = [f.replace("\\", "/") for f in staged]
+    code = [f for f in _relevant(staged) if f.lower().endswith(CODE_EXT)]
+    if not code:
+        return True, "没有改业务代码"
+    dirs = tuple(d.replace(os.sep, "/") + "/" for d in DIRS)
+    if any(f.startswith(dirs) and f.endswith(".json") for f in staged):
+        return True, "这次提交带了变更情报"
+    keys = list(dict.fromkeys(_KEY_RE.findall(message or "")))
+    have = set()
+    for n in load_all(repo):
+        have.add(str(n.get("id") or ""))
+        have.add(os.path.basename(n["_file"])[:-5])
+        have.update(_KEY_RE.findall(str(n.get("jira") or "")))
+    hit = [k for k in keys if k in have]
+    if hit:
+        return True, f"工单 {hit[0]} 已有变更情报"
+    nid = keys[0] if keys else "<工单号或简短英文名>"
+    me = os.path.relpath(os.path.abspath(__file__), repo).replace(os.sep, "/")
+    me = me if not me.startswith("..") else os.path.abspath(__file__)
+    lines = [f"这次提交改了 {len(code)} 个业务代码文件，但没有变更情报（" + "、".join(code[:3]) + (" 等" if len(code) > 3 else "") + "）。",
+             "变更情报 = 这次改了什么、每条规则是谁说的（原话）、怎么触发怎么看、哪里没做完；QA 的 AI 靠它出测试用例，不用事后反推、也不用再问策划。",
+             "三选一：",
+             f"  1) 写一份并一起提交：python3 {me} new {nid}，填好后 git add {DIRS[0].replace(os.sep, '/')}/ 再提交（按 change-note skill 写）",
+             ("  2) 提交信息里带上已有变更情报的工单号（" + "、".join(sorted(x for x in have if x)[:5]) + "…）" if have - {""} else
+              "  2) 返工 / 追加同一张工单：提交信息带工单号，改已有的那份变更情报即可"),
+             f"  3) 确实不需要（纯重构 / 改注释 / 编辑器工具）：提交信息里加 {SKIP_MARK}",
+             "只想提醒不拦：git config deviceqa.changenote warn；关掉：git config deviceqa.changenote off"]
+    return False, "\n".join(lines)
+
+
 def scaffold(repo, nid, feature=None, title=None, version=None, author=None):
     if not _ID_RE.fullmatch(nid or ""):
         raise ValueError("编号只能是字母数字 . _ -")
@@ -235,8 +293,23 @@ def main():
     c = sub.add_parser("check", help="查漏：发版点之后哪些提交没有变更情报")
     c.add_argument("--since", required=True, help="上一个发版点（tag / 分支 / 提交）")
     c.add_argument("--until", default="HEAD")
+    h = sub.add_parser("commit-check", help="提交前检查（git commit-msg 钩子调用）：改了业务代码却没有变更情报就拦下")
+    h.add_argument("msgfile", help="提交信息文件（钩子的第一个参数）")
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
+    if a.cmd == "commit-check":
+        try:
+            with open(a.msgfile, encoding="utf-8", errors="replace") as f:
+                msg = "\n".join(ln for ln in f.read().splitlines() if not ln.startswith("#"))
+            ok, why = commit_check(repo, msg)
+        except Exception as e:  # noqa: BLE001  检查自己出错不能挡住提交
+            print(f"[device-qa] 变更情报检查出错，已跳过：{e}", file=sys.stderr)
+            sys.exit(0)
+        if ok:
+            sys.exit(0)
+        warn = (_git(repo, "config", "--get", "deviceqa.changenote") or "").strip() == "warn"
+        print("[device-qa] " + ("提醒：" if warn else "提交被拦下：") + why, file=sys.stderr)
+        sys.exit(0 if warn else 1)
     try:
         if a.cmd == "new":
             print(scaffold(repo, a.id, a.feature, a.title, a.version, a.author))

@@ -321,6 +321,76 @@ def cmd_skills(a):
         print(f"✓ {name}：{msg}")
 
 
+HOOK_MARK = "# device-qa changenote commit-check"
+HOOK_BODY = """#!/bin/sh
+{mark}（qa_setup.py hooks 安装；检查脚本在仓库里：Tools/device_qa/changenote.py）
+# 改了业务代码却没有变更情报时拦下提交。只提醒：git config deviceqa.changenote warn；关掉：git config deviceqa.changenote off
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+hook_dir="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$hook_dir/commit-msg.local" ]; then "$hook_dir/commit-msg.local" "$@" || exit $?; fi
+script="$root/Tools/device_qa/changenote.py"
+[ -f "$script" ] || exit 0
+py="$(command -v python3 || command -v python)" || exit 0
+exec "$py" "$script" --repo "$root" commit-check "$1"
+"""
+
+
+def install_hook(repo, mode=None, uninstall=False):
+    """给项目仓库装「提交前检查变更情报」：复制 changenote.py 到 Tools/device_qa/（随仓库提交，别的机器不用装 device-qa 也能用），
+    写本机的 .git/hooks/commit-msg（钩子不随仓库走，每个克隆要各装一次）。已有别人的 commit-msg 钩子时改名为 commit-msg.local 并先调用它。
+    返回说明列表。"""
+    import subprocess
+    repo = os.path.abspath(os.path.expanduser(repo))
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--git-path", "hooks"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"{repo} 不是 git 仓库")
+    hooks = r.stdout.strip()
+    hooks = hooks if os.path.isabs(hooks) else os.path.join(repo, hooks)
+    hook, local = os.path.join(hooks, "commit-msg"), os.path.join(hooks, "commit-msg.local")
+    out = []
+    mine = False
+    if os.path.isfile(hook):
+        with open(hook, encoding="utf-8", errors="replace") as f:
+            mine = HOOK_MARK in f.read()
+    if uninstall:
+        if mine:
+            os.remove(hook)
+            if os.path.isfile(local):
+                os.replace(local, hook)
+            out.append(f"已卸载钩子：{hook}")
+        else:
+            out.append("没有装过本工具的钩子，未改动")
+        return out
+    dst = os.path.join(repo, "Tools", "device_qa", "changenote.py")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    src = os.path.join(TOOL_DIR, "changenote.py")
+    same = os.path.isfile(dst) and open(dst, "rb").read() == open(src, "rb").read()
+    if not same:
+        shutil.copyfile(src, dst)
+    out.append(("检查脚本已是最新：" if same else "检查脚本已复制（要随仓库提交）：") + dst)
+    os.makedirs(os.path.join(repo, "Tools", "device_qa", "changes"), exist_ok=True)
+    keep = os.path.join(repo, "Tools", "device_qa", "changes", ".gitkeep")
+    if not os.listdir(os.path.dirname(keep)):
+        open(keep, "w").close()
+    os.makedirs(hooks, exist_ok=True)
+    if os.path.isfile(hook) and not mine:
+        os.replace(hook, local)
+        out.append(f"原有的 commit-msg 钩子改名为 commit-msg.local，会先被调用")
+    with open(hook, "w", encoding="utf-8", newline="\n") as f:
+        f.write(HOOK_BODY.format(mark=HOOK_MARK))
+    os.chmod(hook, 0o755)
+    out.append(("钩子已更新：" if mine else "钩子已安装（只在这个克隆生效，其他机器各跑一次本命令）：") + hook)
+    if mode:
+        subprocess.run(["git", "-C", repo, "config", "deviceqa.changenote", mode], check=True)
+        out.append(f"模式：{mode}")
+    return out
+
+
+def cmd_hooks(a):
+    for line in install_hook(a.target, a.mode, a.uninstall):
+        print("✓ " + line)
+
+
 def cmd_sync_config(a):
     projects = list(a.project or [])
     if a.all:
@@ -397,6 +467,10 @@ def main(argv=None):
     st = sub.add_parser("status", help="看版本与能测的项目")
     st.add_argument("--offline", action="store_true", help="不联网检查工具更新")
     sub.add_parser("mcp-config", help="生成并打印通用 MCP 配置（接入任意 Agent 用）")
+    hk = sub.add_parser("hooks", help="给项目仓库装提交前检查：改了业务代码却没有变更情报就拦下（git commit-msg 钩子）")
+    hk.add_argument("target", help="项目仓库根目录")
+    hk.add_argument("--mode", choices=["block", "warn", "off"], help="block 拦下（默认）/ warn 只提醒 / off 关掉；写进该仓库的 git config deviceqa.changenote")
+    hk.add_argument("--uninstall", action="store_true", help="卸载钩子（保留仓库里的检查脚本）")
     k = sub.add_parser("skills", help="把配套 skill 安装 / 更新到项目的 .claude/skills/")
     k.add_argument("target", help="项目仓库根目录，或直接给 .claude/skills 目录")
     k.add_argument("--name", action="append", help="只装这个 skill（可重复），默认全部")
@@ -414,7 +488,7 @@ def main(argv=None):
     si.add_argument("feature", nargs="*", help="只标这几个需求（默认版本清单里的全部）")
     si.add_argument("--check", action="store_true", help="只看标注状态（有不一致 / 未标注时退出码 1）")
     a = ap.parse_args(argv)
-    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills, "sync-config": cmd_sync_config, "stamp-intel": cmd_stamp_intel,
+    {"install": cmd_install, "update": cmd_update, "status": cmd_status, "skills": cmd_skills, "hooks": cmd_hooks, "sync-config": cmd_sync_config, "stamp-intel": cmd_stamp_intel,
      "mcp-config": lambda _: print(mcp_howto())}[a.cmd](a)
 
 
