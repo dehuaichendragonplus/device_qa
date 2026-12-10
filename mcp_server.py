@@ -142,6 +142,8 @@ GUIDE = {
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
   自校准：节点 / GM / 探针和真机对不上时先在真机上找到对的写法、改情报、接着测完（qa_record 带 fixed），不要直接记受阻；
   断网用 qa_network(op='offline' / 'online')（Android + USB 连接才有）；缺测试能力的记 blocked 并带 needs，工具自动转人工。
+  只测了一部分时：工具和桥能做到的（改时间、GM 造数、探针、日志、BI、断网、重启、逐行 / 逐格核对）必须当场补测完；
+  uncovered 只写确实做不到的部分并带 needs（缺的能力），否则 qa_record 会打回。
   用例带 manual（缺测试能力：杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…）的不执行，直接 qa_record(verdict='skip') 归进人工清单；
   用例带 needs_how 的照它写的办法用项目提供的能力（假支付 GM、断网开关等）；带 pending_on 的期望还在等人答复，照常执行、只记 observe。
 6 记录：每个测试点得出结论就调 qa_record（id / 标题 / 结论 / 期望 / 实际 / 依据 / 证据），控制台监控室实时可见，也是报告的数据源。
@@ -810,9 +812,11 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "expected": d(STR, "期望"), "actual": d(STR, "实际观察到的"), "basis": d(STR, "期望的依据：confirmed:确认人 / config:表.行.字段 / port:原作出处 / impl:代码文件:行 / unconfirmed / explore"),
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
-       "uncovered": d(STR, "这个测试点没测到的部分（某个分支 / 边界 / 时间点 / 需要另外链路或造数的）及原因；控制台标成「待补测」。全部测到了就不填"),
-       "needs": {"type": "array", "items": STR, "description": "blocked 时：这条用例缺的测试能力（" + J.CAP.guide() + "；可带参数）。"
-                 "工具把它写进用例并归进人工清单，下次开测前自动转人工"},
+       "uncovered": d(STR, "这个测试点里自动化工具和桥确实做不到、只能交人补测的部分及原因（控制台标成「待补测」，归人工）；必须同时带 needs 写缺的能力。"
+                      "工具和桥能做到的（改时间、GM 造数、探针、日志、BI、断网、重启、逐行 / 逐格核对…）不许写进来，当场测完再记。全部测到了就不填"),
+       "needs": {"type": "array", "items": STR, "description": "blocked 时：这条用例缺的测试能力；带 uncovered 时：没测到的部分缺的测试能力（" + J.CAP.guide() + "；可带参数，"
+                 "如 manual:动效流畅度要人眼看）。blocked 的工具把它写进用例并归进人工清单，下次开测前自动转人工；"
+                 "uncovered 的只要列的能力当前都具备就会被打回，要求当场补测"},
        "fixed": {"type": "array", "items": STR, "description": "测这条用例时修了情报的哪些操作信息（入口节点、GM、探针、观察点），一条一句；没修就不填"},
        "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
        "owner_role": {"type": "string", "enum": list(R.ROLES), "description": "fail / mismatch / blocked 时必填：问题归哪个岗位（提单时按它指派）。" + R.ROLE_GUIDE},
@@ -831,6 +835,13 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         raise S.QAError("bad_args", "matches_intel 只用于 observe：通过就记 pass，对不上记 mismatch")
     if owner_role and owner_role not in R.ROLES:
         raise S.QAError("bad_args", f"owner_role 只能是 {list(R.ROLES)}")
+    uncovered = (uncovered or "").strip() or None
+    unc_manual, unc_hint = None, None
+    if uncovered and verdict not in ("blocked", "skip"):
+        # 待补测只留给人：工具和桥能做到的部分必须当场补测完，不许写成「待补测」
+        avail = J.CAP.available(getattr(s, "prof", None) or P.load(s.project), J.CAP.conn_of(getattr(s, "serial", None), getattr(s, "platform", None)),
+                                getattr(s, "features", None))
+        unc_manual, unc_hint = _uncovered_gate(needs, avail)
     job_id = job_id or _JOB.get("id")
     job = None
     if job_id:
@@ -846,7 +857,7 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     cfg_warn = _config_basis_warning(getattr(s, "project", None), basis)
     rec = {"t": round(time.time(), 3), "id": id or f"tp{len(getattr(s, '_results', [])) + 1}", "title": title, "verdict": verdict,
            "feature": feature, "expected": expected, "actual": actual, "basis": basis, "steps": steps or [], "evidence": evidence or [], "note": note,
-           "uncovered": (uncovered or "").strip() or None, "job_id": job_id, "test_version": (job or {}).get("version"),
+           "uncovered": uncovered, "uncovered_needs": unc_manual, "job_id": job_id, "test_version": (job or {}).get("version"),
            "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     job_item = next((it for it in (job or {}).get("items") or [] if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)
@@ -898,9 +909,12 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     elif verdict == "observe" and job and (tpb := next((it.get("basis") for it in job.get("items") or []
                                                          if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)) not in (None, "explore"):
         out["hint"] = (f"这个用例的期望有依据（basis={tpb}），应该判 pass / fail / mismatch，不要只记 observe；"
-                       "依据里个别含义待策划确认的，照依据判并在 note 写明。只测了一部分的，测到的部分照常判，没测到的写进 uncovered。")
+                       "依据里个别含义待策划确认的，照依据判并在 note 写明。只测了一部分的，工具和桥能做到的部分当场补测完，确实做不到的才写进 uncovered（带 needs）。")
+    elif unc_hint:
+        out["hint"] = unc_hint
     elif not rec.get("uncovered") and verdict not in ("blocked", "skip") and UNTESTED_RE.search(f"{actual or ''} {note or ''}"):
-        out["hint"] = "实际 / 备注里像是有没测到的部分：请把没测到的内容和原因写进 uncovered 再记一次（同一个 id），控制台会标成「待补测」。"
+        out["hint"] = ("实际 / 备注里像是有没测到的部分：工具和桥能做到的（改时间、GM 造数、探针、日志、BI、断网、重启、逐个核对…）现在就补测，测完用同一个 id 重记；"
+                       "确实做不到的写进 uncovered 并带 needs 写缺的能力，工具核对能力后归人工「待补测」。")
     if fixed and calib and not calib.get("error"):
         out["intel_fixed"] = "已记下修过的操作信息；情报文件的改动和测试结束后一起提交配置仓库"
     if job:
@@ -923,6 +937,24 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
         out["config_warning"] = cfg_warn + ("结论是 mismatch / fail 的，先同步快照再用 config_table 重读表值复核，确认后用同一个 id 重记。"
                                             if verdict in ("mismatch", "fail") else "")
     return out
+
+
+def _uncovered_gate(needs, avail):
+    """带 uncovered 的结论：没测到的部分缺什么能力。→ (缺的能力中文说法, 提示)。
+    没写 needs、或 needs 全是当前已具备的能力 → 打回（QAError），要求当场补测；部分具备 → 收下，提示把具备的那部分补测掉。"""
+    if not needs:
+        raise S.QAError("uncovered_needs_required",
+                        "写了 uncovered（没测到的部分）却没带 needs。待补测只留给自动化工具和桥做不到的部分：能做到的（改时间 qa_time、GM 造数、探针 qa_probes、"
+                        "日志 logs_read、BI qa_events、断网 qa_network、重启 app_control、逐行 / 逐格核对…）现在就补测完，再用同一个 id 重记且不带 uncovered；"
+                        "确实做不到的，带 needs=['能力名'] 重记（" + J.CAP.guide() + "；只能人眼判断的写 manual:原因）。")
+    un = J.CAP.unmet(needs, avail)
+    if not un:
+        raise S.QAError("uncovered_testable",
+                        "uncovered 里缺的能力当前都具备，不能留给人补测：" + "；".join(f"{n} → {h}" for n, h in J.CAP.how(needs, avail).items())
+                        + "。照这些办法现在就把没测到的部分测完，再用同一个 id 重记（不带 uncovered）。")
+    have = [n for n in needs if not any(x["need"] == n for x in un)]
+    hint = (f"needs 里 {'、'.join(have)} 当前具备：这部分现在就补测，测完用同一个 id 重记，uncovered 只留真做不到的。") if have else None
+    return [x["label"] for x in un], hint
 
 
 _JOB = {}   # 本进程领取的测试任务

@@ -303,7 +303,7 @@ function flowCell(v, tag){
 }
 // 用例只测了一部分：qa_record 的 uncovered 写了没测到的内容
 const manualPill = list => (list || []).length ? ` <span class="pill gray" style="font-size:11px" title="这条用例需要当前没有的测试能力，开测前就转人工，AI 不执行；补上能力（项目配置 capabilities）后可以自动测">转人工：${esc(list.join("、"))}</span>` : "";
-const uncoveredHtml = r => r.uncovered ? `<div class="wrapcell" style="margin-top:4px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分，没测到的要另外安排补测">待补测</span> <span class="hint">${esc(r.uncovered)}</span></div>` : "";
+const uncoveredHtml = r => r.uncovered ? `<div class="wrapcell" style="margin-top:4px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分；没测到的部分自动化工具和桥做不到，要人工补测">待补测</span> <span class="hint">${esc(r.uncovered)}${(r.uncovered_needs || []).length ? `（缺：${esc(r.uncovered_needs.join("、"))}）` : ""}</span></div>` : "";
 function latestResults(rows){ const m = new Map(); rows.forEach(r => m.set(r.id || r.title, r)); return [...m.values()].reverse(); }
 function renderSessionTab(){
   const tabs = [["timeline", `操作时间线（${SV.ev.length}）`], ["results", `测试结论（${latestResults(SV.results).length}）`], ["shots", `截图（${SV.images.length}）`], ["flow", `桥命令流水（${SV.flow.length}）`]];

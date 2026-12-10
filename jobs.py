@@ -794,7 +794,10 @@ def instructions(j):
             "按 groups 逐个需求、逐个测试用例执行：用例的 setup / steps / observe / expect / basis 都在 test_points 里。",
             "每个用例得出结论立刻 qa_record（id=用例 id，feature=需求名；job_id 会自动带上），用例 basis 是 confirmed / config / port / impl 的必须判 pass / fail / mismatch（不要因为个别含义待确认就记 observe，照依据判、note 写明）；只有 basis=explore（没有依据）的期望才记 observe——观察到的表现和情报对这条用例的描述逐项对得上时带 matches_intel=true（基础说明书据此跟上本版本），对不上记 mismatch；"
             "observe 的 actual 只写看到的事实，策划会据此确认期望（控制台「待确认」里自动列出）；"
-            "用例只测了一部分（某个分支 / 边界 / 时间点没测到、需要另外的链路或造数）的，没测到的部分写进 uncovered（写清是什么、为什么没测），不要只埋在 actual 里，控制台会标成「待补测」；"
+            "**工具和桥能做到的都由你测完，不留给人**：用例里的分支 / 边界 / 时间点 / 每一行每一格，只要能用改时间（qa_time）、GM 造数、探针、日志、BI（qa_events）、断网（qa_network）、"
+            "重启（app_control）、逐个核对做到，就当场测完再记，不许写成「待补测」，也不许只测一行 / 一格就收工；"
+            "确实做不到的部分（缺测试能力、只能人眼判断）才写进 uncovered（写清是什么、为什么做不到），并且必须带 needs=['能力名']（只能人眼的写 manual:原因）——"
+            "qa_record 会按本次会话具备的能力核对，needs 没写或列的能力其实都具备会被打回，要求补测；核对通过的进控制台「待补测」交 QA；"
             "fail / mismatch / blocked 要带 owner_role（dev 程序 / planner 策划 / art 美术 / qa QA）和 owner_reason，提单时按它指派给对应岗位。",
             "人工清单：test_points 里带 manual 的用例缺测试能力（杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…，manual_list 是汇总），**不要尝试执行**，"
             "直接 qa_record(verdict='skip', id, feature, title, note='转人工')，控制台自动归进人工清单交 QA 手测。"

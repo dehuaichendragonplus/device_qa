@@ -1250,6 +1250,24 @@ class TestConfigSnapshot(unittest.TestCase):
             BR.main(["--project", "snap"])
         self.assertEqual(err.getvalue(), "")                                          # 已一致：不出声
 
+    def test_uncovered_only_for_untestable(self):
+        """待补测只留给工具和桥做不到的部分：没带 needs、或 needs 全具备 → 打回；缺能力的收下并给出中文说法。"""
+        import mcp_server as M
+        import caps as CAP
+        avail = CAP.available({"capabilities": {"iap": {"how": "GM [支付, FakePaySuccess]"}}}, "adb")
+        with self.assertRaises(M.S.QAError) as cm:
+            M._uncovered_gate([], avail)
+        self.assertEqual(cm.exception.code, "uncovered_needs_required")
+        with self.assertRaises(M.S.QAError) as cm:
+            M._uncovered_gate(["time_travel", "iap"], avail)                    # 改时间、假支付都具备：要当场补测
+        self.assertEqual(cm.exception.code, "uncovered_testable")
+        self.assertIn("FakePaySuccess", cm.exception.msg)
+        labels, hint = M._uncovered_gate(["manual:动效流畅度要人眼看"], avail)
+        self.assertEqual((labels, hint), (["只能人工（动效流畅度要人眼看）"], None))
+        labels, hint = M._uncovered_gate(["second_device", "time_travel"], avail)  # 部分具备：收下，提示把具备的补测掉
+        self.assertEqual(labels, ["第二台设备 / 第二个账号"])
+        self.assertIn("time_travel", hint)
+
     def test_qa_record_warns_on_config_basis(self):
         import mcp_server as M
         self.assertIn("快照已过期", M._config_basis_warning("snap", "config:tbitem.1.Price"))
