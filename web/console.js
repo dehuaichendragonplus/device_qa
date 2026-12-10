@@ -1010,11 +1010,13 @@ async function showIntelFeature(project, name){
         <span class="pill gray">测试点 ${tps.length}，已测 ${tested}</span>${(b.config_warnings || []).length ? `<span class="pill bad" title="${esc(b.config_warnings.join("\n"))}">配置表引用问题 ${b.config_warnings.length}</span>` : ""}</div>
       ${(b.config_warnings || []).length ? `<div class="hint" style="color:var(--bad);margin-top:6px">${b.config_warnings.map(esc).join("<br>")}</div>` : ""}</div>
     <div class="card" style="margin-bottom:12px"><h2>测试点<span class="sp"></span><span class="legend">${Object.entries(BASIS).map(([k, [n, c]]) => `<span><b style="background:${c}"></b>${n}</span>`).join("")}</span></h2>
-      ${tps.length ? `<table><tr><th>测试点</th><th>依据</th><th>造数</th><th>操作</th><th>观察</th><th>期望</th><th>最近结论</th></tr>${tps.map(t => { const c = t.coverage || {}; const [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
-        return `<tr><td style="min-width:180px"><b>${esc(t.title)}</b><div class="hint mono">${esc(t.id)}${t.kind ? " · " + esc(t.kind) : ""}</div>${t.note ? `<div class="hint">${linkify(t.note)}</div>` : ""}</td>
-          <td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span>${t.confirmed_by ? `<div class="hint">${esc(t.confirmed_by)}</div>` : ""}</td>
-          <td style="min-width:140px">${renderVal(t.setup)}</td><td style="min-width:140px">${renderVal(t.steps)}</td><td style="min-width:140px">${renderVal(t.observe)}</td><td style="min-width:160px">${renderVal(t.expect)}</td>
-          <td>${c.last ? `${vpill(c.last.verdict)}<div class="hint">${fmtT(c.last.t)}${c.last.app_version ? " · " + esc(c.last.app_version) : ""}</div>${historyDots(c.history)}<div><a class="hint" href="#session/${encodeURIComponent(c.last.session_id)}">回放</a></div>` : '<span class="hint">未测</span>'}</td></tr>`; }).join("")}</table>` : `<div class="empty">没有测试点</div>`}</div>
+      ${tps.length ? `<div class="tpl">${tps.map((t, i) => { const c = t.coverage || {}; const [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+        const sec = (label, v, cls = "") => v == null || v === "" || (Array.isArray(v) && !v.length) ? "" : `<div class="tp-l">${label}</div><div class="tp-v ${cls}">${renderVal(v)}</div>`;
+        return `<div class="tp"><div class="tp-h"><span class="tp-n">${i + 1}</span><div class="tp-t"><b>${esc(t.title)}</b>
+            <div class="tp-sub"><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span>${t.confirmed_by ? `<span class="hint">确认人 ${esc(t.confirmed_by)}</span>` : ""}<span class="subid">${esc(t.id)}${t.kind ? " · " + esc(t.kind) : ""}</span></div>
+            ${t.note ? `<div class="hint" style="margin-top:3px">${linkify(t.note)}</div>` : ""}</div>
+          <div class="tp-r">${c.last ? `${vpill(c.last.verdict)}<div class="hint">${fmtT(c.last.t)}${c.last.app_version ? " · " + esc(c.last.app_version) : ""}</div>${historyDots(c.history)} <a class="hint" href="#session/${encodeURIComponent(c.last.session_id)}">回放</a>` : '<span class="pill gray">未测</span>'}</div></div>
+          ${(b2 => b2 ? `<div class="tp-b">${b2}</div>` : "")(sec("造数", t.setup) + sec("操作", t.steps) + sec("观察", t.observe) + sec("期望", t.expect, "tp-exp"))}</div>`; }).join("")}</div>` : `<div class="empty">没有测试点</div>`}</div>
     <div class="card"><h2>功能情报</h2>${fieldsHtml(b)}</div>`;
 }
 
@@ -1537,12 +1539,21 @@ function vtPickProject(val){
   try { localStorage.setItem("dqa.vtAll", val === "*" ? "1" : ""); } catch(e){}
   location.hash = "#versions/" + (val === "*" ? "*" : encodeURIComponent(val));
 }
+// 「全部」模式下版本列表按项目分组，点项目标题收起 / 展开，记在 localStorage，默认展开
+const VT_GFOLD = (() => { try { return JSON.parse(localStorage.getItem("dq.vtGrpFold") || "{}"); } catch(e){ return {}; } })();
+function vtToggleGrp(h, p){
+  VT_GFOLD[p] = !VT_GFOLD[p]; if(!VT_GFOLD[p]) delete VT_GFOLD[p];
+  try { localStorage.setItem("dq.vtGrpFold", JSON.stringify(VT_GFOLD)); } catch(e){}
+  h.parentElement.classList.toggle("fold", !!VT_GFOLD[p]); h.querySelector(".jl-caret").textContent = VT_GFOLD[p] ? "▸" : "▾";
+}
 async function showVersions(project, version, feature){
   if($("#vtVerList")) VT._verSc = $("#vtVerList").scrollTop;
   const el = $("#v-versions");
   const pr = await tool("project_list", {}, {quiet: true});
   const projects = pr.ok ? (pr.result.projects || []).filter(p => !p.error).map(p => p.name) : [];
   if(project === "*"){ VT.all = true; try { localStorage.setItem("dqa.vtAll", "1"); } catch(e){} project = ""; }
+  // 地址里明确点名了项目（项目页 / 任务页的「版本测试」链接、下拉选项目）就切到这个项目；只带版本的链接沿用之前的「全部」模式
+  else if(project && !version){ VT.all = false; try { localStorage.setItem("dqa.vtAll", ""); } catch(e){} }
   else { try { VT.all = localStorage.getItem("dqa.vtAll") === "1"; } catch(e){ VT.all = false; } }
   VT.project = project || VT.project || localStorage.getItem("dqa.project") || projects[0] || "";
   if(!VT.all && VT.project !== project && !version){ history.replaceState(null, "", `#versions/${encodeURIComponent(VT.project)}`); }
@@ -1554,8 +1565,8 @@ async function showVersions(project, version, feature){
     const rs = await Promise.all(projects.map(p => GET(`/api/versions?project=${encodeURIComponent(p)}`).then(r => [p, r]).catch(() => [p, {ok: false}])));
     VT.list = rs.find(([p, r]) => p === VT.project && r.ok)?.[1] || {versions: [], features: []};
     const total = rs.reduce((a, [, r]) => a + (r.ok ? r.versions.length : 0), 0);
-    listHtml = rs.map(([p, r]) => `<div class="vt-grp">
-        <div class="vt-grp-h"><a href="#versions/${encodeURIComponent(p)}" onclick="event.preventDefault();vtPickProject(${jsq(p)})" title="只看这个项目">${esc(p)}</a><span class="hint">${r.ok ? r.versions.length + " 个版本" : "加载失败"}</span></div>
+    listHtml = rs.map(([p, r]) => `<div class="vt-grp${VT_GFOLD[p] ? " fold" : ""}">
+        <div class="vt-grp-h" onclick="if(!event.target.closest('a'))vtToggleGrp(this, ${jsq(p)})" title="收起 / 展开这个项目的版本"><span class="jl-caret">${VT_GFOLD[p] ? "▸" : "▾"}</span><b>${esc(p)}</b><span class="hint" title="${r.ok ? r.versions.length + " 个版本" : "加载失败"}">${r.ok ? r.versions.length : "加载失败"}</span><span class="sp" style="flex:1"></span><a class="hint" href="#versions/${encodeURIComponent(p)}" onclick="event.preventDefault();vtPickProject(${jsq(p)})" title="只看这个项目">只看</a></div>
         ${r.ok ? (r.versions.map(v => vtVerItem(p, v)).join("") || `<div class="hint">还没有版本</div>`) : ""}</div>`).join("") || `<div class="hint">还没有项目</div>`;
     listHtml = `<div class="hint" style="margin:-4px 0 2px">${projects.length} 个项目 · ${total} 个版本</div>` + listHtml;
   } else {
@@ -2511,9 +2522,10 @@ function renderJobs(){
   const groups = {}; js.forEach(j => (groups[j.project] = groups[j.project] || []).push(j));
   $("#jlBody").innerHTML = Object.keys(groups).sort().map(p => { const g = groups[p];
     const act = g.filter(j => ["queued","running"].includes(j.status)).length;
-    return `<div class="card" style="margin-bottom:12px"><h2 class="grp-h"><a href="#versions/${encodeURIComponent(p)}">${esc(p)}</a><span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
+    const open = jlProjOpen(p);
+    return `<div class="card" style="margin-bottom:12px${open ? "" : ";padding-bottom:12px"}"><h2 class="grp-h jl-ph" style="${open ? "" : "margin-bottom:0"}" onclick="if(!event.target.closest('a'))jlToggleProj(${jsq(p)})" title="${open ? "收起" : "展开"}这个项目的任务"><span class="jl-caret">${open ? "▾" : "▸"}</span><b class="grp-p">${esc(p)}</b><span class="hint">　${g.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}</span><span class="sp"></span>
         <span class="hint"><a href="#versions/${encodeURIComponent(p)}">版本测试</a>　<a href="#ledger" onclick="LG.f={project:${jsq(p)}}">项目台账</a>　<a href="#intel/${encodeURIComponent(p)}">功能库</a></span></h2>
-      ${jlVersionGroups(p, g)}</div>`; }).join("");
+      ${open ? jlVersionGroups(p, g) : ""}</div>`; }).join("");
 }
 // 项目卡片里再按版本分组：新版本在前，没挂版本的放最后
 const vcmp = (a, b) => { const x = String(a).split(/[.\-]/), y = String(b).split(/[.\-]/);
@@ -2544,6 +2556,10 @@ function jlFold(list){
 const JL_VOPEN = (() => { try { return JSON.parse(localStorage.getItem("dq.jlVerOpen") || "{}"); } catch(e){ return {}; } })();
 function jlVerOpen(key, dflt){ return key in JL_VOPEN ? JL_VOPEN[key] : !!dflt; }
 function jlToggleVer(key, cur){ JL_VOPEN[key] = !cur; try { localStorage.setItem("dq.jlVerOpen", JSON.stringify(JL_VOPEN)); } catch(e){} renderJobs(); }
+// 项目分组也可收起：点项目标题栏切换，记在 localStorage，默认展开
+const JL_POPEN = (() => { try { return JSON.parse(localStorage.getItem("dq.jlProjOpen") || "{}"); } catch(e){ return {}; } })();
+function jlProjOpen(p){ return p in JL_POPEN ? JL_POPEN[p] : true; }
+function jlToggleProj(p){ JL_POPEN[p] = !jlProjOpen(p); try { localStorage.setItem("dq.jlProjOpen", JSON.stringify(JL_POPEN)); } catch(e){} renderJobs(); }
 function jlVersionGroups(p, g){
   const vs = {}; g.forEach(j => (vs[j.version || ""] = vs[j.version || ""] || []).push(j));
   const newest = Object.keys(vs).filter(Boolean).sort((a, b) => vcmp(b, a))[0];
