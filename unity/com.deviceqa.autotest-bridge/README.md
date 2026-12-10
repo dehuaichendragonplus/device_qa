@@ -73,6 +73,7 @@ time / bi / bus / storage / ui / probe 这些命令"用在哪个对象上"全部
 
 | 包版本 | 桥 `Version` | 变化 |
 |---|---|---|
+| 1.11.0 | 1.11 | 新命令 `app`（`op=restart`）：桥自己重启游戏进程（拉起入口 Activity 后结束进程），局域网直连没有 adb 也能测「杀进程重进 / 冷启动」；仅 Android，feature `app_restart` |
 | 1.10.1 | 1.10 | 编辑器面板：链接到本地 device-qa 的 skill 可一键「改用 GitHub 版」（只删链接本身，换成下载副本）；已是最新的 skill 不再显示易误解的「→ 最新」 |
 | 1.10.0 | 1.10 | 编辑器面板（Tools → device-qa）：桥包 / skill 一键更新、桥设置；项目级桥设置 `ProjectSettings/DeviceQaBridge.json`（启用 / 监听 / 发现 / 端口），`ping` 带 `config`，feature `bridge_config` |
 | 1.9.0 | 1.9 | 默认监听 `0.0.0.0:27183`（仍兼容本机回环转发），新增 UDP `27184` 同 WiFi 自动发现（`lan_discover`）与截图回传（`file_b64`） |

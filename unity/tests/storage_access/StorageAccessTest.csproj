@@ -22,6 +22,7 @@
     <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(UnityManaged)/UnityEngine.PhysicsModule.dll</HintPath></Reference>
     <Reference Include="UnityEngine.Physics2DModule"><HintPath>$(UnityManaged)/UnityEngine.Physics2DModule.dll</HintPath></Reference>
     <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(UnityManaged)/UnityEngine.TextRenderingModule.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.AndroidJNIModule"><HintPath>$(UnityManaged)/UnityEngine.AndroidJNIModule.dll</HintPath></Reference>
     <Reference Include="UnityEngine"><HintPath>$(UnityManaged)/UnityEngine.dll</HintPath></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(UnityUiDll)</HintPath></Reference>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

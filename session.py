@@ -94,6 +94,39 @@ def _safe(serial):
     return re.sub(r"[^A-Za-z0-9._-]", "_", serial)
 
 
+# ---------------------------------------------------------------- 断网记账（qa_network）：进程崩了也能在下次开会话时把网恢复
+def _net_file(serial):
+    return os.path.join(STATE_DIR, "leases", _safe(W.device_key(serial)) + ".net.json")
+
+
+def net_pending(serial):
+    """这台设备上次被本工具断了网还没恢复时，返回断网前的状态 {wifi, data}；否则 None。"""
+    return _read_json(_net_file(serial), None) if serial else None
+
+
+def net_offline(dev, serial):
+    """断网：记下断网前的状态（已经记过就不覆盖），关 WiFi 和移动数据。返回 {before, now}。"""
+    before = net_pending(serial)
+    if before is None:
+        before = dev.net_state()
+        _ensure_dirs()
+        _write_json(_net_file(serial), before)
+    return {"before": before, "now": dev.net_set(wifi=False, data=False)}
+
+
+def net_restore(dev, serial):
+    """恢复到断网前的状态。没断过返回 None。"""
+    before = net_pending(serial)
+    if before is None:
+        return None
+    now = dev.net_set(wifi=True if before.get("wifi") else None, data=True if before.get("data") else None)
+    try:
+        os.remove(_net_file(serial))
+    except OSError:
+        pass
+    return {"before": before, "now": now}
+
+
 # ---------------------------------------------------------------- 租约（设备占用）
 def _lease_file(serial):
     """按物理设备记租约：同一台手机 USB 和 WiFi 两个序列号共用一份（见 wireless.device_key）。"""
@@ -525,6 +558,12 @@ class Session:
                         restored.append(desc)
                     except Exception as e:  # noqa: BLE001
                         failed.append(f"{desc}：{e}")
+            if self.serial and self.device is not None and net_pending(self.serial) is not None:   # 断过网：不管桥还在不在都恢复
+                try:
+                    net_restore(self.device, self.serial)
+                    restored.append("恢复网络（WiFi / 移动数据）")
+                except Exception as e:  # noqa: BLE001
+                    failed.append(f"恢复网络：{e}（手动打开手机的 WiFi / 移动数据）")
             self._save_flow()
             self._teardown()
             self.closed = True
@@ -537,7 +576,16 @@ class Session:
     def reconnect(self, timeout_s=180, relaunch=False):
         """装包 / 拉起 / 杀进程之后重连桥并重新校验身份。冻结、隐藏、BI 旁路这些桥侧状态随进程重启已失效，还原栈里对应项一并清掉。"""
         with self.lock:
-            if relaunch:
+            if relaunch and isinstance(self.device, B.LanDevice) and "app_restart" in self.features:
+                try:   # 局域网直连没有 adb：让桥自己重启进程（桥 1.11）
+                    self.br.call("app", op="restart")
+                except B.BridgeError:
+                    raise
+                except Exception:  # noqa: BLE001  进程已经在退出，连接断了也算发出去了
+                    pass
+                time.sleep(6)
+                self.undo.clear()
+            elif relaunch:
                 self.device.force_stop()
                 time.sleep(3)
                 self.device.launch()

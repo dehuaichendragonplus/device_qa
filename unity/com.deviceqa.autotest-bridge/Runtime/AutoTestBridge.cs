@@ -22,7 +22,7 @@ namespace AutoTest
 {
     public sealed class AutoTestBridge : MonoBehaviour
     {
-        public const string Version = "1.10";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
+        public const string Version = "1.11";   // 1.1：find 返回节点文字 text / text_path；1.2：drag / long_press / back；
                                                // 1.3：click_xy 同时给游戏的 AutoTestInput.QueueTap 排一次按下（3D / 世界坐标输入，见 WorldTap）
                                                // 1.4：storage（存档读写）/ reflect（成员访问链表达式）/ freeze·unfreeze / hide·show / world_point；screenshot 改为帧末抓屏自己写文件
                                                // 1.5：probe / ui（规则引擎清场）/ time（钉住时间偏移）/ bi（SDK 待发队列旁路）/ bus（事件总线旁听）/ perf / exec（档 2 片段）；
@@ -32,6 +32,7 @@ namespace AutoTest
                                                // 1.8：storage 去掉内置的 SDK 识别，存档注册表 / 落盘 / 打码改由执行器下发（storage 的 config、probe 的 storage_config），feature storage_config
                                                // 1.9：默认监听 0.0.0.0（兼容回环转发 + 局域网 WiFi 直连）、UDP 27184 自动发现、file_b64 回传截图
                                                // 1.10：项目级桥设置（BridgeConfig：启用 / 监听方式 / 发现 / 端口，编辑器面板写 ProjectSettings/DeviceQaBridge.json），ping 带 config
+                                               // 1.11：app（op=restart 自重启：拉起自己再结束进程，等于杀进程冷启动；局域网直连没有 adb 也能用），feature app_restart
         public const int DefaultPort = 27183;
         public const int DefaultDiscoverPort = 27184;
         public const int LogCapacity = 500;
@@ -46,6 +47,27 @@ namespace AutoTest
         public static bool DiscoveryRunning => s_instance != null && s_instance._udp != null;
         public static BridgeConfig Config => s_config ?? (s_config = BridgeConfig.Load());
         public static AutoTestBridge Instance => s_instance;
+
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        /// <summary>自重启：在前台用「重启任务」意图拉起自己的入口 Activity，再结束进程——系统随即在新进程里重建它，等于杀进程冷启动。</summary>
+        private IEnumerator RestartSoon()
+        {
+            yield return new WaitForSecondsRealtime(0.4f);   // 用真实时间：画面可能被 freeze（timeScale=0）
+            using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+            using (var pm = activity.Call<AndroidJavaObject>("getPackageManager"))
+            using (var launch = pm.Call<AndroidJavaObject>("getLaunchIntentForPackage", Application.identifier))
+            using (var component = launch.Call<AndroidJavaObject>("getComponent"))
+            using (var intentClass = new AndroidJavaClass("android.content.Intent"))
+            using (var restart = intentClass.CallStatic<AndroidJavaObject>("makeRestartActivityTask", component))
+            {
+                activity.Call("startActivity", restart);
+            }
+            using (var sys = new AndroidJavaClass("java.lang.System"))
+                sys.CallStatic("exit", 0);
+        }
+#endif
 
         private TcpListener _listener;
         private Thread _acceptThread;
@@ -344,7 +366,7 @@ namespace AutoTest
             BiQueueTap.Tick();
         }
 
-        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config", "file_b64", "lan_discover", "bridge_config" };
+        public static readonly string[] Features = { "storage", "reflect", "freeze", "hide", "world_point", "probe", "ui", "time", "bi", "bus", "perf", "exec", "gm_list", "storage_config", "file_b64", "lan_discover", "bridge_config", "app_restart" };
 
         private void Update()
         {
@@ -818,6 +840,18 @@ namespace AutoTest
                     if (_adapter == null) throw new BridgeError("unsupported", "没有 adapter");
                     var note = _adapter.Prepare(args) ?? "";
                     return new Dictionary<string, object> { ["note"] = note };
+                }
+                case "app":
+                {
+                    var aop = MiniJson.Str(args, "op") ?? "restart";
+                    if (aop != "restart") throw new BridgeError("bad_args", "app 只支持 op=restart");
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    Debug.Log("[AutoTestBridge] app restart：拉起自己后结束进程");
+                    StartCoroutine(RestartSoon());   // 先把这条响应发出去，再重启
+                    return new Dictionary<string, object> { ["restarting"] = true, ["after_s"] = 0.4 };
+#else
+                    throw new BridgeError("unsupported", "app restart 只在 Android 设备上可用（iOS 应用不能自己重启；编辑器里请手动重进 Play Mode）");
+#endif
                 }
                 case "quit":
                 {

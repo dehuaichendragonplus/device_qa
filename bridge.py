@@ -71,6 +71,21 @@ class Device:
     def force_stop(self, package=None):
         self.adb("shell", "am", "force-stop", package or self.package)
 
+    def net_state(self):
+        """手机的 WiFi / 移动数据开关：{wifi: bool, data: bool}。"""
+        def on(key):
+            return self.adb("shell", "settings", "get", "global", key, check=False, timeout=15).strip() == "1"
+        return {"wifi": on("wifi_on"), "data": on("mobile_data")}
+
+    def net_set(self, wifi=None, data=None):
+        """开 / 关 WiFi、移动数据（None 不动）。桥走 USB 转发，不受影响。返回改完后的状态。"""
+        if wifi is not None:
+            self.adb("shell", "svc", "wifi", "enable" if wifi else "disable", timeout=20)
+        if data is not None:
+            self.adb("shell", "svc", "data", "enable" if data else "disable", timeout=20)
+        time.sleep(1.5)
+        return self.net_state()
+
     def install(self, apk):
         """覆盖安装、允许降版本（带桥包与同项目的日常开发包签名一致时可直接覆盖，存档保留；见 07）。"""
         return self.adb("install", "-r", "-d", apk, timeout=600)
@@ -403,7 +418,7 @@ class LanDevice:
         pass
 
     def force_stop(self, package=None):
-        raise RuntimeError("局域网直连模式没有 adb，不能杀进程重启；请在手机上手动重启游戏，或先连接无线 adb")
+        raise RuntimeError("局域网直连模式没有 adb，不能杀进程重启；桥包升到 1.11 后可以（桥自重启），否则请在手机上手动重启游戏，或先连接无线 adb")
 
     def install(self, pkg):
         raise RuntimeError("局域网直连模式没有 adb，不能安装安装包；请用 USB 或无线 adb")

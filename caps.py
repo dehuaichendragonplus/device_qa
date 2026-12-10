@@ -3,6 +3,7 @@
 
 能力从三处来：
   - 工具自带：改时间（qa_time）；USB / 无线 adb 连接时能杀进程重进（app_control）。同 WiFi 局域网直连没有 adb，默认杀不了进程。
+    断网（qa_network）：只有 Android + USB 连接具备——关掉手机的 WiFi 和移动数据，桥走 USB 转发不受影响；无线 adb / 局域网直连一断网就失联，iOS 没有这个接口。
   - 项目声明：项目配置（profile）的 capabilities，写这个项目额外具备 / 不具备哪些能力、怎么用：
         "capabilities": {
           "iap": {"how": "GM [支付, FakePaySuccess]：不走商店直接走到账回调"},   # 对象 / 字符串 = 具备，how 给测试 AI 看
@@ -19,8 +20,8 @@ import wireless as W
 # 能力名 → 中文说法、默认是否具备、缺的时候怎么补（给项目程序看，docs/11 §9）
 CAPS = {
     "time_travel": {"label": "改时间 / 跨天", "default": True, "fix": "工具自带 qa_time"},
-    "kill_process": {"label": "杀进程重进 / 冷启动", "default": "adb", "fix": "用 USB / 无线 adb 连设备；或桥里实现自重启后在 capabilities.kill_process 声明"},
-    "offline": {"label": "断网 / 弱网", "default": False, "fix": "加一个 GM 开关让网络层直接返回失败，在 capabilities.offline 声明"},
+    "kill_process": {"label": "杀进程重进 / 冷启动", "default": "adb", "fix": "用 USB / 无线 adb 连设备；或把桥包升到 1.11（桥自重启，局域网直连也能用）"},
+    "offline": {"label": "断网 / 弱网", "default": "usb", "fix": "Android 用 USB 线连设备（工具自带 qa_network）；或加一个 GM 开关让网络层直接返回失败，在 capabilities.offline 声明"},
     "iap": {"label": "内购支付（沙盒）", "default": False, "fix": "加一个只在测试包生效的「假支付成功 / 失败」GM，在 capabilities.iap 声明"},
     "ads": {"label": "广告真实填充", "default": False, "fix": "加一个「假广告看完 / 没填充」GM，在 capabilities.ads 声明"},
     "fresh_account": {"label": "新号 / 重置新手引导", "default": False, "fix": "加一个清档并重置引导的 GM，在 capabilities.fresh_account 声明"},
@@ -39,23 +40,35 @@ def cap_of(need):
     return name.strip(), arg.strip()
 
 
-def conn_of(serial):
-    """设备连接方式：lan（局域网直连桥，没有 adb）/ adb（USB 或无线 adb）/ None（还不知道用哪台设备）。"""
+CONNS = {"adb": "USB", "wadb": "无线 adb", "lan": "局域网直连", "ios": "iOS"}
+
+
+def conn_of(serial, platform=None):
+    """设备连接方式：adb（USB）/ wadb（无线 adb）/ lan（局域网直连桥，没有 adb）/ ios / None（还不知道用哪台设备）。"""
     if not serial:
         return None
-    return "lan" if W.is_lan(serial) else "adb"
+    if platform == "ios":
+        return "ios"
+    if W.is_lan(serial):
+        return "lan"
+    return "wadb" if W.is_wireless(serial) else "adb"
 
 
-def available(prof, conn=None):
+def available(prof, conn=None, features=None):
     """这个项目在这种连接方式下具备的能力：{能力名: {ok, how}}。conn 不知道时按 adb 算（多数情况），拿到会话后再比一次。"""
     decl = (prof or {}).get("capabilities") if isinstance((prof or {}).get("capabilities"), dict) else {}
     out = {}
     for name, c in CAPS.items():
         d = c["default"]
-        ok = (conn != "lan") if d == "adb" else bool(d)
+        ok = (conn != "lan") if d == "adb" else (conn in (None, "adb")) if d == "usb" else bool(d)
         how = "工具自带" if ok else ""
-        if d == "adb" and not ok:
-            how = "局域网直连没有 adb"
+        if d == "adb" and not ok and "app_restart" in (features or ()):
+            ok, how = True, "桥自重启：app_control(op='reconnect', relaunch=true)"
+        elif d == "adb" and not ok:
+            how = "局域网直连没有 adb（桥包升到 1.11 后可以自重启）"
+        if d == "usb":
+            how = "工具自带：qa_network(op='offline') 断网、op='online' 恢复（关会话自动恢复）" if ok else \
+                f"{CONNS.get(conn, conn)}断网后会和设备失联，改用 USB 线连 Android 设备"
         out[name] = {"ok": ok, "how": how}
     for name, v in decl.items():
         if name == "doc" or name.endswith("_note"):

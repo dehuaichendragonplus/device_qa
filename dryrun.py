@@ -55,6 +55,9 @@ def apply(project, version, results, job=None, conn=None, app=None):
         needs = [str(n).strip() for n in (r.get("needs") or []) if str(n).strip()]
         if needs:
             tp["needs"] = list(dict.fromkeys([str(n) for n in tp.get("needs") or []] + needs))
+        old = tp.get("dryrun") if isinstance(tp.get("dryrun"), dict) else {}
+        if r.get("keep_fixed") and old.get("fixed") and not r.get("fixed"):   # 正式测试里自动打的标记：别把之前修过什么的记录冲掉
+            r = dict(r, fixed=old["fixed"])
         mark = {"ok": r["ok"], "at": today}
         for k, v in (("job", job), ("conn", conn), ("app", app)):
             if v:

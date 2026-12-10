@@ -140,6 +140,8 @@ GUIDE = {
 3 列计划：优先照 test_points 逐条（id / 条件 / 操作 / 观察 / 期望 / 依据）；说明书没覆盖的点自己补，标「探索」。
 4 人确认：把计划给用户过目（有现成用例时跳过）。
 5 执行：session_open → 每条按 setup 造状态 → steps 操作 → 按 observe 读值（qa_probes(feature=…)、ui_state / ui_tree、logs_read(grep=…)、qa_events(kind=bi)）→ 截图留证 → session_close。
+  自校准：节点 / GM / 探针和真机对不上时先在真机上找到对的写法、改情报、接着测完（qa_record 带 fixed），不要直接记受阻；
+  断网用 qa_network(op='offline' / 'online')（Android + USB 连接才有）；缺测试能力的记 blocked 并带 needs，工具自动转人工。
   用例带 manual（缺测试能力：杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…）的不执行，直接 qa_record(verdict='skip') 归进人工清单；
   用例带 needs_how 的照它写的办法用项目提供的能力（假支付 GM、断网开关等）；带 pending_on 的期望还在等人答复，照常执行、只记 observe。
 6 记录：每个测试点得出结论就调 qa_record（id / 标题 / 结论 / 期望 / 实际 / 依据 / 证据），控制台监控室实时可见，也是报告的数据源。
@@ -277,10 +279,16 @@ def t_session_open(project, serial=None, launch=True, relaunch=False, wait_ready
     if _JOB.get("id"):   # 本进程正在执行测试任务：会话登记到任务上，控制台从任务直接进监控
         R.session_meta(s, job_id=_JOB["id"])
     r = s.summary()
+    if S.net_pending(s.serial) is not None:   # 上一个会话断了网没恢复（进程被杀）：先恢复
+        try:
+            S.net_restore(s.device, s.serial)
+            r["network_restored"] = "上一个会话断网后没恢复，已恢复 WiFi / 移动数据"
+        except Exception as e:  # noqa: BLE001
+            r["network_restored"] = f"上一个会话断网后没恢复，自动恢复失败：{e}"
     if _JOB.get("id"):   # 连接方式定了：按这台设备实际具备的能力重算任务的人工清单（局域网直连杀不了进程）
         try:
             before = {it.get("id") for it in J.get(_JOB["id"]).get("items") or [] if it.get("manual")}
-            jj = J.set_conn(_JOB["id"], J.CAP.conn_of(s.serial))
+            jj = J.set_conn(_JOB["id"], J.CAP.conn_of(s.serial, s.platform), s.features)
             now = [it for it in jj.get("items") or [] if it.get("manual")]
             if {it.get("id") for it in now} != before:
                 r["manual_list_changed"] = {"count": len(now), "ids": [it.get("id") for it in now],
@@ -677,6 +685,34 @@ def t_qa_time(session_id, op, seconds=0):
         return s.qa.time_status()
 
 
+@tool("qa_network", "断网 / 恢复网络", "测断网、弱网恢复用。op：status 查看 / offline 关掉手机的 WiFi 和移动数据 / online 恢复到断网前的状态（关会话自动恢复）。"
+      "只支持 Android + USB 连接：桥走 USB 转发，断网后照常能操作游戏；无线 adb、局域网直连一断网就失联，iOS 没有这个接口，这些情况返回 unsupported。"
+      "断网后游戏可能弹「网络异常」类弹窗，那是被测行为，按用例判；测完务必 online。",
+      {"op": {"type": "string", "enum": ["status", "offline", "online"], "description": "操作"}}, ["op"])
+def t_qa_network(session_id, op):
+    s = _s(session_id)
+    conn = J.CAP.conn_of(s.serial, s.platform)
+    if conn != "adb" or not hasattr(s.device, "net_set"):
+        raise S.QAError("unsupported", f"当前连接方式（{J.CAP.CONNS.get(conn, conn)}）不能断网：断网后会和设备失联。改用 USB 线连 Android 设备；"
+                        "或者项目在 capabilities.offline 里声明了断网 GM 的，照用例的 needs_how 用 GM")
+    with s.lock:
+        S.renew_lease(s.serial, s.id, s.lease_hours)
+        if op == "offline":
+            r = S.net_offline(s.device, s.serial)
+            if r["now"].get("wifi") or r["now"].get("data"):
+                raise S.QAError("unsupported", f"断网没成功（WiFi / 移动数据仍开着：{r['now']}），这台设备可能不允许 adb 改网络开关", state=r["now"])
+            return {"offline": True, "before": r["before"], "note": "已断网，桥仍可用。测完 qa_network(op='online') 恢复；关会话也会自动恢复"}
+        if op == "online":
+            r = S.net_restore(s.device, s.serial)
+            if r is None:
+                return {"offline": False, "state": s.device.net_state(), "note": "本工具没有断过这台设备的网，未改动"}
+            return {"offline": False, "state": r["now"], "note": "已恢复到断网前的状态；联网恢复要几秒，接着测之前先 ui_wait / 等几秒"}
+        if op != "status":
+            raise S.QAError("bad_args", f"未知 op {op}")
+        st = s.device.net_state()
+        return {"offline": S.net_pending(s.serial) is not None, "state": st}
+
+
 @tool("qa_events", "抓 BI / 事件", "旁听 BI 埋点（kind=bi，已解码，事件名 + 参数）或 SDK 事件总线（kind=bus）。"
       "边操作边抓：op=start → 用别的工具操作游戏 → op=since（增量，自动接着上次）→ op=stop；op=watch 阻塞 seconds 秒收集。"
       "start 后关会话会自动 stop。grep 按正则过滤事件。",
@@ -775,6 +811,9 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
        "steps": {"type": "array", "items": STR, "description": "复现步骤（含用过的 GM、改过的时间）"},
        "evidence": {"type": "array", "items": STR, "description": "证据：截图路径、日志原文片段"}, "note": d(STR, "备注"),
        "uncovered": d(STR, "这个测试点没测到的部分（某个分支 / 边界 / 时间点 / 需要另外链路或造数的）及原因；控制台标成「待补测」。全部测到了就不填"),
+       "needs": {"type": "array", "items": STR, "description": "blocked 时：这条用例缺的测试能力（" + J.CAP.guide() + "；可带参数）。"
+                 "工具把它写进用例并归进人工清单，下次开测前自动转人工"},
+       "fixed": {"type": "array", "items": STR, "description": "测这条用例时修了情报的哪些操作信息（入口节点、GM、探针、观察点），一条一句；没修就不填"},
        "job_id": d(STR, "测试任务 id（qa_job 领的任务；不填时自动用本进程领取的任务）"),
        "owner_role": {"type": "string", "enum": list(R.ROLES), "description": "fail / mismatch / blocked 时必填：问题归哪个岗位（提单时按它指派）。" + R.ROLE_GUIDE},
        "owner_reason": d(STR, "owner_role 的判定依据（一句话）"),
@@ -782,8 +821,10 @@ VERDICTS = {"pass": "通过", "fail": "失败", "mismatch": "与需求 / 配置�
                          "填 true 的用例会像通过的用例一样更新进基础说明书（标明是观察核对，不算确认），让基础说明书跟上本版本；对不上就不要填，改记 mismatch。"}},
       ["title", "verdict"], idempotent=True)
 def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None, actual=None, basis=None, steps=None, evidence=None, note=None, job_id=None,
-                owner_role=None, owner_reason=None, matches_intel=None, uncovered=None):
+                owner_role=None, owner_reason=None, matches_intel=None, uncovered=None, needs=None, fixed=None):
     s = _s(session_id)
+    needs = [str(n).strip() for n in (needs or []) if str(n).strip()]
+    fixed = [str(n).strip() for n in (fixed or []) if str(n).strip()]
     if verdict not in VERDICTS:
         raise S.QAError("bad_args", f"verdict 只能是 {list(VERDICTS)}")
     if matches_intel and verdict != "observe":
@@ -809,6 +850,24 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
            "matches_intel": True if matches_intel and verdict == "observe" else None,
            "owner_role": owner_role if verdict in R.PROBLEM_VERDICTS else None, "owner_reason": owner_reason if verdict in R.PROBLEM_VERDICTS else None}
     job_item = next((it for it in (job or {}).get("items") or [] if it.get("id") == rec["id"] and (not feature or it.get("feature") == feature)), None)
+    if fixed:
+        rec["fixed"] = fixed
+    calib = None
+    if job and job_item and job.get("kind") in ("test", "regress") and job.get("version") and feature:
+        # 正式测试顺带校准：测出结论 = 这条用例走得通；缺能力 = 写进 needs 转人工；修过操作信息记下来。标记写回情报，下次不用再踩
+        un = J.CAP.unmet(needs, J.CAP.available(P.load(job["project"]), job.get("conn"), job.get("bridge_caps"))) if needs and verdict in ("blocked", "skip") else []
+        if un:
+            job_item = dict(job_item, manual=un)
+        ran = verdict in ("pass", "fail", "mismatch", "observe")
+        if ran or un or fixed or verdict == "blocked":
+            import dryrun as DR
+            try:
+                calib = DR.apply(job["project"], job["version"],
+                                 [{"feature": feature, "id": rec["id"], "ok": ran, "needs": [x["need"] for x in un], "fixed": fixed, "keep_fixed": True,
+                                   "issues": [] if ran or un else [f"{note or actual or '受阻'}"[:300]]}],
+                                 job=job_id, conn=job.get("conn"), app=(getattr(s, "app_version", None) or {}).get("name"))
+            except Exception as e:  # noqa: BLE001  回写标记失败不影响记结论
+                calib = {"error": str(e)}
     if job_item and job_item.get("manual") and verdict in ("skip", "blocked"):   # 缺测试能力的用例：归进人工清单，不算环境阻塞
         rec["manual_needs"] = [x["label"] for x in job_item["manual"]]
         rec["verdict"] = verdict = "skip"
@@ -831,6 +890,9 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
     elif job_item and job_item.get("manual"):
         out["hint"] = ("这条用例在人工清单里（缺 " + "、".join(x["label"] for x in job_item["manual"]) + "），本不用执行；"
                        "既然测出了结论就照常记，下次可以把用例的 needs 去掉。")
+    elif verdict == "blocked" and job and job.get("kind") in ("test", "regress") and not fixed:
+        out["hint"] = ("受阻前先自校准：操作信息对不上（节点 / GM / 探针）就在真机上找到对的写法、改情报、接着测完再用同一个 id 重记（带 fixed）；"
+                       "是缺测试能力就带 needs=['能力名'] 重记，工具会转进人工清单；确实修不了的，note 里要写清试了什么、卡在哪一步。")
     elif verdict in R.PROBLEM_VERDICTS and not owner_role:
         out["hint"] = "有问题的结论请带 owner_role（dev / planner / art / qa）和 owner_reason，提单时按它指派给对应岗位。"
     elif verdict == "observe" and job and (tpb := next((it.get("basis") for it in job.get("items") or []
@@ -839,6 +901,8 @@ def t_qa_record(session_id, title, verdict, id=None, feature=None, expected=None
                        "依据里个别含义待策划确认的，照依据判并在 note 写明。只测了一部分的，测到的部分照常判，没测到的写进 uncovered。")
     elif not rec.get("uncovered") and verdict not in ("blocked", "skip") and UNTESTED_RE.search(f"{actual or ''} {note or ''}"):
         out["hint"] = "实际 / 备注里像是有没测到的部分：请把没测到的内容和原因写进 uncovered 再记一次（同一个 id），控制台会标成「待补测」。"
+    if fixed and calib and not calib.get("error"):
+        out["intel_fixed"] = "已记下修过的操作信息；情报文件的改动和测试结束后一起提交配置仓库"
     if job:
         pg = J.progress(job)
         out.update(job_id=job_id, job_status=job["status"], job_progress=f"{pg['done']}/{pg['total']}")
@@ -947,9 +1011,9 @@ def t_qa_job(op, job_id=None, summary=None, status="done", project=None, version
                                 + "。先 session_close 这些会话，换对的设备 / 装对的包再 session_open（任务已领取，重新 qa_job(op='get') 即可继续）")
             for s in open_s:
                 R.session_meta(s, job_id=j["id"])
-            conn = next((J.CAP.conn_of(s.serial) for s in open_s if s.project == j["project"]), None) or J.CAP.conn_of(j.get("serial"))
+            conn = next((J.CAP.conn_of(s.serial, s.platform) for s in open_s if s.project == j["project"]), None) or J.CAP.conn_of(j.get("serial"), j.get("platform"))
             if conn:   # 知道了连接方式：按实际能力重算人工清单
-                J.set_conn(j["id"], conn)
+                J.set_conn(j["id"], conn, next((s.features for s in open_s if s.project == j["project"]), None))
             out = J.detail(j["id"])
             if j.get("kind") in CS.AUTO_SYNC_KINDS:   # 出情报 / 用例前先把配置表快照同步到项目仓库最新，免得按旧表写期望
                 out["config_sync"] = cs = CS.auto_sync(j["project"])

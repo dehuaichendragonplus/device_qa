@@ -867,7 +867,7 @@ def capabilities(project):
     """这个项目具备 / 不具备哪些测试能力（caps.py），以及缺的怎么补。"""
     prof = P.load(_need(project, "项目名"))
     out = []
-    for conn in ("adb", "lan"):
+    for conn in ("adb", "wadb", "lan", "ios"):
         av = CAP.available(prof, conn)
         out.append({"conn": conn, "caps": [{"name": k, "label": CAP.CAPS.get(k, CAP.CAPS["manual"])["label"], "ok": v["ok"], "how": v["how"],
                                               "fix": CAP.CAPS.get(k, CAP.CAPS["manual"])["fix"]} for k, v in av.items()]})

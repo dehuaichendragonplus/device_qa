@@ -40,7 +40,7 @@ def _read(p):
 
 def _strip_confirm(v):
     if isinstance(v, dict):
-        return {k: _strip_confirm(x) for k, x in v.items() if k not in ("confirmed_by", "basis", "verified_in", "verified_by")}
+        return {k: _strip_confirm(x) for k, x in v.items() if k not in ("confirmed_by", "basis", "verified_in", "verified_by", "dryrun")}
     if isinstance(v, list):
         return [_strip_confirm(x) for x in v]
     return v

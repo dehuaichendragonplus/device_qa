@@ -266,9 +266,9 @@ def create(project, version=None, items=None, kind="test", title=None, serial=No
     return job
 
 
-def mark_manual(items, prof, conn=None):
+def mark_manual(items, prof, conn=None, features=None):
     """按能力给任务的用例标人工清单：needs 里有当前不具备的 → it["manual"] = [{need, cap, label, fix}]；都具备的去掉标记。返回人工清单条数。"""
-    avail = CAP.available(prof, conn)
+    avail = CAP.available(prof, conn, features)
     n = 0
     for it in items or []:
         un = CAP.unmet(it.get("needs"), avail)
@@ -280,14 +280,17 @@ def mark_manual(items, prof, conn=None):
     return n
 
 
-def set_conn(job_id, conn):
+def set_conn(job_id, conn, features=None):
     """领任务 / 开会话后知道了连接方式：按实际能力重算人工清单（局域网直连没有 adb，杀进程类用例转人工）。"""
     with _lock():
         j = get(job_id)
-        if j.get("kind") not in ("test", "dryrun") or j.get("conn") == conn or not conn:
+        if j.get("kind") not in ("test", "regress", "dryrun") or not conn:
             return j
-        j["conn"] = conn
-        mark_manual(j["items"], P.load(j["project"]), conn)
+        feats = sorted(f for f in (features or ()) if f in ("app_restart",))
+        if j.get("conn") == conn and (j.get("bridge_caps") or []) == feats:
+            return j
+        j["conn"], j["bridge_caps"] = conn, feats
+        mark_manual(j["items"], P.load(j["project"]), conn, feats)
         return _save(j)
 
 
@@ -497,7 +500,8 @@ def detail(job_id, with_points=True):
     for it in j["items"]:
         groups.setdefault(it["feature"], []).append(it)
     feats = []
-    avail = CAP.available(P.load(j["project"]), j.get("conn") or CAP.conn_of(j.get("serial"))) if j["kind"] in ("test", "dryrun") else {}
+    avail = CAP.available(P.load(j["project"]), j.get("conn") or CAP.conn_of(j.get("serial")), j.get("bridge_caps")) if j["kind"] in ("test", "dryrun") else {}
+    pg = progress(j)
     if j["kind"] == "regress":   # 修复方的回复以最新同步的为准（建任务之后 Jira 上可能又补了说明）
         iss = R.issues()
         for it in j["items"]:
@@ -525,6 +529,9 @@ def detail(job_id, with_points=True):
                         hw = CAP.how(tp["needs"], avail)
                         if hw:
                             tp["needs_how"] = hw
+                    dn = (pg.get("items") or {}).get(f"{feat}/{tp['id']}") if j["kind"] in ("test", "regress") else None
+                    if dn:   # 续跑：本任务里已出结论的用例，标出来让 AI 跳过
+                        tp["done"] = dn.get("verdict")
                     po = _pending_on(tp, b) if tp.get("basis") == "explore" else None
                     if po:
                         tp["pending_on"] = po
@@ -547,7 +554,10 @@ def detail(job_id, with_points=True):
                 g["source_path"] = src["path"]
                 g["carried_from"] = src.get("from") if src["kind"] == "inherit" else (src.get("carried_from") or "base")
         feats.append(g)
-    out = {**j, "groups": feats, "progress": progress(j), "instructions": [x for x in instructions(j) if x]}
+    out = {**j, "groups": feats, "progress": pg, "instructions": [x for x in instructions(j) if x]}
+    if j["kind"] in ("test", "regress") and pg.get("done"):   # 上一个 AI 进程断了，接着跑
+        out["instructions"].insert(0, f"这是续跑：本任务已有 {pg['done']}/{pg['total']} 个用例出了结论（用例上带 done=结论），不要重测，"
+                                      f"只测剩下的 {pg['total'] - pg['done']} 个；上次断在哪看最后几条结论的用例，先确认游戏 / 桥是否正常再继续。")
     if j["kind"] == "confirm" and with_points:   # 待确认清单 + Jira 上的答复原文 + QA 粘贴的答复
         import confirm as CF
         try:
@@ -697,7 +707,8 @@ def _finalize_instructions(j):
 
 def _dryrun_instructions(j):
     dev = f"serial={j['serial']}" if j.get("serial") else "不指定设备（自动挑空闲的）"
-    return [f"这是「干跑校准」任务：项目 {j['project']} 版本 {j.get('version')}，共 {len(j['items'])} 个测试用例。目的只有一个：确认每条用例**测得出来**，"
+    return [f"这是「干跑校准」任务（可选：正式测试本身会自校准，想在正式测试前单独先过一遍时才用）：项目 {j['project']} 版本 {j.get('version')}，"
+            f"共 {len(j['items'])} 个测试用例。目的只有一个：确认每条用例**测得出来**，"
             "不判对错、不调 qa_record（干跑结果不进台账）。",
             f"先 guide(topic='feature_test') 看流程与红线；session_open(project='{j['project']}', {dev}, test_account={bool(j.get('test_account'))})。"
             f"手机上装的包版本必须是 {j.get('version')}。",
@@ -788,10 +799,18 @@ def instructions(j):
             "人工清单：test_points 里带 manual 的用例缺测试能力（杀进程 / 断网 / 沙盒支付 / 新号 / 另一种包 / 真实对局…，manual_list 是汇总），**不要尝试执行**，"
             "直接 qa_record(verdict='skip', id, feature, title, note='转人工')，控制台自动归进人工清单交 QA 手测。"
             "用例的 needs_how 写了这条用例要用的能力在本项目怎么做（比如假支付 GM），照着做；返回的 capabilities 是本项目额外具备的能力。"
-            "执行中才发现缺能力的，记 blocked，note 写明缺什么能力（下次写进用例的 needs）。",
+            "断网类用例：能力里有 offline 时用 qa_network(op='offline') 断网、测完 op='online' 恢复（关会话也会自动恢复）。",
+            "自校准（不要一卡住就记 blocked）：用例的操作信息是读代码写的，可能和真机对不上。入口节点找不到、GM 成员名不对、探针读不出、观察点不存在时——"
+            "先自己修：ui_tree / gm_list / qa_probes 在真机上找到对的写法，改情报文件（路径是 groups[].brief.path，保留原格式，只改 entry / in_level_ui 等入口和 UI 节点路径、"
+            "setup 造数步骤、probes 探针表达式、test_points 的 steps / observe / setup，真机核对过的标 source='device'；**不许改**期望类字段的 value / source / ref / confirmed_by "
+            "和 test_points 的 expect / confirmed_by / id），然后照修好的继续把这条用例测完、照常判结论，qa_record 时带 fixed=['改了什么']。"
+            "修好的情报下一次直接可用，不用人再处理。",
+            "确实测不了的才记 blocked，并且必须说明是哪一种：a) 缺测试能力（真实对局、沙盒支付、新号、另一种包…）→ qa_record(verdict='blocked', needs=['能力名'])，"
+            "工具会把 needs 写进用例并归进人工清单，下次开测前自动转人工；b) 试过修但修不了 → note 写清试了什么、看到了什么、卡在哪一步；"
+            "c) 环境问题（设备、包、账号状态）→ 先自己恢复（qa_settle 清场、app_control 重启、换造数办法）再试一次，还不行才记。",
             "待定用例：带 pending_on 的用例期望还挂在待确认项上（策划 / 程序没答复），照常执行、只记 observe 写清看到的事实；待确认项解决后判据自动升级，不用重写用例。"
             "其余用例不受草稿影响，照依据判结论。",
-            "环境不满足的记 blocked 并写清原因，不要卡住；qa_record 返回 job_status=cancelled 时立刻停止。",
+            "qa_record 返回 job_status=cancelled 时立刻停止。",
             "全部做完：session_close，再 qa_job(op='finish', job_id, summary=简要结论：通过 / 失败 / 不一致 / 受阻各几条、关键问题)。"]
 
 
@@ -846,17 +865,20 @@ def state(j):
     """给控制台：任务状态 + 拉起的 AI 进程是否还活着。"""
     run = j.get("runner") or {}
     alive = C.pid_alive(run["pid"]) if run.get("pid") and run.get("host") == R.HOST else None
+    cl = j.get("claimed") or {}
+    claimer_dead = j["status"] == "running" and cl.get("host") == R.HOST and cl.get("pid") and not C.pid_alive(cl.get("pid"))
+    # 断开：任务还挂着「AI 执行中」，但本机上执行它的 AI 进程（拉起的 / 领取的）都已退出——没人在跑了
+    orphaned = bool(j["status"] in ACTIVE and ((run.get("pid") and alive is False) or (not (run.get("pid") and alive) and claimer_dead)))
     note = None
     if j["status"] in ACTIVE and run.get("pid") and alive is False:
-        note = "拉起的 AI 进程已经退出，但任务没收尾：看运行日志，可以重新开始"
-    elif j["status"] == "running" and not (run.get("pid") and alive) and (j.get("claimed") or {}).get("host") == R.HOST \
-            and not C.pid_alive((j.get("claimed") or {}).get("pid")):
-        note = "领取这个任务的 AI 进程已经退出，任务没收尾：可以「拉起 AI」继续（已记的结论保留），或取消"
+        note = "拉起的 AI 进程已经退出，但任务没收尾：看运行日志，可以「重新拉起 AI」继续（已记的结论保留），或取消"
+    elif j["status"] == "running" and not (run.get("pid") and alive) and claimer_dead:
+        note = "领取这个任务的 AI 进程已经退出（会话断了），任务没收尾：可以「拉起 AI 继续」或把提示词发给任意 Agent 接着跑（已记的结论保留，只测没出结论的用例），或取消"
     elif j["status"] == "waiting":
         note = "AI 已执行完，但还有问题没回归闭环（没提单 / 没修 / 回归没通过 / 回归任务没结束），见下方用例表「没闭环」筛选：全部关闭、标「不是问题 / 重复」后自动转「已完成」"
     elif j["status"] == "queued" and not run:
         note = "等待 AI 领取：在任意接了 device-qa 的 Agent 里发送下面的提示词，或在 设置 → 全局设置 配置「AI 启动命令」后点「开始测试」"
-    return {"runner_alive": alive, "note": note}
+    return {"runner_alive": alive, "orphaned": orphaned, "note": note}
 
 
 # ---------------------------------------------------------------- 拉起 Agent

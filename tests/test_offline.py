@@ -152,6 +152,19 @@ class FakeDevice:
     def force_stop(self, package=None):
         pass
 
+    net = {}   # serial → {wifi, data}
+
+    def net_state(self):
+        return dict(FakeDevice.net.setdefault(self.serial, {"wifi": True, "data": False}))
+
+    def net_set(self, wifi=None, data=None):
+        st = FakeDevice.net.setdefault(self.serial, {"wifi": True, "data": False})
+        if wifi is not None:
+            st["wifi"] = wifi
+        if data is not None:
+            st["data"] = data
+        return dict(st)
+
     def is_foreground(self, package=None):
         return self.fg
 
@@ -463,7 +476,7 @@ class TestDiscoverability(unittest.TestCase):
     def test_every_tool_documented(self):
         import mcp_server as M
         tools = M.tools_list()
-        self.assertLessEqual(len(tools), 34, "工具数量控制在 30 个左右（qa_record 加入后 33 个）")
+        self.assertLessEqual(len(tools), 35, "工具数量控制在 30 个左右（qa_record 加入后 33 个，qa_network 加入后 35 个）")
         for t in tools:
             self.assertRegex(t["name"], r"^(session|device|project|guide|bridge|ui|logs|gm|shot|sys|app|qa|feature|config)(_|$)", t["name"])
             self.assertGreater(len(t["description"]), 20, t["name"])
@@ -2164,7 +2177,10 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual((dr["ok"], dr["failed"], dr["never"]), (1, 1, 4))
             st, cp = self.get("/api/caps?project=demo")
             self.assertTrue(next(c for c in cp["by_conn"][1]["caps"] if c["name"] == "iap")["ok"])
-            self.assertFalse(next(c for c in cp["by_conn"][1]["caps"] if c["name"] == "kill_process")["ok"])
+            lan = next(x for x in cp["by_conn"] if x["conn"] == "lan")["caps"]
+            self.assertFalse(next(c for c in lan if c["name"] == "kill_process")["ok"])
+            off = {x["conn"]: next(c for c in x["caps"] if c["name"] == "offline")["ok"] for x in cp["by_conn"]}
+            self.assertEqual(off, {"adb": True, "wadb": False, "lan": False, "ios": False})          # 断网是工具自带能力，但只有 USB 连接具备
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
@@ -2181,7 +2197,10 @@ class TestControlRoom(unittest.TestCase):
                 json.dump({"version": "9.3.0", "status": "testing", "requirements": [{"name": "mp", "title": "支付"}]}, f, ensure_ascii=False)
             with open(os.path.join(vd, "mp.json"), "w", encoding="utf-8") as f:
                 json.dump({"name": "mp", "title": "支付", "test_points": [
-                    {"id": "mp_pay", "title": "到账", "expect": {"from_impl": {"ref": "Pay.cs:1"}}, "needs": ["iap:沙盒账号"]}]}, f, ensure_ascii=False)
+                    {"id": "mp_pay", "title": "到账", "expect": {"from_impl": {"ref": "Pay.cs:1"}}, "needs": ["iap:沙盒账号"]},
+                    {"id": "mp_off", "title": "断网提示", "expect": {"from_impl": {"ref": "Pay.cs:2"}}, "needs": ["offline"]},
+                    {"id": "mp_entry", "title": "入口", "expect": {"from_impl": {"ref": "Pay.cs:3"}}},
+                    {"id": "mp_play", "title": "打一局后返利", "expect": {"from_impl": {"ref": "Pay.cs:4"}}}]}, f, ensure_ascii=False)
             self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "9.3.0"})[0], 200)
             st, r = self.post("/api/jobs", {"project": "demo", "version": "9.3.0", "kind": "test", "items": [{"feature": "mp"}]})
             self.assertEqual(st, 200, r)
@@ -2194,7 +2213,33 @@ class TestControlRoom(unittest.TestCase):
             row = next(x for x in __import__("record").ledger() if x.get("job_id") == jid)
             self.assertEqual((row["verdict"], row["manual_needs"]), ("skip", ["内购支付（沙盒）（沙盒账号）"]))
             self.assertIn("内购支付", row["note"])
-            self.ai("session_close", session_id=o["session_id"])
+            # 断网是工具自带能力（USB 连接）：断网类用例不转人工；qa_network 断网 / 恢复，关会话兜底恢复
+            import jobs as J
+            import profile as P
+            its = {it["id"]: it for it in J.get(jid)["items"]}
+            self.assertNotIn("manual", its["mp_off"])
+            sid = o["session_id"]
+            self.assertFalse(self.ai("qa_network", session_id=sid, op="status")["offline"])
+            self.assertTrue(self.ai("qa_network", session_id=sid, op="offline")["offline"])
+            self.assertEqual(FakeDevice.net["devManual"], {"wifi": False, "data": False})
+            self.assertEqual(self.ai("qa_network", session_id=sid, op="online")["state"], {"wifi": True, "data": False})   # 恢复到断网前：移动数据本来就关着
+            self.ai("qa_network", session_id=sid, op="offline")
+            # 正式测试自校准：测出结论 → 标走得通并记下修过什么；缺能力的受阻 → 写进 needs、归人工清单
+            r = self.ai("qa_record", session_id=sid, id="mp_entry", feature="mp", title="入口", verdict="pass", fixed=["入口节点改为 Shop/PayBtn"])
+            self.assertIn("intel_fixed", r)
+            r = self.ai("qa_record", session_id=sid, id="mp_play", feature="mp", title="打一局后返利", verdict="blocked", needs=["real_play:打完一局"])
+            self.assertIn("人工清单", r["manual"])
+            r = self.ai("qa_record", session_id=sid, id="mp_off", feature="mp", title="断网提示", verdict="blocked", note="节点找不到")
+            self.assertIn("自校准", r["hint"])
+            tps = {t["id"]: t for t in P.load_feature("demo", "mp", "9.3.0")["test_points"]}
+            self.assertEqual((tps["mp_entry"]["dryrun"]["ok"], tps["mp_entry"]["dryrun"]["fixed"]), (True, ["入口节点改为 Shop/PayBtn"]))
+            self.assertEqual((tps["mp_play"]["needs"], tps["mp_play"]["dryrun"]["ok"]), (["real_play:打完一局"], False))
+            self.assertEqual(tps["mp_off"]["dryrun"]["issues"], ["节点找不到"])
+            rows = {x["id"]: x for x in __import__("record").ledger() if x.get("job_id") == jid}
+            self.assertEqual((rows["mp_play"]["verdict"], rows["mp_play"]["manual_needs"]), ("skip", ["真实对局 / 人工时序（打完一局）"]))
+            res = self.ai("session_close", session_id=sid)
+            self.assertIn("恢复网络（WiFi / 移动数据）", res["restored"])
+            self.assertEqual(FakeDevice.net["devManual"], {"wifi": True, "data": False})
             self.ai("qa_job", op="finish", job_id=jid, summary="x")
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
