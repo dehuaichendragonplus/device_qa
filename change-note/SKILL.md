@@ -8,7 +8,8 @@ description: 做完一张工单 / 一个功能改动、准备提交代码时，�
 **一句话**：你现在知道的东西——策划在工单里 / 对话里说了什么、哪些是你自己拍板的、怎么把这个改动触发出来——提交之后就没人知道了。
 QA 那边的 AI 之后只能从代码反推，推不出来的就变成「待确认」去问策划，问的还是策划已经说过的事。提交前花两分钟写下来，这些问题就不会产生。
 
-下文 `<device-qa>` 是 device-qa 仓库的本机路径。完整格式在 `<device-qa>/changenote.py` 文件头。
+工具是项目仓库里的 `Tools/device_qa/changenote.py`（装提交前检查时复制进来的，只用标准库）；仓库里没有时用 device-qa 仓库里的同名文件。完整格式在它的文件头。
+下文命令都在项目仓库根目录执行。
 
 ## 什么时候写
 
@@ -19,7 +20,7 @@ QA 那边的 AI 之后只能从代码反推，推不出来的就变成「待确�
 ## 怎么写
 
 ```bash
-python3 <device-qa>/changenote.py new FOODF1-123 --feature <需求名> --title "一句话标题" --version <版本号>
+python3 Tools/device_qa/changenote.py new FOODF1-123 --feature <需求名> --title "一句话标题" --version <版本号>
 ```
 
 然后填模板。各字段要点：
@@ -54,7 +55,17 @@ python3 <device-qa>/changenote.py new FOODF1-123 --feature <需求名> --title "
 ## 写完
 
 ```bash
-python3 <device-qa>/changenote.py list      # 有格式问题会列出来并以非零码退出
+python3 Tools/device_qa/changenote.py list      # 有格式问题会列出来并以非零码退出
 ```
 
-和代码一起提交。发版前可以查漏：`python3 <device-qa>/changenote.py check --since <上一个发版 tag>`，列出哪些提交还没有变更情报。
+和代码一起提交。发版前可以查漏：`python3 Tools/device_qa/changenote.py check --since <上一个发版 tag>`，列出哪些提交还没有变更情报。
+
+## 提交前检查
+
+装了钩子的仓库（`qa_setup.py hooks <项目仓库>`），提交时改了业务代码（`.cs` / `.lua` / `.ts` 等）却没有变更情报会被拦下。过检查的三种办法：
+
+1. 这次提交里带着变更情报（新增或修改 `Tools/device_qa/changes/*.json`）——正常情况；
+2. 提交信息带工单号（`fix(FOODF1-15): …`），而这张工单已经有变更情报——返工 / 分多次提交时，记得把新改的内容补进那份文件；
+3. 确实不需要（纯重构、改注释、编辑器工具）：提交信息里加 `[no-note]`。
+
+被拦下时**不要**用 `--no-verify` 绕过，也不要为了过检查写一份空的：照上面补写。
