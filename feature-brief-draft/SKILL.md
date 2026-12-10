@@ -31,7 +31,11 @@ description: 给一个功能 / 活动生成或补全真机测试用的功能说�
    - `pending_req` 文档 / 工单比实现新（可能还没做完），或工单里的问题没人答复。
    写法：`"review": {"reason": "…", "owner": "planner|dev|qa", "kind": "residue|money|…"}`。代码行为类（"这里为什么写死"）交程序，数值 / 玩法取舍交策划。
 3. **文档和实现说法不同时，先看先后再判断**：文档 / 工单早于实现最后一次相关改动（`git log` 看提交时间）→ 文档过时，记 `inconsistencies` 的 `kind: "doc_outdated"`，以实现为准，不进待确认；文档比实现新 → `kind: "conflict"`；分不清先后的写 `note` 并附两边出处。
-4. **`confirmed_by` 永远留空。** 只有人（策划 / 程序 / QA）能填。AI 不得替人确认，也不得把 `status` 改成 draft 以外的值。
+4. **`confirmed_by` 留空，只有一个例外。** 只有人（策划 / 程序 / QA）能确认，AI 不得替人确认，也不得把 `status` 改成 draft 以外的值。
+   例外：项目仓库里的**变更情报**（`Tools/device_qa/changes/*.json`，开发时随代码提交）`intent` 里 `from` 是 `planner` / `dev` / `qa` 且带 `who` + `quote` 的规则点，
+   是那个人在开发时已经表过态的原话——对应字段写 `confirmed_by: who`、`confirm_quote: quote`（原样照抄）、`ref: "变更情报 <id>"`。`from: "ai"` 的不算。
+4a. **少打扰人**：`conflict` 能给默认结论的给默认结论（`default`，schema §4.3）；用例需要特殊测试能力的写 `needs`（schema §4.1），别让它跑到一半才受阻；
+   能落到配置表 / 原作 / 实现基线的期望不要偷懒写成 `from_field` 挂在待确认项上——草稿阶段就能开测，挂着的用例只能记观察。
 5. **先汇报待确认、清零后再定稿。** 收集阶段写出的版本情报是草稿（`stage: "draft"`），回报时把待确认项逐条列在最前面；待确认项全部解决（确认 / 定夺 / 「以实现为准」结案、或原作核实）后，才按结论出最终版情报和测试用例（`stage: "final"`）。`impl` 字段和非阻塞类不一致不挡定稿。AI 不得在还有待确认项时写 `stage: "final"`。
 6. 字段含义只是按字段名猜的，要在 `impl_note` 或 value 里写"（含义待确认）"，不要写成定论。
 7. 三方不一致**只报事实，不判哪边对**。

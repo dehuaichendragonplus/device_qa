@@ -22,6 +22,22 @@
 
 ## 1. 收集：各路来源各查一遍（移植功能多一路：原作）
 
+### 1.0 先读变更情报（有就先用它，没有的部分才反推）
+
+开发 AI 做完每张工单时，会在同一个会话里写一份变更情报，随代码提交到 `<项目仓库>/Tools/device_qa/changes/<工单号>.json`（格式见 `<device-qa>/changenote.py` 文件头，
+由 `change-note` skill 产出）。它记的是事后从代码里反推不出来的东西：每条规则是谁说的、原话是什么、哪些是 AI 自己定的、怎么触发、怎么看、哪里没做完。
+
+- 生成情报任务返回里的 `change_notes.notes` 就是本版本相关的全部变更情报；手动做时 `python3 <device-qa>/changenote.py list`。
+- 用法：
+  - `how_to_test`（入口 / GM / 探针 / 观察点）直接用，成员名照样在代码里核一遍；
+  - `intent` 里 `from` 是 `planner` / `dev` / `qa` 且带 `who` + `quote` 的：人已经表过态，对应字段写 `confirmed_by` / `confirm_quote` / `ref: "变更情报 <id>"`，**不进待确认**（`SKILL.md` 铁律 4 的例外）；
+  - `from: "ai"` / `ticket` / `port` 的照常按「配置表 → 原作 → 实现」取依据；
+  - `review`、`not_done`、`needs` 照搬进情报对应位置（`review` 标到字段上，`not_done` 进 `known_limits` 或 `inconsistencies`，`needs` 写到用例上）；
+  - 情报顶层写 `change_notes: [用到的 id]`。
+- **查漏**：`python3 <device-qa>/changenote.py check --since <上一个发版点>`。`gaps` 是没有变更情报的提交（按工单号分组），这部分照 §1.3 读 diff 反推；
+  回报里列出哪些工单 / 提交缺变更情报，方便下次补上。
+- 变更情报和代码说法不同时以代码为准，差异记 `inconsistencies`（`kind: note`）。
+
 ### 1.1 Jira 工单
 
 - Jira 项目 key：先看 profile 的 `intel_sources.jira_project`（同时读 `jira_note`、`requirements_doc`，项目有特殊查法写在那里）；没配就看 device-qa 设置里的 `jira_projects.<项目>.key`；都没有就问用户。
@@ -91,7 +107,8 @@ git diff --stat <上个发版点>..HEAD -- <config_tables 产物目录> <源表�
 | 现象 | 写法 | 进待确认？ |
 |---|---|---|
 | 文档 / 工单和实现说法不同，**文档早于**实现最后一次相关改动 | 文档过时：期望按实现写（`source: impl`），`inconsistencies` 记 `kind: doc_outdated`，两边说法和时间都写上 | 否 |
-| 文档 / 工单和实现说法不同，**文档比实现新** | 可能没做完：`kind: conflict` | 是，策划 |
+| 文档 / 工单和实现说法不同，**文档比实现新**，工单**还没关** | 可能没做完：`kind: conflict`，不写 `default` | 是，策划 |
+| 文档 / 工单和实现说法不同，文档较新但工单**已关闭 / 已验收**（多半是文档没回填），且不涉及钱 / 奖励口径 | `kind: conflict` + `default: {choice: "code" 或 "config", why}`（schema §4.3） | 否，只知会（可否决） |
 | 分不清先后 | `kind: note`，附两边出处和时间 | 否 |
 | 实现自相矛盾、疑似测试残留、配置填了代码又写死 | `kind: impl_issue`，或在字段上标 `review`（`residue` / `self_conflict`） | 是，程序 |
 | 钱 / 奖励 / 概率 / 限购口径 | 照实现写，标 `review`（`money`） | 是，策划 |
@@ -111,6 +128,12 @@ git diff --stat <上个发版点>..HEAD -- <config_tables 产物目录> <源表�
 
 收集阶段写出来的都是草稿：每份版本需求情报写 `"stage": "draft"`。以实现为准的用例写 `from_impl`；期望还没定的用例照样写（让 QA 看得到要测什么），`expect` 里用 `from_field: "<期望字段名>"` 或 `from_resolution: "<不一致的 item>"` 指明它依赖哪个待确认项——策划确认或定夺后，用例的判据会自动升级，不用等定稿。
 
+### 3.1 写完先干跑，再开测
+
+情报写完后建议 QA 在控制台勾选用例点「干跑校准」（`qa_job` kind=dryrun）：AI 上真机把每条用例的入口、造数、探针、观察点走一遍，只确认测得出来，
+走不通的就地修操作信息，缺能力的补 `needs`。干跑和确认互不等待——**草稿阶段就能干跑、就能开测**：有依据的用例照常判结论，
+只有期望挂在待确认项上的用例（`pending_on`）先记观察。
+
 ## 4. 回报（收集阶段必须汇报待确认项）
 
 `qa_job(op="finish", summary=…)` 的 summary，以及回给用户的话，都按这个结构写，**待确认项放在最前面、单独成节、逐条列**：
@@ -119,7 +142,8 @@ git diff --stat <上个发版点>..HEAD -- <config_tables 产物目录> <源表�
    - 交程序：疑似测试残留、实现自相矛盾（`review` residue / self_conflict、`kind=impl_issue`）
    - 交策划：钱和奖励口径、与原作不同、文档比实现新 / 工单没答复（`review` money / port_diff / pending_req、`kind=conflict`）、未找到实现的需求
    - 交 QA：清单外改动
-   以实现为准的字段只报个数（“另有 N 个字段以实现为准”），不逐条列；`doc_outdated` 只报条数。
+   以实现为准的字段只报个数（“另有 N 个字段以实现为准”），不逐条列；`doc_outdated` 只报条数；写了默认结论的 `conflict` 单列一小节「已按默认结论处理（知会）」，
+   每条一行；由变更情报直接确认的字段报个数和来源 id；缺变更情报的工单 / 提交列出来。
 2. **移植功能回原作核实的**：逐条写核实了什么、原作出处；原作也查不到、已转进上面待确认的，写明原因
 3. 本版本的需求 → 改动对照表（§2）
 4. 每个需求写了哪份文件、用例按判据的分布（confirmed / config / port / impl / explore）、收进了哪些受影响的老用例

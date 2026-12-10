@@ -92,9 +92,18 @@ features/<项目>/
   },                                     // 或 {"value": "…", "from_impl": {"ref": "Assets/Scripts/Level/StarCalc.cs:42"}}：以当前实现为准的期望
   "ref": "tblevel.Star3Score",
   "note": "比较方向（≥ 还是 >）待策划确认",
+  "needs": ["kill_process"],            // 这条用例要用到的测试能力（见下），不需要特殊能力就不写
   "confirmed_by": ""
 }
 ```
+
+- **`needs`（测试能力）**：这条用例要用到、设备和项目不一定具备的能力。开测前工具把它和「设备连接方式 + 项目配置 `capabilities` 声明」比对，缺能力的用例**直接进人工清单**，AI 不执行，不再跑到一半才记受阻。能力名：
+  `kill_process` 杀进程重进 / 冷启动、`offline` 断网 / 弱网、`iap` 内购支付（沙盒）、`ads` 广告真实填充、`fresh_account` 新号 / 重置新手引导、
+  `build_variant` 需要另一种包（包内开关 / 资源不同）、`real_play` 真实对局 / 人工时序、`long_wait` 长时间等待、`second_device` 第二台设备 / 账号、
+  `time_travel` 改时间（工具自带，一般不用写）、`manual` 其他只能人工。可带参数：`"build_variant:EndBoostMode=0"`、`"real_play:连败 3 局"`。
+  一条用例只有一部分要特殊能力的，**拆成两条**：能自动测的一条、要特殊能力的一条。
+- **`dryrun`**：干跑校准任务写的标记（`{ok, at, job, issues, fixed}`），**工具写，不要手写**。表示这条用例从入口到观察在真机上走不走得通。
+- **`confirmed_from`**：沿用上一版确认时工具写的来源版本，不要手写。
 
 - 判据（按顺序取第一个满足的）：
   - `confirmed_by` 非空 → `confirmed`；
@@ -152,6 +161,10 @@ features/<项目>/
 - 先后分不清的写 `note` 并附两边出处，不要默认写 `conflict`（没写 `kind` 的系统仍按 `conflict` 算，所以一定要写）。
 - 某条要改交给别人时加 `owner: "planner|dev|qa"`。
 - 阻塞类可以用「以实现为准」结案：`resolution.choice = "code"`，`note` 记「以实现为准」。
+- **`conflict` 的默认结论**：文档 / 工单和实现说法不同，但对应工单已经关闭 / 已验收、或文档之后实现又迭代过——这类实际几乎都以仓库里现成的一方为准，
+  不值得挡住流程。给它写 `"default": {"choice": "code" | "config", "why": "工单 FOODF1-123 已关闭，文档没回填"}`：
+  **不计入待确认、不挡定稿**，依赖它的用例（`from_resolution`）判据直接升到实现基线 / 配置表；待确认清单里单列「已按默认结论处理」，策划不同意可以否决。
+  不能写 `default` 的：文档比实现新**且**工单还没关（可能没做完）；涉及钱 / 奖励 / 概率口径的；`impl_issue`。拿不准就不写。要强制人看的加 `"hold": true`。
 
 ## 5. 版本需求情报（`versions/<版本>/<需求>.json`）
 
@@ -167,6 +180,7 @@ features/<项目>/
 | `generated_by_job` / `generated_for` | 生成任务 | **只写在顺带补出来的基础说明书里**：任务 id 和版本号 |
 | `stage` | 生成 / 定稿任务 | `"draft"`：收集阶段写的草稿，还有待确认项（生成任务一律写这个）；`"final"`：待确认项清零后由定稿任务写（`version-intel-workflow.md` §5）。草稿阶段的需求默认不能建执行测试任务 |
 | `finalized` | 定稿任务 | 定稿日期 `YYYY-MM-DD` |
+| `change_notes` | AI | 写这份情报时用到的变更情报 id 列表（开发时随代码提交的，见 `version-intel-workflow.md` §1.0） |
 | `basis` | **工具自动写，不要手写 / 手改** | 这份情报和用例是按哪版配置表写的：`config_commit`（配置表截止提交，表目录最后一次改动的提交）、`content_sha1`（表内容摘要）、`tables_commit` / `project_commit`、`stamped_at`、`job`。生成 / 刷新 / 定稿任务收尾时自动标注（`version.json` 也写一份）；建执行测试任务时要求它与当前配置表一致，对不上就要刷新或重新生成 |
 
 写法：以 `feature_brief(project, 需求, version)` 返回的那份情报为底稿，整份复制后只改本版本变化的规则、配置和用例。没改的字段原样保留，`confirmed_by` 不动。
