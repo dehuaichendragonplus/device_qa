@@ -2133,6 +2133,52 @@ class TestControlRoom(unittest.TestCase):
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
 
+    def test_confirm_job_finalizes_in_place(self):
+        """回写任务里策划改了值、待确认清零：confirm_apply 返回 finalize_todo，由同一个 AI 接着定稿，不另建定稿任务；没改完的收尾时才兜底建任务。"""
+        import shutil as sh
+        import profile as P
+        import jobs as J
+        d = os.path.join(TMP, "confirm_finalize_profiles")
+        sh.rmtree(d, ignore_errors=True); sh.copytree(FIXTURE_PROFILES, d)
+        os.environ["DEVICE_QA_PROFILES"] = d
+        try:
+            vd = os.path.join(d, "features", "demo", "versions", "7.8.0")
+            os.makedirs(vd, exist_ok=True)
+            with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": "7.8.0", "status": "testing",
+                           "requirements": [{"name": "cfa", "title": "甲", "owner": "策划 王五"}, {"name": "cfb", "title": "乙", "owner": "策划 王五"}]}, f, ensure_ascii=False)
+            for n in ("cfa", "cfb"):
+                with open(os.path.join(vd, n + ".json"), "w", encoding="utf-8") as f:
+                    json.dump({"name": n, "title": n, "stage": "draft", "rules": {"value": "每天 2 次", "source": "requirement"},
+                               "test_points": [{"id": n + "_r", "title": "次数", "expect": {"from_field": "rules"}}]}, f, ensure_ascii=False)
+            st, r = self.post("/api/jobs", {"project": "demo", "version": "7.8.0", "kind": "confirm", "note": "王五：甲改成每天 3 次；乙改成每天 5 次"})
+            jid = r["job"]["id"]
+            g = self.ai("qa_job", op="next", job_id=jid)
+            self.assertEqual(g["finalize_todo"], [])
+            self.assertTrue(any("finalize_todo" in x for x in g["instructions"]))
+            o = self.ai("qa_job", op="confirm_apply", answers=[
+                {"code": "Q1", "action": "change", "value": "每天 3 次", "by": "王五"},
+                {"code": "Q2", "action": "change", "value": "每天 5 次", "by": "王五"}])
+            self.assertEqual(len(o["applied"]), 2)
+            todo = {x["feature"]: x for x in o["finalize_todo"]}
+            self.assertEqual(sorted(todo), ["cfa", "cfb"])
+            self.assertEqual(todo["cfa"]["rewrite"], ["字段 rules 策划改过值"])
+            self.assertTrue(todo["cfa"]["write_to"].endswith(os.path.join("7.8.0", "cfa.json")))
+            self.assertEqual([x for x in J.list_jobs("demo", "7.8.0") if x["kind"] == "finalize"], [])   # 回写当时不建定稿任务
+            raw = P._read_json(todo["cfa"]["write_to"])                                        # AI 就地定稿了甲，乙没改完
+            raw.update(stage="final", finalized="2026-12-10")
+            with open(todo["cfa"]["write_to"], "w", encoding="utf-8") as f:
+                json.dump(raw, f, ensure_ascii=False)
+            self.assertEqual([x["feature"] for x in J.finalize_todo("demo", "7.8.0")], ["cfb"])
+            self.assertEqual(self.ai("qa_job", op="finish", job_id=jid, summary="x")["status"], "done")
+            fin = [x for x in J.list_jobs("demo", "7.8.0") if x["kind"] == "finalize"]
+            self.assertEqual([[it["feature"] for it in x["items"]] for x in fin], [["cfb"]])   # 只给没改完的兜底建任务
+            self.assertEqual(P.load_feature("demo", "cfa", "7.8.0")["stage"], "final")
+            for x in fin:
+                self.post("/api/job/cancel", {"id": x["id"]})
+        finally:
+            os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
     def test_finalize_needs(self):
         """自动定稿判据：以代码 / 配置为准的定夺、没用例引用的「其他」定夺不用改写；改过值、以需求为准、被引用的「其他」定夺要 AI 改写。"""
         import jobs as J

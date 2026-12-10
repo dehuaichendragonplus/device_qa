@@ -16,7 +16,8 @@ kind="confirm"（回写策划答复：策划在 Jira 或飞书 / 微信里对「
 kind="finalize"（定稿：需求情报的待确认项全部解决后，按确认 / 原作核实 / 定夺结果把期望和测试用例写成最终版，stage 改 final）。
   定稿不用人点：待确认清零（回写答复、以实现为准、情报任务收尾、控制台打开版本页）时 auto_finalize 处理——
   没有要改写的（finalize_needs 为空：没改过值、没有「以需求为准」的定夺、「其他」定夺没有用例引用）直接标 final，不建任务；
-  有要改写的才建定稿任务，配了 AI 启动命令就直接拉起。
+  有要改写的：回写答复任务（kind=confirm）里由同一个 AI 接着改用例并定稿（confirm_apply 返回 finalize_todo），不另建任务；
+  人在控制台确认清零、或回写任务没改完的，才建定稿任务，配了 AI 启动命令就直接拉起。
 生成情报分两段：kind=brief 先写草稿（stage=draft）并汇报待确认项（移植功能先回原作核实）；待确认清零后 kind=finalize 出最终版。
 草稿阶段也能建执行测试任务：有依据（配置表 / 原作 / 实现基线 / 已确认）的用例照常判结论，只有期望挂在待确认项上的用例标 pending_on、先记观察，
 待确认项解决后判据自动升级，不用等定稿。
@@ -424,29 +425,49 @@ def stamp_final(b, by):
     BM._write(b["path"], raw)
 
 
+def _cleared_drafts(project, version):
+    """待确认已清零、还停在草稿、没有 AI 正在定稿的本版本情报 → [(需求名, load_feature 结果, 该需求以往的定稿任务)]。"""
+    m = P.load_version(project, version)
+    past = [x for x in list_jobs(project, version, 1000) if x.get("kind") == "finalize"]
+    out = []
+    for r in m.get("requirements") or []:
+        name = (r or {}).get("name")
+        if not name:
+            continue
+        try:
+            b = P.load_feature(project, name, version)
+        except Exception:  # noqa: BLE001
+            continue
+        if (b.get("source") or {}).get("kind") != "version" or b.get("stage") != "draft" or P.open_items(b):
+            continue
+        mine = [x for x in past if name in {it.get("feature") for it in x.get("items") or []}]
+        if any(x.get("status") in ACTIVE for x in mine):   # AI 正在定稿，不插手
+            continue
+        out.append((name, b, mine))
+    return out
+
+
+def finalize_todo(project, version):
+    """回写任务里接着定稿用：待确认已清零、要 AI 改写用例的草稿 → [{feature, title, rewrite, write_to}]。
+    回写答复的 AI 手上已有答复原文和情报，在同一个任务里把用例改完、写 stage=final，不再另建定稿任务；
+    不用改写的（finalize_needs 为空）不列，回写任务收尾时自动标定稿。不抛异常。"""
+    try:
+        return [{"feature": name, "title": b.get("title") or name, "rewrite": need, "write_to": b.get("path")}
+                for name, b, _ in _cleared_drafts(project, version) for need in [finalize_needs(b)] if need]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def auto_finalize(project, version, by="自动"):
     """待确认项已清零、还停在草稿的本版本情报，自动建「定稿情报与用例」任务（配了 AI 启动命令就拉起）。
+    回写任务里 AI 已按 finalize_todo 就地定稿的，这里看到的已是 final，不会再建；只有人在控制台确认清零、或回写任务没改完的才建。
     已有进行中的定稿任务不重复建；情报最后一次改动之后已经跑过（失败 / 取消）的不再自动重试，留给人在控制台点「重新定稿」。
     不抛异常（挂在回写 / 收尾 / 页面加载的路径上），返回建好的任务或 None。"""
     try:
         if not (project and version):
             return None
-        m = P.load_version(project, version)
-        past = [x for x in list_jobs(project, version, 1000) if x.get("kind") == "finalize"]
         feats = []
-        for r in m.get("requirements") or []:
-            name = (r or {}).get("name")
-            if not name:
-                continue
-            try:
-                b = P.load_feature(project, name, version)
-            except Exception:  # noqa: BLE001
-                continue
-            if (b.get("source") or {}).get("kind") != "version" or b.get("stage") != "draft" or P.open_items(b):
-                continue
-            mine = [x for x in past if name in {it.get("feature") for it in x.get("items") or []}]
-            if any(x.get("status") in ACTIVE for x in mine):   # AI 正在定稿，不插手
-                continue
+        for name, b, mine in _cleared_drafts(project, version):
             if not finalize_needs(b):   # 没有要改写的：直接定稿，不建任务（以前建过 / 取消过定稿任务也一样）
                 stamp_final(b, f"{by}（待确认清零、无需改写用例，自动定稿）")
                 continue
@@ -648,6 +669,7 @@ def detail(job_id, with_points=True):
         except Exception as e:  # noqa: BLE001
             out["confirm_error"] = str(e)
         out["pasted_replies"] = j.get("note") or ""
+        out["finalize_todo"] = finalize_todo(j["project"], j["version"])   # 以前已清零、还没定稿的，本任务一并定稿
     if j["kind"] == "brief":   # 补基础情报用：写到哪、已经有哪些
         out["base_dir"] = base_dir(j["project"])
         out["base_features"] = [{k: f.get(k) for k in ("name", "title")} for f in P.list_features(j["project"]) if not f.get("error")]
@@ -769,7 +791,14 @@ def _confirm_instructions(j):
             f"回写：qa_job(op='confirm_apply', answers=[…])，可以一次传多条；返回 skipped 的看原因，能修正的修正后重试。"
             f"想核对最新状态用 qa_job(op='confirm_list') / op='confirm_replies'。",
             "答复里提到要改配置 / 代码 / 需求文档的（比如「以需求为准，表要改」），不要自己去改，写进 summary 交给对应岗位。",
-            "全部做完：qa_job(op='finish', job_id, summary=回写了哪些（编号 + 一句话）、没回写的及原因、需要谁跟进什么)。"]
+            "回写完接着在本任务里定稿，不另建定稿任务：confirm_apply 返回的 finalize_todo（任务里的 finalize_todo 是之前就清零的）列出待确认已清零、"
+            "要改写用例的需求（rewrite 是原因，write_to 是情报文件）。逐个按 skill 目录 "
+            f"{os.path.join(HERE, 'skills', 'feature-brief-draft')} 的 version-intel-workflow.md §5 改：策划改过值的字段 / 定夺了的不一致，"
+            "对应用例按最终期望重写 expect / steps / observe，作废的老用例 id 写进 removes；不改 confirmed_by、resolution、value；"
+            "写 stage='final'、finalized='YYYY-MM-DD'（今天），按 schema.md §8 自检。改值后又冒出新的待确认项的保持 draft、写进 summary。"
+            "不用改写用例的需求不用管，收尾时自动定稿。",
+            "全部做完：qa_job(op='finish', job_id, summary=回写了哪些（编号 + 一句话）、没回写的及原因、需要谁跟进什么、"
+            "定稿了哪些需求（每个改了哪些用例、判据分布）)。"]
 
 
 def _finalize_instructions(j):

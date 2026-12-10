@@ -984,8 +984,10 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
             if not by:
                 raise S.QAError("bad_args", "confirm_accept_impl 要在 answers 里带一条 {by: 答复人}")
             out = CF.accept_impl(project, version, codes, by=by)
-            if not job_id:   # 回写任务里由任务收尾统一定稿，免得定稿和后续回写同时改一份情报
+            if not job_id:   # 回写任务里由本任务的 AI 接着定稿（finalize_todo），收尾再兜底
                 J.auto_finalize(project, version, "确认回写")
+            else:
+                out["finalize_todo"] = J.finalize_todo(project, version)
             return out
         for a in answers or []:
             if isinstance(a, dict) and a.get("action") in ("confirm", "change", "choose") and not a.get("by"):
@@ -993,6 +995,8 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
         out = CF.apply(project, version, answers or [])
         if not job_id:
             J.auto_finalize(project, version, "确认回写")
+        else:   # 待确认清零、要改写用例的需求：本任务接着定稿，不另建定稿任务
+            out["finalize_todo"] = J.finalize_todo(project, version)
         return out
     except (CF.ConfirmError, FileNotFoundError) as e:
         raise S.QAError("bad_args", str(e))
@@ -1005,7 +1009,7 @@ def _confirm_op(op, job_id, project, version, answers, codes=None):
       "「回写策划答复」任务（kind=confirm）用：op=confirm_list 列待策划确认项（编号 Q1…）；op=confirm_replies 读 Jira 上策划的回复原文；"
       "op=confirm_apply 按策划答复回写情报，answers 每条 {code, action: confirm 字段写得对、观察用例的表现就是想要的 / change 字段或观察用例改为 value / choose 不一致定夺 "
       "choice=requirement|config|code|other, note, by 答复人, quote 策划原话}。答复「以实现为准」的：字段 action=confirm、note='以实现为准'，"
-      "不一致 choice=code、note='以实现为准'（也可以 op=confirm_accept_impl 带 codes 和 answers=[{by}] 一次处理）。只回写明确表态的，拿不准的留给人。",
+      "不一致 choice=code、note='以实现为准'（也可以 op=confirm_accept_impl 带 codes 和 answers=[{by}] 一次处理）。只回写明确表态的，拿不准的留给人。回写后返回的 finalize_todo 是待确认已清零、要改写用例的需求：在本任务里接着改用例并定稿（stage=final），不另建定稿任务。",
       {"op": {"type": "string", "enum": ["next", "get", "finish", "list", "confirm_list", "confirm_replies", "confirm_apply", "confirm_accept_impl", "dryrun_apply"],
               "description": "操作"},
        "job_id": d(STR, "任务 id"), "summary": d(STR, "finish 时：结论概要"),
