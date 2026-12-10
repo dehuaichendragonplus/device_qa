@@ -68,28 +68,33 @@ function renderSessions(){
   let rows = MONDATA.sessions;
   if(MON.project) rows = rows.filter(s => s.project === MON.project);
   if(MON.state) rows = rows.filter(s => s.state === MON.state);
+  rows = [...rows].sort((a, b) => ((b.started || 0) - (a.started || 0)) * (MON.asc ? -1 : 1));   // 按开始时间：默认最新在前，点表头切换
   if(MON.text){ const w = MON.text.toLowerCase(); rows = rows.filter(s => JSON.stringify([s.session_id, s.serial, s.model, s.agent?.name, s.note]).toLowerCase().includes(w)); }
   const isEmpty = s => s.state === "closed" && !(s.results || {}).total;
   const nEmpty = MON.state || MON.text ? 0 : rows.filter(isEmpty).length;
   if(nEmpty && !MON.empty) rows = rows.filter(s => !isEmpty(s));
-  const sig = JSON.stringify([MON.empty, nEmpty, rows.map(s => [s.session_id, s.state, s.steps, s.last_activity, s.results])]);
+  const sig = JSON.stringify([MON.empty, MON.asc, nEmpty, rows.map(s => [s.session_id, s.state, s.steps, s.last_activity, s.results])]);
   if(sig === MON._sessSig && !rows.some(s => s.state === "running")) return;
   MON._sessSig = sig;
   const more = nEmpty ? `<div class="hint" style="margin-top:6px">${MON.empty ? "" : `已收起 ${nEmpty} 个没记结论的已结束会话，`}<a href="javascript:void 0" onclick="MON.empty=!MON.empty;MON._sessSig='';renderSessions()">${MON.empty ? "收起没记结论的会话" : "显示"}</a></div>` : "";
   if(!rows.length && more){ $("#sessTable").innerHTML = `<div class="empty">没有记过结论的会话</div>` + more; return; }
   if(!rows.length){ $("#sessTable").innerHTML = `<div class="empty">还没有会话记录。AI 通过 MCP 调 session_open 开始测试后，这里会实时出现。<br>产物目录：${esc(MONDATA.out_root)}</div>`; return; }
-  $("#sessTable").innerHTML = `<table><tr><th>状态</th><th>项目</th><th>设备</th><th>执行者</th><th>开始</th><th class="num">时长</th><th class="num">步数</th><th style="min-width:150px">测试结论</th><th>提醒</th></tr>${rows.map(s => {
+  const short = t => { if(!t) return ""; const d = new Date(t * 1000), p2 = n => String(n).padStart(2, "0");
+    return `${d.getFullYear() === new Date().getFullYear() ? "" : d.getFullYear() + "/"}${d.getMonth() + 1}/${d.getDate()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+  $("#sessTable").innerHTML = `<table class="stbl"><tr><th>状态</th><th>项目 / 执行者</th><th>设备</th><th style="cursor:pointer;user-select:none" title="按开始时间排序，点击切换" onclick="MON.asc=!MON.asc;MON._sessSig='';renderSessions()">开始 / 时长 ${MON.asc ? "↑" : "↓"}</th><th class="num">步数</th><th style="min-width:170px">测试结论</th></tr>${rows.map(s => {
     const [lab, k] = STATE[s.state] || [s.state, "gray"];
     const end = s.state === "closed" ? (s.closed_at || s.last_activity) : Date.now() / 1000;
     const res = s.results || {}; const counts = {}; VORDER.forEach(v => { if(res[v]) counts[v] = res[v]; });
-    const irr = (s.close?.irreversible || s.irreversible || []).length;
+    const irr = (s.close?.irreversible || s.irreversible || []).length, probs = (res.fail || 0) + (res.mismatch || 0);
+    const who = s.agent?.name || (s.legacy ? "旧版记录" : "-");
     return `<tr class="click" onclick="location.hash='#session/${encodeURIComponent(s.session_id)}'">
       <td><span class="pill ${k}">${s.state === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${lab}</span></td>
-      <td>${esc(s.project)}</td><td>${esc(s.model || s.serial || "")}<div class="subid">${esc(s.model ? s.serial : "")}</div></td>
-      <td>${esc(s.agent?.name || (s.legacy ? "旧版记录" : "-"))}</td>
-      <td class="hint" style="white-space:nowrap">${fmtT(s.started)}</td><td class="num">${s.started ? fmtDur(end - s.started) : ""}</td><td class="num">${s.steps}</td>
-      <td>${res.total ? `<div title="${VORDER.filter(v => res[v]).map(v => VERD[v][0] + " " + res[v]).join("，")}">${stackBar(counts, res.total)}</div><div class="hint">${res.total} 个点${res.fail || res.mismatch ? ` · <b style="color:var(--v-fail)">${(res.fail || 0) + (res.mismatch || 0)} 问题</b>` : ""}</div>` : '<span class="hint">未记录</span>'}</td>
-      <td>${irr ? `<span class="pill bad" title="撤销不了的写操作，要写进报告">写操作 ${irr}</span>` : ""}${s.test_account ? ' <span class="pill warn">测试账号</span>' : ""}</td></tr>`;
+      <td><div class="t1">${esc(s.project)}</div><div class="t2">${esc(who)}${s.test_account ? ' · <span title="会话在测试账号上，允许写操作">测试账号</span>' : ""}</div></td>
+      <td><div class="t1">${esc(s.model || s.serial || "")}</div>${s.model ? `<div class="subid">${esc(s.serial)}</div>` : ""}</td>
+      <td title="${esc(fmtT(s.started))}"><div class="t1">${short(s.started)}</div><div class="t2">${s.started ? fmtDur(end - s.started) : ""}</div></td>
+      <td class="num">${s.steps}</td>
+      <td>${res.total ? `<div title="${VORDER.filter(v => res[v]).map(v => VERD[v][0] + " " + res[v]).join("，")}">${stackBar(counts, res.total)}</div>` : ""}
+        <div class="t2">${res.total ? `${res.total} 个点${probs ? ` · <b style="color:var(--v-fail)">${probs} 问题</b>` : ""}` : "未记录"}${irr ? ` · <b style="color:var(--bad)" title="撤销不了的写操作，要写进报告">写操作 ${irr}</b>` : ""}</div></td></tr>`;
   }).join("")}</table>` + more;
 }
 function renderAgents(){
@@ -1426,6 +1431,7 @@ function briefPill(q){
   const [sl, sk] = BRIEF_SRC[q.brief] || [q.brief, "gray"];
   return `<span class="pill ${sk}">${esc(sl)}</span>`;
 }
+const JORPH = ["AI 已断开","bad"];   // 状态还是执行中 / 待领取，但执行它的 AI 进程已退出
 const JSTAT = {queued:["等待 AI 领取","warn"], running:["AI 执行中","ok"], waiting:["待回归闭环","warn"], done:["已完成","gray"], cancelled:["已取消","gray"], failed:["失败","bad"]};
 const VT = {project: "", version: "", list: null, data: null, sel: new Set(), open: new Set(), rows: [], feature: "", _builtVer: "", _devSig: "", platform: (() => { try { return localStorage.getItem("dq.vtPlatform") || ""; } catch(e){ return ""; } })()};
 const PLAT = {android: "Android", ios: "iOS"};
@@ -1469,7 +1475,7 @@ async function loadVersion(){
 function vtAllKeys(){ const out = []; VT.data.requirements.forEach(q => q.test_points.forEach(t => out.push(vtKey(q.name, t.id)))); return out; }
 function vtRunBadge(d){
   const t = d.totals, jobs = d.jobs || [];
-  const running = jobs.some(j => j.status === "running"), queued = jobs.some(j => j.status === "queued");
+  const running = jobs.some(j => j.status === "running" && !j.orphaned), queued = jobs.some(j => j.status === "queued" && !j.orphaned), orph = jobs.filter(j => j.orphaned).length;
   const probs = (t.last.fail || 0) + (t.last.mismatch || 0) + (t.last.blocked || 0);
   const parts = [];
   if(t.test_points > 0 && t.tested >= t.test_points){
@@ -1478,6 +1484,7 @@ function vtRunBadge(d){
   }
   if(running) parts.push(`<span class="pill ok"><span class="dot live" style="background:var(--ok)"></span>AI 执行中</span>`);
   else if(queued) parts.push(`<span class="pill gray">有待领取任务</span>`);
+  if(orph) parts.push(`<span class="pill bad" title="任务还挂着执行中，但执行它的 AI 进程已退出：到任务页「拉起 AI 继续」或取消">AI 已断开 ${orph}</span>`);
   return parts.join(" ");
 }
 function vtMoreMenu(anchor){
@@ -2117,7 +2124,7 @@ async function vtQuickGo(start, fromDrawer){
 function jobsTable(jobs, opts={}){
   if(!jobs?.length) return `<div class="hint">还没有任务。</div>`;
   const ver = opts.version !== false, list = opts.limit ? jobs.slice(0, opts.limit) : jobs;
-  return `<table><tr><th>任务</th>${ver ? "<th>版本</th>" : ""}<th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, ver, child)).join("")}</table>`;
+  return `<div class="tblscroll"><table><tr><th>任务</th>${ver ? "<th>版本</th>" : ""}<th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, ver, child)).join("")}</table></div>`;
 }
 // 监控室顶部：进行中的任务一行一个（完整列表在「测试任务」页）
 function jobStrip(jobs){
@@ -2147,14 +2154,14 @@ async function showJob(id, fromTimer){
     return;
   }
   const r = await GET(`/api/job?id=${encodeURIComponent(id)}`); if(!r.ok){ el.innerHTML = `<div class="empty">没有这个任务</div>`; return; }
-  const j = r.job, p = j.progress, [sl, sk] = JSTAT[j.status] || [j.status, "gray"], active = ["queued","running"].includes(j.status);
+  const j = r.job, p = j.progress, [sl, sk] = r.orphaned ? JORPH : JSTAT[j.status] || [j.status, "gray"], active = ["queued","running"].includes(j.status);
   const back = `<a href="#jobs/${encodeURIComponent(j.project)}">← ${esc(j.project)} 的测试任务</a>` + (j.parent_job ? `　<a href="#job/${encodeURIComponent(j.parent_job)}">原测试任务</a>` : "") + (j.version ? `　<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">${esc(j.project)} ${esc(j.version)} 版本页</a>` : "");
   const scroll = $("#jobLog")?.scrollTop, atEnd = $("#jobLog") ? $("#jobLog").scrollTop + $("#jobLog").clientHeight >= $("#jobLog").scrollHeight - 20 : true;
   const openDet = fromTimer ? new Set($$("details[data-det][open]", el).map(d => d.dataset.det)) : null;
   const promptOpen = fromTimer && openDet ? openDet.has("prompt") : (j.status === "queued" && !j.runner);
   el.innerHTML = `<div class="row" style="margin:0 0 10px">${back}</div>
     <div class="card" style="margin-bottom:12px"><div class="row" style="margin:0"><b style="font-size:16px">${esc(j.title)}</b><span class="pill ${sk}">${esc(sl)}</span><span class="subid">${esc(j.id)}</span><span style="flex:1"></span>
-      ${active ? `${j.status === "queued" || (j.runner && !r.runner_alive) ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : "拉起 AI 开始"}</button>` : ""}<button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
+      ${active ? `${j.status === "queued" || r.orphaned || (j.runner && !r.runner_alive) ? `<button class="primary" onclick="jobLaunch(${jsq(j.id)})" ${r.runner_alive ? "disabled" : ""}>${j.runner ? "重新拉起 AI" : r.orphaned ? "拉起 AI 继续" : "拉起 AI 开始"}</button>` : ""}<button onclick="jobCancel(${jsq(j.id)})">取消任务</button>` : ""}
       ${RUNK.includes(j.kind) ? `<button onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}};location.hash='#ledger'">任务台账</button><button onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">任务测试报告</button>` : ""}</div>
       <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${DEVK.includes(j.kind) ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
@@ -2245,10 +2252,10 @@ function renderJobs(){
     && (!JL.version || j.version === JL.version)
     && (!q || [j.title, j.id, j.version, j.claimed?.agent, j.created_by, j.summary].join(" ").toLowerCase().includes(q)));
   $("#jlCount").textContent = `共 ${all.length} 个任务，筛出 ${js.length} 个`;
-  const n = st => js.filter(j => j.status === st).length;
+  const n = st => js.filter(j => j.status === st && !j.orphaned).length, orph = js.filter(j => j.orphaned).length;
   const tests = js.filter(j => RUNK.includes(j.kind)), done = tests.reduce((a, j) => a + (j.progress?.done || 0), 0), tot = tests.reduce((a, j) => a + (j.progress?.total || 0), 0);
   $("#jlKpis").innerHTML = [["任务", js.length, `执行测试 ${tests.length} · 生成情报 ${js.length - tests.length}`],
-    ["进行中", n("running") + n("queued"), `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}`],
+    ["进行中", n("running") + n("queued") + orph, `AI 执行中 ${n("running")} · 等待领取 ${n("queued")}${orph ? ` · <span style="color:var(--bad)">AI 已断开 ${orph}</span>` : ""}`],
     ["已完成", n("done"), `待回归闭环 ${n("waiting")} · 取消 ${n("cancelled")} · 失败 ${n("failed")}`],
     ["用例覆盖", `${done} / ${tot}`, "已出结论的用例 / 任务里的用例"]]
     .map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join("");
@@ -2277,10 +2284,10 @@ function jlVersionGroups(p, g){
     const act = list.filter(j => ["queued","running"].includes(j.status)).length, wait = list.filter(j => j.status === "waiting").length;
     return `<div class="row" style="margin:14px 0 4px;gap:10px"><b style="font-size:14px">${v ? esc(v) : "未关联版本"}</b><span class="hint">${list.length} 个任务${act ? ` · <span style="color:var(--ok)">进行中 ${act}</span>` : ""}${wait ? ` · <span style="color:var(--warn)">待回归闭环 ${wait}</span>` : ""}</span>
         ${v ? `<a class="hint" href="#versions/${encodeURIComponent(p)}/${encodeURIComponent(v)}">版本页 →</a>` : ""}</div>
-      <table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, false, child)).join("")}</table>`; }).join("");
+      <div class="tblscroll"><table><tr><th>任务</th><th>状态</th><th>进度</th><th>执行者</th><th>创建 / 完成</th><th>数据面板</th></tr>${jlNest(list).map(([j, child]) => jobRow(j, false, child)).join("")}</table></div>`; }).join("");
 }
 function jobRow(j, ver=true, child=false){
-  const [sl, sk] = JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = RUNK.includes(j.kind);
+  const [sl, sk] = j.orphaned ? JORPH : JSTAT[j.status] || [j.status, "gray"], p = j.progress || {}, ss = j.sessions || [], test = RUNK.includes(j.kind);
   const href = `#job/${encodeURIComponent(j.id)}`;
   const links = [
     test && (ss.length ? `<a href="${ss.length === 1 ? "#session/" + encodeURIComponent(ss[0]) : href}">监控${ss.length > 1 ? `（${ss.length}）` : ""}</a>` : `<span class="hint" title="AI 还没开测试会话">监控</span>`),
@@ -2290,7 +2297,7 @@ function jobRow(j, ver=true, child=false){
   return `<tr${child ? ' style="background:var(--panel-hover)"' : ""}><td${child ? ' style="padding-left:34px;position:relative"' : ""}>${child ? '<span class="hint" style="position:absolute;left:14px;top:9px">↳</span>' : ""}<a href="${href}"><b>${esc(j.title)}</b></a><div class="subid">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job && !child ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
-    <td><span class="pill ${sk}">${j.status === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
+    <td><span class="pill ${sk}"${j.orphaned ? ` title="${esc(j.note || "")}"` : ""}>${j.status === "running" && !j.orphaned ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span></td>
     <td style="min-width:140px">${test ? `${p.done || 0} / ${p.total || 0}${stackBar(p.counts || {}, p.total, 6)}` : `${j.items} 个需求`}</td>
     <td>${esc(j.claimed?.agent || "—")}</td>
     <td class="hint" style="white-space:nowrap">${fmtT(j.created)}${j.finished ? `<div>完成 ${fmtT(j.finished)}</div>` : ""}</td>

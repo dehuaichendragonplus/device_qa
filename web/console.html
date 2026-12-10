@@ -228,6 +228,7 @@ pre{font-family:var(--mono);font-size:12px;margin:0;white-space:pre-wrap;word-br
 .out{background:var(--bg);border:1px solid var(--line2);border-radius:var(--radius-sm);padding:10px 12px;overflow:auto}
 
 /* 表格 */
+.tblscroll{overflow-x:auto;max-width:100%}
 table{border-collapse:collapse;width:100%;font-size:13px}
 .jlinks{display:flex;flex-wrap:wrap;gap:2px 12px;min-width:120px;max-width:170px;white-space:nowrap}
 th,td{border-bottom:1px solid var(--line2);padding:9px 10px;text-align:left;vertical-align:top}
@@ -235,6 +236,16 @@ th{position:sticky;top:0;background:var(--panel);z-index:1;color:var(--muted);fo
 .wrapcell{white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere}.wrapcell details[open] summary{display:none}
 tr.click{cursor:pointer;transition:background .1s}
 tr.click:hover td{background:var(--accent-weak)}
+/* 监控室会话表：每格两行（主信息 + 灰色小字），行内居中对齐 */
+.stbl td{vertical-align:middle;padding-top:10px;padding-bottom:10px}
+.stbl .t1{white-space:nowrap}
+.stbl .t2{font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap}
+.stbl .sbar{margin:4px 0 0}
+/* 宽表横向滚动：macOS 默认把滚动条藏起来，看着像被裁掉，这里让横向滚动条常显 */
+#sessTable{overflow-x:auto}
+#sessTable::-webkit-scrollbar,.tblscroll::-webkit-scrollbar{height:8px}
+#sessTable::-webkit-scrollbar-thumb,.tblscroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:999px}
+#sessTable::-webkit-scrollbar-track,.tblscroll::-webkit-scrollbar-track{background:transparent}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:5px 14px;font-size:13px}
