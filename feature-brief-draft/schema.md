@@ -102,7 +102,7 @@ features/<项目>/
   `build_variant` 需要另一种包（包内开关 / 资源不同）、`real_play` 真实对局 / 人工时序、`long_wait` 长时间等待、`second_device` 第二台设备 / 账号、
   `time_travel` 改时间（工具自带，一般不用写）、`manual` 其他只能人工。可带参数：`"build_variant:EndBoostMode=0"`、`"real_play:连败 3 局"`。
   一条用例只有一部分要特殊能力的，**拆成两条**：能自动测的一条、要特殊能力的一条。
-- **`dryrun`**：干跑校准任务写的标记（`{ok, at, job, issues, fixed}`），**工具写，不要手写**。表示这条用例从入口到观察在真机上走不走得通。
+- **`dryrun`**：校准标记（`{ok, at, job, issues, fixed}`，缺能力转人工时为 `{manual: true, …}`、不写 ok），正式测试（或老的干跑任务）自动写，**工具写，不要手写**。表示这条用例从入口到观察在真机上走不走得通。
 - **`confirmed_from`**：沿用上一版确认时工具写的来源版本，不要手写。
 
 - 判据（按顺序取第一个满足的）：
