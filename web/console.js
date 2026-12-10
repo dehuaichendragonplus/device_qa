@@ -1676,23 +1676,16 @@ function vtConfigLine(d){
   const c = d.config; if(!c) return "";
   if(c.error) return `<div class="hint" style="margin-top:6px;color:var(--bad)">读配置表失败：${esc(c.error)}</div>`;
   const bad = d.totals.config_blocking || [];
-  const miss = d.requirements.filter(q => (q.config_basis || {}).state === "missing").length;
   return `<div class="row" style="margin-top:6px;gap:8px"><span class="hint" title="测试会读到的配置表（${c.read_from === "snapshot" ? "配置仓库快照" : "项目仓库产物"}）：配置表目录最后一次改动的提交${c.config_commit_time ? "，" + esc(c.config_commit_time) : ""}；内容摘要 ${esc(c.content_sha1 || "")}">配置表截止提交 <code>${esc(c.tables_repo || ".")}@${esc(shortCommit(c.config_commit))}</code>${c.synced_at ? ` · 快照同步于 ${esc(c.synced_at)}` : ""}</span>
     ${bad.length ? `<span class="pill bad" style="font-size:11px" title="这些需求的情报 / 用例标注的配置表与当前不一致或没标注，不能开测：\n${esc(bad.join("\n"))}">配置表对不上 ${bad.length} 个需求，不能开测</span>` : `<span class="pill ok" style="font-size:11px">情报与配置表一致</span>`}
-    ${miss ? `<button onclick="vtStamp()" title="老情报没有标注按哪版配置表写的：确认它们就是按当前配置表写的，补标注后才能开测（标注过但对不上的要刷新 / 重新生成 / 定稿）">按当前配置表标注（${miss}）</button>` : ""}</div>`;
+    </div>`;
 }
 function vtBasisPill(q){
   const cb = q.config_basis || {}, b = cb.basis || {};
-  if(cb.state === "ok") return `<span class="pill ok" style="font-size:11px" title="情报和用例按 ${esc(b.tables_repo || ".")}@${esc(b.config_commit || "")} 的配置表写（${esc(b.stamped_at || "")} 标注${b.job ? "，任务 " + esc(b.job) : ""}），与当前配置表一致">表 @${esc(shortCommit(b.config_commit))}</span>`;
+  if(cb.state === "ok") return `<span class="pill ok" style="font-size:11px" title="情报和用例按 ${esc(b.tables_repo || ".")}@${esc(b.config_commit || "")} 的配置表写（${b.inferred ? "按情报提交 " + esc(shortCommit(b.intel_commit)) + " 从 git 历史推断" : esc(b.stamped_at || "") + " 标注" + (b.job ? "，任务 " + esc(b.job) : "")}），与当前配置表的 git 提交一致">表 @${esc(shortCommit(b.config_commit))}</span>`;
   if(cb.state === "mismatch") return `<span class="pill bad" style="font-size:11px" title="情报和用例按 @${esc(b.config_commit || "?")} 的配置表写，当前配置表是 @${esc((VT.data.config || {}).config_commit || "?")}：不能开测，先「按最新代码刷新情报」或重新生成 / 定稿">表 @${esc(shortCommit(b.config_commit))} ≠ 当前</span>`;
-  if(cb.state === "missing") return `<span class="pill warn" style="font-size:11px" title="情报没有标注按哪版配置表写的，不能开测：在版本信息里点「按当前配置表标注」">配置表未标注</span>`;
+  if(cb.state === "missing") return `<span class="pill warn" style="font-size:11px" title="情报没有标注按哪版配置表写的，从 git 历史也推断不出（情报文件没提交过或有未提交改动），不能开测：建「按最新代码刷新情报」任务，收尾时自动标注">配置表未标注</span>`;
   return "";
-}
-async function vtStamp(){
-  if(!confirm("把当前配置表的截止提交标注进还没标注的需求情报？\n只在确认这些情报就是按当前配置表写的时候标注。")) return;
-  const r = await POST("/api/version/stamp", {project: VT.project, version: VT.version}); if(!r.ok) return;
-  toast(`已标注 ${r.stamped.length} 个需求` + (r.mismatch_left.length ? `；${r.mismatch_left.length} 个对不上的要刷新情报` : ""), "ok", 5000);
-  loadVersion();
 }
 function vtReqMore(anchor, name, title, brief){
   const items = [];

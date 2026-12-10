@@ -348,13 +348,11 @@ def config_gate(project, version, features):
         lines = []
         for x in r["blocking"]:
             if x["state"] == "missing":
-                lines.append(f"{x['feature']}：情报没有标注按哪版配置表写的")
+                lines.append(f"{x['feature']}：情报没有标注按哪版配置表写的，从 git 历史也推断不出（情报文件没提交过或有未提交改动）")
             else:
                 lines.append(f"{x['feature']}：情报按 {CS.short_basis(x.get('basis'))} 写，当前配置表是 {now}")
-        raise JobError("测试版本和配置表对不上，不能开测——" + "；".join(lines)
-                       + "。配置表改过的：建「按最新代码刷新情报」或重新生成 / 定稿，收尾时自动按新表标注；"
-                       "情报确认就是按当前配置表写的（如老情报没标注）：在版本页点「按当前配置表标注」或运行 "
-                       f"python3 {os.path.join(HERE, 'qa_setup.py')} stamp-intel {project} {version}。"
+        raise JobError("情报 / 用例和配置表对不上，不能开测——" + "；".join(lines)
+                       + "。建「按最新代码刷新情报」任务（或重新生成 / 定稿），收尾时自动按当前配置表的 git 提交标注；"
                        "快照过期的先运行 qa_setup.py sync-config 同步。")
     return {k: fp.get(k) for k in CS.BASIS_KEYS + ("read_from",) if fp.get(k) is not None}
 

@@ -372,10 +372,12 @@ def auto_sync(project, commit=True):
 
 # ---------------------------------------------------------------- 情报 / 用例的配置表依据（basis）
 # 生成 / 刷新 / 定稿情报的任务收尾时，把「写情报时的配置表」标注进每份版本需求情报和 version.json：
-# basis = {project_commit, tables_commit, tables_repo, content_sha1, files, stamped_at, job, kind}。
-# 建执行测试任务时比对：测试会读到的配置表（快照；快照过期且本机有项目仓库时为项目仓库产物，与 config_table 默认一致）
-# 内容摘要必须等于情报标注的 content_sha1，否则不让开测——情报和用例按的是另一版配置表，测出来的「不一致」站不住。
-BASIS_KEYS = ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "content_sha1", "files")
+# basis = {config_commit, project_commit, tables_commit, tables_repo, tables_dirty, content_sha1, files, stamped_at, job, kind}。
+# 建执行测试任务时比对：情报标注的配置表截止提交（git hash）必须等于测试会读到的那份配置表的截止提交
+# （快照读来源记录里同步时的提交；快照过期且本机有项目仓库时为项目仓库），对不上就不让开测——不用人确认。
+# 表目录当时 / 现在有未提交改动（hash 说明不了内容）或缺提交时才退回比内容摘要。
+# 老情报没标注的，从 git 历史推断：情报文件最后一次提交时配置表在哪个提交（infer_basis），推断不出才算没标注。
+BASIS_KEYS = ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "tables_dirty", "content_sha1", "files")
 
 
 def tables_fingerprint(project, prof=None):
@@ -396,13 +398,16 @@ def tables_fingerprint(project, prof=None):
     else:                                             # 快照，本机没有项目仓库（QA 机器）：提交取来源记录
         repo, out = None, {"read_from": "snapshot"}
         out.update({k: v for k, v in (chk.get("source") or {}).items()
-                    if k in ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "synced_at")})
+                    if k in ("config_commit", "config_commit_time", "project_commit", "tables_commit", "tables_repo", "tables_dirty", "synced_at")})
     if repo:
         out["project_commit"] = _git(repo, "rev-parse", "HEAD")
         t = _tables_git(os.path.join(repo, rel), repo)
-        out.update({k: t[k] for k in ("config_commit", "config_commit_time", "tables_commit", "tables_repo") if t.get(k)})
+        out.update({k: t[k] for k in ("config_commit", "config_commit_time", "tables_commit", "tables_repo", "tables_dirty") if t.get(k) is not None})
     dig = digest(base)
     out.update(dir=base, content_sha1=_summary_hash(dig), files=len(dig))
+    src = (chk or {}).get("source") or {}
+    if out["read_from"] == "snapshot" and src.get("content_sha1") and src["content_sha1"] != out["content_sha1"]:
+        out["snapshot_edited"] = True     # 快照同步后被手改过：提交号说明不了内容，比对时退回比内容摘要
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -447,16 +452,83 @@ def stamp_basis(project, version, features, job=None, kind=None, by=None):
 
 def basis_state(basis, fp):
     """ok 一致 / mismatch 不一致 / missing 没标注。
-    配置表截止提交（config_commit）两边都有就必须相同；内容摘要也必须相同（防工作区有未提交改动、快照被手改）。"""
+    以配置表截止提交（config_commit，git hash）为准：两边都有就比它。表目录有未提交改动、快照被手改、或某边缺提交时，
+    提交号说明不了内容，退回比内容摘要（content_sha1）。"""
     if not isinstance(basis, dict) or not (basis.get("config_commit") or basis.get("content_sha1")):
         return "missing"
     if not fp:
         return "mismatch"
-    if basis.get("config_commit") and fp.get("config_commit") and basis["config_commit"] != fp["config_commit"]:
+    bc, fc = basis.get("config_commit"), fp.get("config_commit")
+    if bc and fc and bc != fc:
         return "mismatch"
-    if basis.get("content_sha1") and basis["content_sha1"] != fp.get("content_sha1"):
-        return "mismatch"
+    dirty = basis.get("tables_dirty") or fp.get("tables_dirty") or fp.get("snapshot_edited")
+    if not (bc and fc) or dirty:
+        if not basis.get("content_sha1") or basis["content_sha1"] != fp.get("content_sha1"):
+            return "mismatch"
     return "ok"
+
+
+def _intel_commit(path):
+    """情报文件最后一次提交：(仓库根, 提交)。文件不在 git 里、或有未提交改动（内容不是那次提交的）→ (None, None)。"""
+    d = os.path.dirname(path)
+    top = _git(d, "rev-parse", "--show-toplevel")
+    if not top:
+        return None, None
+    if _git(d, "status", "--porcelain", "--", os.path.basename(path)):
+        return None, None
+    c = _git(d, "log", "-1", "--format=%H", "--", os.path.basename(path))
+    return (top, c) if c else (None, None)
+
+
+def infer_basis(project, path, prof=None):
+    """老情报没标注时，从 git 历史推断它是按哪版配置表写的：取情报文件最后一次提交 C，
+    - 配置仓库（快照）：C 时刻的来源记录 config_tables.source.json 就是当时 config_table 读到的那份快照；
+    - 项目仓库直接读表：C 时刻表目录（在子模块里就按 C 记录的子模块指针）最后一次改动的提交。
+    推断不出返回 None。"""
+    try:
+        prof = prof or P.load(project)
+        rel = prof.get("config_tables")
+        if not rel or not path:
+            return None
+        top, c = _intel_commit(path)
+        if not c:
+            return None
+        base = {"inferred": "git", "intel_commit": c,
+                "stamped_at": _git(top, "log", "-1", "--format=%ci", c)}
+        snap_root = snapshot_root_of(prof)
+        if snap_root:
+            src_rel = os.path.relpath(os.path.realpath(os.path.join(snap_root, SOURCE_FILE)), os.path.realpath(top))
+            if src_rel.startswith(".."):
+                return None
+            raw = _git(top, "show", f"{c}:{src_rel.replace(os.sep, '/')}")
+            src = json.loads(raw) if raw else None
+            if not isinstance(src, dict) or not (src.get("config_commit") or src.get("content_sha1")):
+                return None
+            base.update({k: src[k] for k in BASIS_KEYS if src.get(k) is not None})
+            return base
+        root = P.project_root(prof)
+        if not root or os.path.realpath(_git(root, "rev-parse", "--show-toplevel") or "") != os.path.realpath(top):
+            return None                       # 情报和配置表不在同一个仓库：对不上时间线，不推断
+        tdir = os.path.join(root, rel)
+        t = _tables_git(tdir, root) if os.path.isdir(tdir) else {}
+        trepo = t.get("tables_repo") or "."
+        if trepo == ".":
+            last = _git(top, "log", "-1", "--format=%H %ci", c, "--", rel)
+        else:                                 # 表在子模块里：C 时刻主仓记录的子模块指针
+            ls = _git(top, "ls-tree", c, "--", trepo)
+            pinned = ls.split()[2] if ls and len(ls.split()) >= 3 else None
+            sub = os.path.join(root, trepo)
+            inner = os.path.relpath(os.path.join(root, rel), sub)
+            last = _git(sub, "log", "-1", "--format=%H %ci", pinned, "--", inner) if pinned else None
+            if pinned:
+                base["tables_commit"] = pinned
+        if not last:
+            return None
+        base["config_commit"], base["config_commit_time"] = last.split(" ", 1)
+        base["tables_repo"] = trepo
+        return base
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def basis_check(project, version, features, fp=None):
@@ -474,6 +546,8 @@ def basis_check(project, version, features, fp=None):
                 b = json.load(fh).get("basis")
         except (OSError, ValueError):
             b = None
+        if not isinstance(b, dict) or not (b.get("config_commit") or b.get("content_sha1")):
+            b = infer_basis(project, p) or b       # 老情报没标注：从 git 历史推断，不用人确认
         e = {"feature": f, "state": basis_state(b, fp)}
         if isinstance(b, dict):
             e["basis"] = b
@@ -484,5 +558,32 @@ def basis_check(project, version, features, fp=None):
 def short_basis(b):
     if not isinstance(b, dict):
         return "未标注"
-    return (f"配置表截止提交 {b.get('tables_repo') or '.'}@{str(b.get('config_commit') or '?')[:8]}"
-            f"（内容摘要 {str(b.get('content_sha1') or '?')[:8]}）")
+    s = f"配置表截止提交 {b.get('tables_repo') or '.'}@{str(b.get('config_commit') or '?')[:8]}"
+    if b.get("tables_dirty") or b.get("snapshot_edited") or not b.get("config_commit"):
+        s += f"（内容摘要 {str(b.get('content_sha1') or '?')[:8]}）"
+    if b.get("inferred"):
+        s += f"（按情报提交 {str(b.get('intel_commit'))[:8]} 从 git 历史推断）"
+    return s
+
+
+def backfill(project, version, features=None):
+    """把能从 git 历史推断出的配置表依据写进还没标注的本版本情报（qa_setup.py stamp-intel）。返回 {written, failed}。"""
+    feats = features or [r["name"] for r in P.load_version(project, version)["requirements"]]
+    written, failed = [], []
+    for f in feats:
+        p = version_feature_path(project, version, f)
+        if not p:
+            continue
+        with open(p, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        b = obj.get("basis")
+        if isinstance(b, dict) and (b.get("config_commit") or b.get("content_sha1")):
+            continue
+        b = infer_basis(project, p)
+        if not b:
+            failed.append(f)
+            continue
+        obj["basis"] = b
+        _write_json_keep(p, obj)
+        written.append(f)
+    return {"written": written, "failed": failed}

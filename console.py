@@ -716,20 +716,6 @@ def version_detail(project, version, platform=None):
             "platform": platform, "platforms": J.PLATFORMS}
 
 
-def version_stamp(project, version, features):
-    """控制台「按当前配置表标注」：只给还没标注的需求补标（老情报）；标注过但对不上的必须走刷新 / 重新生成 / 定稿。"""
-    import configsync as CS
-    _need(project, "项目名"); _need(version, "版本号")
-    feats = features or [r["name"] for r in P.load_version(project, version)["requirements"]]
-    r = CS.basis_check(project, version, feats)
-    todo = [x["feature"] for x in r["items"] if x["state"] == "missing"]
-    bad = [x["feature"] for x in r["items"] if x["state"] == "mismatch"]
-    if not todo:
-        raise ApiError("没有未标注的需求" + (f"；{'、'.join(bad)} 标注的配置表和当前不一致，要建「按最新代码刷新情报」或重新生成 / 定稿，收尾时自动按新表标注" if bad else ""))
-    st = CS.stamp_basis(project, version, todo, kind="manual", by="控制台")
-    return {"stamped": st["stamped"], "basis": st["basis"], "mismatch_left": bad}
-
-
 def version_set_status(project, version, status):
     """版本页直接改测试状态：只改 version.json 的 status，其余原样保留；标「测试完成」同样要求测试全部闭环。"""
     _need(project, "项目名"); _need(version, "版本号")
@@ -1251,7 +1237,6 @@ POST_ROUTES = {
     "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
     "/api/jobs": job_create,
     "/api/version/merge": merge_apply,
-    "/api/version/stamp": lambda b: version_stamp(b.get("project"), b.get("version"), b.get("features") or []),
     "/api/jira": jira_save,
     "/api/jira/file": lambda b: _jf(JF.file_issue, _need(b.get("uid"), "台账编号"), b.get("role") or None, b.get("summary") or None, b.get("description") or None),
     "/api/jira/merge/draft": lambda b: _jf(JF.draft_merged, b.get("uids") or []),

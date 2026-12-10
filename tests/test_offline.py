@@ -1258,6 +1258,41 @@ class TestConfigSnapshot(unittest.TestCase):
         self.git(res, "add", "-A"); self.git(res, "commit", "-qm", "art")
         self.assertEqual(CS.basis_check("snap", "1.0.0", ["f"])["blocking"], [])
 
+    def test_basis_compares_git_hash_and_infers_from_history(self):
+        """开测门禁只比配置表 git 提交；老情报没标注时从 git 历史推断（情报提交时快照来源记录里的提交），不用人确认。"""
+        import jobs as JB
+        CS = self.CS
+        CS.commit_snapshot("snap", CS.sync("snap"))
+        res = os.path.join(self.proj, "Res")
+        c1 = self.git(res, "log", "-1", "--format=%H", "--", "Configs/data")
+        vd = os.path.join(self.repo, "snap", "profiles", "features", "snap", "versions", "1.0.0")
+        self.write(os.path.join(vd, "version.json"), {"version": "1.0.0", "requirements": [{"name": "f"}]})
+        self.write(os.path.join(vd, "f.json"), {"name": "f", "title": "F", "test_points": [{"id": "t1", "title": "点"}]})   # 老情报：没 basis
+        # 没提交过的情报推断不出 → 仍是 missing
+        self.assertEqual(CS.basis_check("snap", "1.0.0", ["f"])["items"][0]["state"], "missing")
+        self.git(self.repo, "add", "-A"); self.git(self.repo, "commit", "-q", "-m", "intel")
+        it = CS.basis_check("snap", "1.0.0", ["f"])["items"][0]
+        self.assertEqual((it["state"], it["basis"]["config_commit"], it["basis"]["inferred"]), ("ok", c1, "git"), it)
+        t = JB.create("snap", "1.0.0", [{"feature": "f"}], kind="test")                 # 推断一致 → 直接能开测
+        self.assertEqual(t["config_basis"]["config_commit"], c1)
+        JB.cancel(t["id"])
+        # 表改了并同步快照 → 情报推断出的还是旧提交 → 对不上
+        self.write(os.path.join(self.proj, self.rel, "tbitem.json"), [{"Id": 1, "Price": 77}])
+        self.git(res, "commit", "-qam", "v2")
+        rec = CS.sync("snap"); CS.commit_snapshot("snap", rec)
+        self.assertEqual(CS.basis_check("snap", "1.0.0", ["f"])["items"][0]["state"], "mismatch")
+        # stamp-intel 只写推断结果（此处推断为旧提交，照实写；不是把当前表盖上去）
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.Q.main(["stamp-intel", "snap", "1.0.0"])
+        with open(os.path.join(vd, "f.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["basis"]["config_commit"], c1)
+        # 只比 git hash：提交相同、内容摘要不同（如旧记录算法不同）也算一致；表目录有未提交改动时才比内容
+        fp = CS.tables_fingerprint("snap")
+        self.assertEqual(CS.basis_state({"config_commit": fp["config_commit"], "content_sha1": "x"}, fp), "ok")
+        self.assertEqual(CS.basis_state({"config_commit": fp["config_commit"], "content_sha1": "x", "tables_dirty": 2}, fp), "mismatch")
+        self.assertEqual(CS.basis_state({"config_commit": fp["config_commit"], "content_sha1": fp["content_sha1"], "tables_dirty": 2}, fp), "ok")
+        self.assertEqual(CS.basis_state({"content_sha1": "x"}, fp), "mismatch")          # 缺提交：退回比内容
+
     def test_brief_report_auto_syncs(self):
         import brief_report as BR
         err = io.StringIO()
@@ -1731,10 +1766,9 @@ class TestControlRoom(unittest.TestCase):
             st, v = self.get("/api/version?project=demo&version=1.2.0")
             self.assertEqual({q["name"]: q["config_basis"]["state"] for q in v["requirements"]}, {"shop": "missing", "xmas": "inherited"})
             self.assertEqual(v["totals"]["config_blocking"], ["shop"])
-            st, sr = self.post("/api/version/stamp", {"project": "demo", "version": "1.2.0"})
-            self.assertEqual((st, sr["stamped"]), (200, ["shop"]), sr)
-            st, sr = self.post("/api/version/stamp", {"project": "demo", "version": "1.2.0"})
-            self.assertEqual(st, 400)                                                   # 标过的不能在控制台重标
+            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "1.2.0"})[0], 404)   # 不再有人工标注入口
+            import configsync as CS
+            self.assertEqual(CS.stamp_basis("demo", "1.2.0", ["shop"], kind="refresh")["stamped"], ["shop"])     # 出情报任务收尾时自动标注
             st, v = self.get("/api/version?project=demo&version=1.2.0")
             self.assertEqual((v["requirements"][0]["config_basis"]["state"], v["totals"]["config_blocking"]), ("ok", []))
             self.assertEqual(v["config"]["content_sha1"], v["requirements"][0]["config_basis"]["basis"]["content_sha1"])
@@ -1972,7 +2006,8 @@ class TestControlRoom(unittest.TestCase):
             it = bp["items"][0]
             self.assertEqual(([p["state"] for p in it["test_points"]], it["complete"], bp["totals"]["updated"]), (["pending", "pending"], False, 0))
             self.assertEqual([x["key"] for x in it["field_diffs"]], ["rule"])
-            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "1.1.0"})[0], 200)
+            import configsync as CS
+            CS.stamp_basis("demo", "1.1.0", ["shop"], kind="refresh")
             st, jt = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "shop"}], "test_account": True})
             self.assertEqual(st, 200, jt)
             self.ai("qa_job", op="next", job_id=jt["job"]["id"])
@@ -2012,7 +2047,7 @@ class TestControlRoom(unittest.TestCase):
                                                 "test_points": [{"id": "gd_water", "title": "浇水"}]})
             w(os.path.join(fd, "versions", "1.1.0", "garden.json"), {"title": "花园", "rule": {"value": "每天浇水 3 次", "source": "code"},
                                                                      "test_points": [{"id": "gd_water", "title": "浇水 3 次"}, {"id": "gd_grow", "title": "长大"}]})
-            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "1.1.0", "features": ["garden"]})[0], 200)
+            CS.stamp_basis("demo", "1.1.0", ["garden"], kind="refresh")
             st, jg = self.post("/api/jobs", {"project": "demo", "version": "1.1.0", "items": [{"feature": "garden"}], "test_account": True})
             self.assertEqual(st, 200, jg)
             gid = jg["job"]["id"]
@@ -2110,7 +2145,8 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(st, 400); self.assertIn("配置表", r["error"])                  # 只剩配置表门禁，草稿本身不挡
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "finalize", "items": [{"feature": "fz"}]})
             self.assertEqual(st, 400); self.assertIn("待确认", r["error"])                  # 没清零不能定稿
-            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "8.8.0"})[0], 200)
+            import configsync as CS
+            CS.stamp_basis("demo", "8.8.0", ["fz"], kind="refresh")
             st, r = self.post("/api/jobs", {"project": "demo", "version": "8.8.0", "kind": "test", "items": [{"feature": "fz"}]})
             self.assertEqual(st, 200, r)                                                    # 草稿也能开测
             g = self.ai("qa_job", op="get", job_id=r["job"]["id"])
@@ -2287,7 +2323,8 @@ class TestControlRoom(unittest.TestCase):
             self.assertEqual(CF.items("demo", "9.2.0")["optional"], 0)
             self.assertEqual({t["id"]: t["basis"] for t in P.load_feature("demo", "gift", "9.2.0")["test_points"]}["g_win"], "confirmed")
             # 人工清单：缺沙盒支付的用例建任务时就标出来；局域网直连再加上杀进程的
-            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "9.2.0"})[0], 200)
+            import configsync as CS
+            CS.stamp_basis("demo", "9.2.0", [r["name"] for r in P.load_version("demo", "9.2.0")["requirements"]], kind="refresh")
             st, r = self.post("/api/jobs", {"project": "demo", "version": "9.2.0", "kind": "test", "items": [{"feature": "gift"}]})
             self.assertEqual(st, 200, r)
             jid = r["job"]["id"]
@@ -2355,7 +2392,8 @@ class TestControlRoom(unittest.TestCase):
                     {"id": "mp_off", "title": "断网提示", "expect": {"from_impl": {"ref": "Pay.cs:2"}}, "needs": ["offline"]},
                     {"id": "mp_entry", "title": "入口", "expect": {"from_impl": {"ref": "Pay.cs:3"}}},
                     {"id": "mp_play", "title": "打一局后返利", "expect": {"from_impl": {"ref": "Pay.cs:4"}}}]}, f, ensure_ascii=False)
-            self.assertEqual(self.post("/api/version/stamp", {"project": "demo", "version": "9.3.0"})[0], 200)
+            import configsync as CS
+            CS.stamp_basis("demo", "9.3.0", [r["name"] for r in __import__("profile").load_version("demo", "9.3.0")["requirements"]], kind="refresh")
             st, r = self.post("/api/jobs", {"project": "demo", "version": "9.3.0", "kind": "test", "items": [{"feature": "mp"}]})
             self.assertEqual(st, 200, r)
             jid = r["job"]["id"]

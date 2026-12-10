@@ -19,7 +19,7 @@
         写来源记录 <项目>/config_tables.source.json（项目仓库路径、项目提交、表所在子模块提交、同步时间）。
         --check 只比对、不写；--commit 同步后在配置仓库只提交快照文件（不带别的改动）。项目仓库路径不给时
         依次取设置 project_repos、来源记录、配置仓库 projects.json。见 configsync.py。
-    python3 qa_setup.py stamp-intel <项目> <版本> [需求 …] [--check]
+    python3 qa_setup.py stamp-intel <项目> <版本> [需求 …] [--check]   # 从 git 历史补标老情报的配置表依据
         把当前配置表（测试会读到的那份）的截止提交和内容摘要标注进本版本需求情报和 version.json（basis 字段）；
         建执行测试任务时要求情报标注的配置表与当前一致。--check 只看各需求的标注状态。生成 / 刷新 / 定稿任务收尾时自动标注。
 
@@ -445,10 +445,11 @@ def cmd_stamp_intel(a):
         for x in r["items"]:
             print(f"  {label[x['state']]} {x['feature']}" + (f"：{CS.short_basis(x.get('basis'))}" if x.get("basis") else ""))
         sys.exit(1 if r["blocking"] else 0)
-    st = CS.stamp_basis(a.project, a.version, feats, kind="manual", by="qa_setup")
-    print(f"✓ 已标注 {len(st['stamped'])} 个需求：{'、'.join(st['stamped']) or '无'}")
-    if st["skipped"]:
-        print(f"· 本版本目录里没有情报文件、跳过：{'、'.join(st['skipped'])}")
+    st = CS.backfill(a.project, a.version, feats)
+    print(f"✓ 从 git 历史补标 {len(st['written'])} 个需求：{'、'.join(st['written']) or '无'}")
+    if st["failed"]:
+        print(f"✗ 推断不出（情报文件没提交过 / 有未提交改动 / 当时快照没有来源记录）：{'、'.join(st['failed'])}——"
+              "建「按最新代码刷新情报」任务，收尾时自动按当前配置表标注")
     print("记得在配置仓库提交推送")
 
 
@@ -482,7 +483,7 @@ def main(argv=None):
     sc.add_argument("--all", action="store_true", help="配置仓库里的全部项目")
     sc.add_argument("--check", action="store_true", help="只比对、不写（有差异时退出码 1）")
     sc.add_argument("--commit", action="store_true", help="同步后在配置仓库只提交快照文件")
-    si = sub.add_parser("stamp-intel", help="把当前配置表的截止提交标注进本版本需求情报")
+    si = sub.add_parser("stamp-intel", help="老情报没标注配置表依据时，从 git 历史推断并写进去（不需要人确认）")
     si.add_argument("project")
     si.add_argument("version")
     si.add_argument("feature", nargs="*", help="只标这几个需求（默认版本清单里的全部）")
