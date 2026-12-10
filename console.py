@@ -167,7 +167,7 @@ def call(name, args):
 # ---------------------------------------------------------------- 监控室
 def monitor():
     sessions = R.list_sessions()
-    agents = R.list_agents(60)
+    agents = _dedupe_agents(R.list_agents(60))
     today = time.strftime("%Y%m%d")
     for s in sessions:   # 进行中的会话：最近一次操作 / 最近一次记结论的时间（台账页「AI 正在执行」提示用）
         if s.get("state") == "running" and s.get("out_dir"):
@@ -194,6 +194,18 @@ def monitor():
                       "today": sum(1 for s in sessions if time.strftime("%Y%m%d", time.localtime(s.get("started") or 0)) == today),
                       "agents_alive": sum(1 for a in agents if a.get("alive")),
                       "ledger_sig": R.ledger_sig()}}
+
+
+def _dedupe_agents(agents):
+    """同一进程（host + pid）重复登记的客户端只留最新一条（控制台自己每次重连都会登记一次）。"""
+    out, seen = [], set()
+    for a in agents:
+        k = (a.get("host"), a.get("pid"), a.get("name")) if a.get("pid") else ("key", a.get("key"))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(a)
+    return out
 
 
 def session_detail(sid, since_events=0, since_flow=0):
@@ -328,8 +340,14 @@ def _coverage(project, version=None, platform=None, rows=None):
                 and (not platform or (r.get("platform") or "").lower() == platform)):
             cov.setdefault(r.get("id"), []).append({"t": r.get("t"), "verdict": r.get("verdict"), "feature": r.get("feature"),
                                                      "app_version": r.get("app_version"), "platform": r.get("platform"),
-                                                     "uid": r.get("uid"), "session_id": r.get("session_id")})
+                                                     "uid": r.get("uid"), "session_id": r.get("session_id"),
+                                                     "human": bool(r.get("retest"))})
     return cov
+
+
+def is_tested(last):
+    """统一的「已测」口径（版本页 / 功能库 / 需求卡共用）：有结论，且不是 AI 没测的「跳过」（人工接手过的跳过算已测）。"""
+    return bool(last) and (last.get("verdict") != "skip" or bool(last.get("human")))
 
 
 def _tp_cov(tp_id, feature, cov):
@@ -352,11 +370,14 @@ def intel_project(project):
             feats.append({"name": f["name"], "error": str(e)})
             continue
         tps = b.get("test_points") or []
-        tested = {"total": len(tps), "tested": 0, "last": {}}
+        tested = {"total": len(tps), "tested": 0, "skipped": 0, "last": {}}
         for tp in tps:
             c = _tp_cov(tp.get("id"), b["name"], cov)
             if c["last"]:
-                tested["tested"] += 1
+                if is_tested(c["last"]):
+                    tested["tested"] += 1
+                else:
+                    tested["skipped"] += 1
                 v = c["last"]["verdict"]
                 tested["last"][v] = tested["last"].get(v, 0) + 1
         fields = b.get("fields") or {}
@@ -373,13 +394,14 @@ def intel_project(project):
                       "inconsistency_counts": b.get("inconsistency_counts") or {}, "tp_basis": b.get("test_point_basis") or {},
                       "coverage": tested, "probes": len(b.get("probes") or {}), "config_warnings": b.get("config_warnings") or [],
                       "path": b.get("path")})
-    tot = {"features": len([f for f in feats if not f.get("is_map")]), "test_points": 0, "tested": 0, "basis": {}, "last": {},
+    tot = {"features": len([f for f in feats if not f.get("is_map")]), "test_points": 0, "tested": 0, "skipped": 0, "basis": {}, "last": {},
            "fields_confirmed": 0, "fields_config": 0, "fields_unconfirmed": 0}
     for f in feats:
         if f.get("error"):
             continue
         tot["test_points"] += f["coverage"]["total"]
         tot["tested"] += f["coverage"]["tested"]
+        tot["skipped"] += f["coverage"].get("skipped", 0)
         tot["fields_confirmed"] += f["confirmed"]
         tot["fields_config"] += f["config"]
         tot["fields_unconfirmed"] += f["unconfirmed"]
@@ -597,14 +619,14 @@ def version_detail(project, version, platform=None):
     ledger_rows = R.ledger()
     cov = _coverage(project, version, platform, ledger_rows)   # 选了平台：进度、最近结论只算该平台
     pcov = {p: _coverage(project, version, p, ledger_rows) for p in J.PLATFORMS}   # 分平台进度（版本页并排显示）
-    pstat = {p: {"tested": 0, "last": {}} for p in J.PLATFORMS}
+    pstat = {p: {"tested": 0, "skipped": 0, "last": {}} for p in J.PLATFORMS}
     import configsync as CS
     try:
         fp = CS.tables_fingerprint(project)
         cb = {x["feature"]: x for x in CS.basis_check(project, version, [r["name"] for r in m["requirements"]], fp)["items"]}
     except Exception as e:  # noqa: BLE001
         fp, cb = {"error": str(e)}, {}
-    reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "last": {}, "basis": {}, "pending": 0,
+    reqs, tot = [], {"requirements": len(m["requirements"]), "test_points": 0, "tested": 0, "skipped": 0, "last": {}, "basis": {}, "pending": 0,
                      "inconsistencies": 0, "inconsistency_kinds": {}, "missing": 0, "observed": 0,
                      "manual": 0, "pending_points": 0, "dryrun": {"ok": 0, "failed": 0}}
     avail = CAP.available(P.load(project))   # 设备还没定：按 adb 连接算能力
@@ -631,7 +653,7 @@ def version_detail(project, version, platform=None):
                 pl = _tp_cov(tp.get("id"), b["name"], pcov[p])["last"]
                 by_p[p] = pl
                 if pl:
-                    pstat[p]["tested"] += 1
+                    pstat[p]["tested" if is_tested(pl) else "skipped"] += 1
                     pstat[p]["last"][pl["verdict"]] = pstat[p]["last"].get(pl["verdict"], 0) + 1
             un = CAP.unmet(tp.get("needs"), avail)
             po = J._pending_on(tp, b) if tp.get("basis") == "explore" else None
@@ -650,7 +672,7 @@ def version_detail(project, version, platform=None):
             tot["test_points"] += 1
             tot["basis"][tp.get("basis")] = tot["basis"].get(tp.get("basis"), 0) + 1
             if c["last"]:
-                tot["tested"] += 1
+                tot["tested" if is_tested(c["last"]) else "skipped"] += 1
                 v = c["last"]["verdict"]
                 tot["last"][v] = tot["last"].get(v, 0) + 1
         pend = list(b.get("unconfirmed") or [])   # 只算期望类字段
@@ -708,6 +730,37 @@ def version_stamp(project, version, features):
     return {"stamped": st["stamped"], "basis": st["basis"], "mismatch_left": bad}
 
 
+def version_set_status(project, version, status):
+    """版本页直接改测试状态：只改 version.json 的 status，其余原样保留；标「测试完成」同样要求测试全部闭环。"""
+    _need(project, "项目名"); _need(version, "版本号")
+    if status not in P.VERSION_STATUS:
+        raise ApiError(f"状态只能是 {list(P.VERSION_STATUS)}")
+    try:
+        cur = P.load_version(project, version)
+    except FileNotFoundError:
+        raise ApiError("没有这个版本", 404)
+    if status == "tested":
+        _check_tested(project, version)
+    obj = P._read_json(cur["path"])
+    obj["status"] = status
+    obj["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    bak = _backup(cur["path"])
+    tmp = _write_text(cur["path"], json.dumps(obj, ensure_ascii=False, indent=2))
+    os.replace(tmp, cur["path"])
+    return {"saved": cur["path"], "backup": bak, "status": status}
+
+
+def _check_tested(project, version):
+    J.settle(project)
+    op = J.version_open(project, version)
+    if op:
+        lines = []
+        for o in op[:8]:
+            lines.append(f"{o['title']}（{o['status']}" + (f"，{len(o['loose'])} 项没闭环：" + "、".join(
+                (x.get("jira") or x.get("id") or x.get("title") or "") + "·" + x["status_name"] for x in o["loose"][:5]) if o["loose"] else "") + "）")
+        raise ApiError("还有测试没闭环，不能标「测试完成」：" + "；".join(lines) + "。问题要回归通过关闭，或在台账标「不是问题 / 重复」", 409)
+
+
 def version_save(project, version, data, create=False):
     _need(project, "项目名")
     try:
@@ -719,14 +772,7 @@ def version_save(project, version, data, create=False):
     if data.get("status") and data["status"] not in P.VERSION_STATUS:
         raise ApiError(f"状态只能是 {list(P.VERSION_STATUS)}")
     if data.get("status") == "tested":   # 还有测试没跑完 / 问题没回归闭环，版本不能标「测试完成」
-        J.settle(project)
-        op = J.version_open(project, version)
-        if op:
-            lines = []
-            for o in op[:8]:
-                lines.append(f"{o['title']}（{o['status']}" + (f"，{len(o['loose'])} 项没闭环：" + "、".join(
-                    (x.get("jira") or x.get("id") or x.get("title") or "") + "·" + x["status_name"] for x in o["loose"][:5]) if o["loose"] else "") + "）")
-            raise ApiError("还有测试没闭环，不能标「测试完成」：" + "；".join(lines) + "。问题要回归通过关闭，或在台账标「不是问题 / 重复」", 409)
+        _check_tested(project, version)
     reqs = []
     for r in data.get("requirements") or []:
         r = {"name": r} if isinstance(r, str) else {k: v for k, v in dict(r).items() if k in ("name", "title", "jira", "owner", "note", "doc")}
@@ -783,10 +829,16 @@ def _job_sessions(j, sessions=None, rows=None):
 
 def _job_brief(j, rows=None, sessions=None):
     pg = J.progress(j, (rows or {}).get(j["id"], []) if rows is not None else None)
+    linked = J.sessions_of(j, sessions, (rows or {}).get(j["id"], [])) if sessions is not None else None
+    irr = []   # 执行这个任务的会话里撤销不了的写操作（测试号状态被改了，要披露）
+    for m in linked or []:
+        for x in (m.get("close") or {}).get("irreversible") or m.get("irreversible") or []:
+            if x not in irr:
+                irr.append(x)
     return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
                                      "claimed", "finished", "summary", "runner", "parent_job")},
             "items": len(j["items"]), "features": sorted({x.get("feature") for x in j["items"] if x.get("feature")}), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
-            **({"sessions": [m["session_id"] for m in J.sessions_of(j, sessions, (rows or {}).get(j["id"], []))]} if sessions is not None else {})}
+            **({"sessions": [m["session_id"] for m in linked], "irreversible": irr[:50]} if linked is not None else {})}
 
 
 def jobs_list(q):
@@ -1057,6 +1109,13 @@ def _w(fn, *a, **kw):
         raise ApiError(str(e))
 
 
+def close_interrupted(sid, by):
+    try:
+        return R.close_interrupted(sid, by)
+    except ValueError as e:
+        raise ApiError(str(e))
+
+
 def wifi_disconnect(addr, force=False):
     """断开前看占用：有会话正在用这台设备时拒绝（除非 force），免得把 AI 正在跑的测试掐断。"""
     info = S.lease_info(addr)
@@ -1188,6 +1247,7 @@ POST_ROUTES = {
     "/api/mcp/write": _post_write_mcp,
     "/api/repos/pull": _post_pull,
     "/api/lease/release": lambda b: lease_release(b.get("serial") or ""),
+    "/api/version/status": lambda b: version_set_status(b.get("project"), b.get("version"), b.get("status")),
     "/api/version": lambda b: version_save(b.get("project"), b.get("version"), b.get("data") or {}, bool(b.get("create"))),
     "/api/jobs": job_create,
     "/api/version/merge": merge_apply,
@@ -1204,6 +1264,7 @@ POST_ROUTES = {
     "/api/confirm/inherit": lambda b: _cf(CF.inherit, b.get("project"), b.get("version"), b.get("names") or None, False),
     "/api/regress": regress_create,
     "/api/job/launch": lambda b: {"job": _job_brief(_jw(J.launch, _need(b.get("id"), "任务 id")))},
+    "/api/session/close_interrupted": lambda b: close_interrupted(_need(b.get("id"), "会话 id"), b.get("by") or "控制台"),
     "/api/job/cancel": lambda b: {"job": _job_brief(_jw(J.cancel, _need(b.get("id"), "任务 id")))},
     "/api/wifi/pair": lambda b: _w(W.pair, b.get("addr"), b.get("code")),
     "/api/wifi/connect": lambda b: _w(W.connect, b.get("addr")),

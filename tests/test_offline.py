@@ -729,6 +729,26 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertEqual(len(a["resolved"]), 2)
         self.assertEqual({x["key"] for x in a["confirmed"]}, {"rules", "open_condition"})
 
+    def test_version_set_status(self):
+        """版本页直接改测试状态：只改 status，别的字段（含未知字段）原样保留；非法状态拒绝。"""
+        import console as C
+        vd = os.path.join(self.dir, "features", "demo", "versions", "5.5.0")
+        os.makedirs(vd, exist_ok=True)
+        with open(os.path.join(vd, "version.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "5.5.0", "status": "testing", "title": "标题", "extra": {"k": 1},
+                       "requirements": [{"name": "x_a", "custom": "保留"}]}, f, ensure_ascii=False)
+        C.version_set_status("demo", "5.5.0", "developing")
+        with open(os.path.join(vd, "version.json"), encoding="utf-8") as f:
+            v = json.load(f)
+        self.assertEqual(v["status"], "developing")
+        self.assertEqual(v["extra"], {"k": 1})
+        self.assertEqual(v["requirements"][0]["custom"], "保留")
+        with self.assertRaises(C.ApiError):
+            C.version_set_status("demo", "5.5.0", "nope")
+        C.version_set_status("demo", "5.5.0", "tested")   # 没有测试任务：没有没闭环的，可以标测试完成
+        with open(os.path.join(vd, "version.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["status"], "tested")
+
     def test_impl_basis_review_and_accept_impl(self):
         """以实现为准：impl 字段 / 用例不进待确认；标了 review 的进，按 owner 分给策划 / 程序；「以实现为准」结案。"""
         import profile as P
@@ -861,7 +881,7 @@ class TestFeatureBrief(unittest.TestCase):
         self.assertEqual([x["type"] for x in d["requirements"][0]["items"]], ["field"])      # 只剩字段 rules
         self.assertEqual({c["key"] for c in d["requirements"][0]["confirmed"] if c.get("type") == "point"}, {"p1", "p6"})
         md = RP.markdown("demo", "6.6.0")["markdown"]
-        self.assertIn("## 待补测", md)
+        self.assertRegex(md, r"## [一二三四五六七八九十]+、待补测")
         self.assertIn("300 秒边界没测", md)
 
     def test_brief_report(self):
@@ -2627,7 +2647,7 @@ class TestControlRoom(unittest.TestCase):
             # 父任务的测试报告带上回归结论：概览分首轮 / 回归后，问题清单按回归后的结论，另列回归记录
             st, rep = self.get(f"/api/report?project=demo&job={jid}")
             self.assertEqual((rep["problems"], rep["counts"].get("pass")), (0, 1))
-            self.assertIn("| 首轮 |", rep["markdown"]); self.assertIn("## 回归记录", rep["markdown"])
+            self.assertIn("| 首轮 |", rep["markdown"]); self.assertRegex(rep["markdown"], r"## [一二三四五六七八九十]+、回归记录")
             self.assertIn("| ❌ 失败 | ✅ 通过 | FAKE-1 | 回归通过已关闭 |", rep["markdown"])
             # Jira 上直接关闭（没经过我们回归）：同步成「Jira 已关闭」，算闭环
             self.post("/api/ledger/issue", {"uid": uid, "status": "filed"})
@@ -3005,6 +3025,43 @@ class TestToolUpdate(unittest.TestCase):
         self.assertIn("本地改动", r["reason"])
         self.assertFalse(U.apply(include_repos=False)["ok"])
         self.assertEqual(U.version(), "0.1.0")
+
+
+
+class TestConsoleTidy(unittest.TestCase):
+    """控制台整合：已测口径、客户端去重、异常中断会话收尾。"""
+
+    def test_is_tested(self):
+        import console as C
+        self.assertFalse(C.is_tested(None))
+        self.assertTrue(C.is_tested({"verdict": "pass"}))
+        self.assertFalse(C.is_tested({"verdict": "skip"}))              # AI 没测不算已测
+        self.assertTrue(C.is_tested({"verdict": "skip", "human": True}))  # 人工接手过算已测
+
+    def test_dedupe_agents(self):
+        import console as C
+        a = [{"key": "3", "host": "h", "pid": 1, "name": "控制台"}, {"key": "2", "host": "h", "pid": 1, "name": "控制台"},
+             {"key": "1", "host": "h", "pid": 2, "name": "控制台"}, {"key": "0"}]
+        self.assertEqual([x["key"] for x in C._dedupe_agents(a)], ["3", "1", "0"])
+
+    def test_close_interrupted(self):
+        import record as R
+        d = os.path.join(R.out_root(), "demo", "20261210-000000_s-intr001")
+        os.makedirs(d, exist_ok=True)
+        R.write_json(os.path.join(d, "session.json"), {"session_id": "s-intr001", "project": "demo", "status": "open",
+                                                       "pid": os.getpid(), "host": R.HOST, "pending_undo": ["时间偏移"]})
+        with self.assertRaises(ValueError):   # 进程还活着：不能标结束
+            R.close_interrupted("s-intr001")
+        dead = subprocess.Popen([sys.executable, "-c", "pass"]); dead.wait()
+        m = R.read_json(os.path.join(d, "session.json")); m["pid"] = dead.pid
+        R.write_json(os.path.join(d, "session.json"), m)
+        out = R.close_interrupted("s-intr001", "单测")
+        self.assertEqual(out["pending_undo"], ["时间偏移"])
+        m = R.read_json(os.path.join(d, "session.json"))
+        self.assertEqual(m["status"], "closed")
+        self.assertTrue(m["close"]["interrupted"])
+        with self.assertRaises(ValueError):   # 已结束的不能再标
+            R.close_interrupted("s-intr001")
 
 
 if __name__ == "__main__":

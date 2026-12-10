@@ -4,6 +4,7 @@
 同一测试用例取范围内最新一次结论；没测的用例列为「未覆盖」；需求情报里待确认、不一致的条目原样列出交策划。
 """
 import os
+import re
 import sys
 import time
 
@@ -253,5 +254,13 @@ def markdown(project, version=None, feature=None, tp=None, job_id=None, rows=Non
     if sessions:
         L += ["## 六、测试会话", ""] + [f"- `{s}`（控制台 → 监控室 → 会话回放）" for s in sessions[:50]] + [""]
     L += ["---", "", "| 确认人 | 角色 | 确认时间 | 备注 |", "|---|---|---|---|", "| | QA | | |", "| | 策划 | | |", "| | 程序 | | |", ""]
+    _NUM = "一二三四五六七八九十"
+    k = 0
+    for i, line in enumerate(L):   # 章节按实际出现的顺序重新编号（待补测 / 人工清单 / 回归记录是按需出现的）
+        if line.startswith("## "):
+            k += 1
+            L[i] = "## " + (_NUM[k - 1] if k <= len(_NUM) else str(k)) + "、" + re.sub(r"^[一二三四五六七八九十]+、", "", line[3:])
     return {"markdown": "\n".join(L), "counts": c, "pass_rate": rate, "covered": len(latest), "expected": len(d["expected"]),
-            "uncovered": len(d["uncovered"]), "problems": len(probs), "scope": scope}
+            "uncovered": len(d["uncovered"]), "problems": len(probs), "scope": scope,
+            "skipped_open": sum(1 for r in latest if r.get("verdict") == "skip" and not r.get("retest")),   # AI 没测、还没人工接手
+            "partial_open": len(open_unc), "regressed": bool(d["regressed"]), "manual": len(manual), "sessions": len(sessions)}

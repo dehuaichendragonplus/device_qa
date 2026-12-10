@@ -142,6 +142,24 @@ def session_closed(s, result):
                  close={k: result.get(k) for k in ("restored", "failed", "irreversible", "pending_undo")})
 
 
+def close_interrupted(sid, by=""):
+    """控制台「标为已结束」：执行会话的 AI 进程已退出（异常中断），把会话收尾为已结束。
+    没撤销的改动（pending_undo）原样记进 close，设备状态要人核对；只处理确实中断的会话，进行中的不动。"""
+    d = find_session_dir(sid)
+    if not d:
+        raise ValueError(f"没有这个会话：{sid}")
+    meta = read_json(os.path.join(d, "session.json")) or {}
+    if meta.get("status") != "open":
+        raise ValueError("会话已经结束了")
+    if _alive(meta.get("pid"), meta.get("host")) is not False:
+        raise ValueError("执行会话的进程还在（或在别的机器上），不能标为已结束")
+    meta.update(status="closed", closed_at=time.time(),
+                close={"interrupted": True, "by": by, "restored": [], "failed": [],
+                       "irreversible": list(meta.get("irreversible") or []), "pending_undo": list(meta.get("pending_undo") or [])})
+    write_json(os.path.join(d, "session.json"), meta)
+    return {"session_id": sid, "pending_undo": meta["close"]["pending_undo"]}
+
+
 def session_event(s, ev):
     append(os.path.join(s.out_dir, "events.jsonl"), ev)
 
