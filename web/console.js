@@ -314,7 +314,7 @@ function flowCell(v, tag){
   return t.length <= 300 ? esc(t) : `<details data-fi="${esc(tag)}"><summary style="cursor:pointer;list-style:none">${esc(t.slice(0, 300))}… <a>展开全部（${t.length} 字符）</a></summary>${esc(t)}</details>`;
 }
 // 用例只测了一部分：qa_record 的 uncovered 写了没测到的内容
-const manualPill = list => (list || []).length ? ` <span class="pill gray" style="font-size:11px" title="这条用例需要当前没有的测试能力，开测前就转人工，AI 不执行；补上能力（项目配置 capabilities）后可以自动测">转人工：${esc(list.join("、"))}</span>` : "";
+const manualPill = list => (list || []).length ? ` <span class="pill gray" style="font-size:11px;white-space:normal;border-radius:8px;max-width:100%" title="这条用例需要当前没有的测试能力，开测前就转人工，AI 不执行；补上能力（项目配置 capabilities）后可以自动测">转人工：${esc(list.join("、"))}</span>` : "";
 const uncoveredHtml = r => r.uncovered ? `<div class="wrapcell" style="margin-top:4px"><span class="pill warn" style="font-size:11px" title="这条结论只代表测到的部分；没测到的部分自动化工具和桥做不到，要人工补测">待补测</span> <span class="hint">${esc(r.uncovered)}${(r.uncovered_needs || []).length ? `（缺：${esc(r.uncovered_needs.join("、"))}）` : ""}</span></div>` : "";
 function latestResults(rows){ const m = new Map(); rows.forEach(r => m.set(r.id || r.title, r)); return [...m.values()].reverse(); }
 function renderSessionTab(){
