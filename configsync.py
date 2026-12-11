@@ -480,6 +480,24 @@ def _intel_commit(path):
     return (top, c) if c else (None, None)
 
 
+def _epoch(ts):
+    try:
+        import datetime
+        return datetime.datetime.strptime(str(ts).strip(), "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _committed_after(path, stamped_at):
+    """情报文件最后一次提交晚于标注时间（标注之后情报又被改写并提交过，标注已过时）。"""
+    top, c = _intel_commit(path)
+    st = _epoch(stamped_at)
+    if not c or st is None:
+        return False
+    ct = _git(top, "log", "-1", "--format=%ct", c)
+    return bool(ct) and int(ct) > st
+
+
 def infer_basis(project, path, prof=None):
     """老情报没标注时，从 git 历史推断它是按哪版配置表写的：取情报文件最后一次提交 C，
     - 配置仓库（快照）：C 时刻的来源记录 config_tables.source.json 就是当时 config_table 读到的那份快照；
@@ -548,6 +566,10 @@ def basis_check(project, version, features, fp=None):
             b = None
         if not isinstance(b, dict) or not (b.get("config_commit") or b.get("content_sha1")):
             b = infer_basis(project, p) or b       # 老情报没标注：从 git 历史推断，不用人确认
+        elif _committed_after(p, b.get("stamped_at")):   # 标注后情报又提交过（如不走控制台任务直接刷新）：以最后一次提交时的配置表为准
+            nb = infer_basis(project, p)
+            if nb and nb.get("config_commit") and nb.get("config_commit") != b.get("config_commit"):
+                b = nb
         e = {"feature": f, "state": basis_state(b, fp)}
         if isinstance(b, dict):
             e["basis"] = b

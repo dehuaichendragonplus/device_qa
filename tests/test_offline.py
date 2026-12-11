@@ -1292,6 +1292,15 @@ class TestConfigSnapshot(unittest.TestCase):
         self.assertEqual(CS.basis_state({"config_commit": fp["config_commit"], "content_sha1": "x", "tables_dirty": 2}, fp), "mismatch")
         self.assertEqual(CS.basis_state({"config_commit": fp["config_commit"], "content_sha1": fp["content_sha1"], "tables_dirty": 2}, fp), "ok")
         self.assertEqual(CS.basis_state({"content_sha1": "x"}, fp), "mismatch")          # 缺提交：退回比内容
+        # 标注过旧表，之后不走控制台任务、直接按新表改写情报并提交 → 以最后一次提交时的快照为准，不卡
+        with open(os.path.join(vd, "f.json"), encoding="utf-8") as fh:
+            obj = json.load(fh)
+        obj["basis"]["stamped_at"] = "2000-01-01 00:00:00 +0000"
+        obj["title"] = "F2"
+        self.write(os.path.join(vd, "f.json"), obj)
+        self.git(self.repo, "add", "-A"); self.git(self.repo, "commit", "-q", "-m", "refresh")
+        it = CS.basis_check("snap", "1.0.0", ["f"])["items"][0]
+        self.assertEqual((it["state"], it["basis"]["config_commit"]), ("ok", fp["config_commit"]), it)
 
     def test_brief_report_auto_syncs(self):
         import brief_report as BR
