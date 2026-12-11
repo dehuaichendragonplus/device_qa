@@ -1744,12 +1744,12 @@ function vtReqCard(q){
         <span class="menu-wrap"><button onclick="vtReqMore(this, ${jsq(q.name)}, ${jsq(q.title || q.name)}, ${jsq(q.brief)})" title="更多操作">⋯</button></span>
       </div>
     </div>
-    ${open ? `<table style="margin-top:8px"><tr><th style="width:28px"></th><th>用例</th><th>依据</th>${VT.platform ? `<th>最近结论（本版本 · ${PLAT[VT.platform]}）</th>` : Object.values(PLAT).map(n => `<th>${n}（本版本）</th>`).join("")}</tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
+    ${open ? `<div class="tblscroll" style="margin-top:8px"><table><tr><th style="width:28px"></th><th>用例</th><th>依据</th>${VT.platform ? `<th>最近结论（本版本 · ${PLAT[VT.platform]}）</th>` : Object.values(PLAT).map(n => `<th>${n}（本版本）</th>`).join("")}</tr>${tps.map(t => { const k = vtKey(q.name, t.id), [bn, bc] = BASIS[t.basis] || [t.basis, "#999"];
       const cell = l => l ? `${vpill(l.verdict)} <span class="hint">${fmtT(l.t)}</span>` : '<span class="hint">未测</span>';
       return `<tr><td><input type="checkbox" ${VT.sel.has(k) ? "checked" : ""} onchange="vtSel(${jsq(q.name)}, ${jsq(t.id)}, this.checked)"></td>
         <td><b>${esc(t.title || t.id)}</b><div class="subid">${esc(t.id)}</div>${manualPill(t.manual)}${t.pending_on ? ` <span class="pill gray" style="font-size:11px" title="期望挂在待确认项「${esc(t.pending_on.key || t.pending_on.item)}」上，先记观察，答复后自动升级">待定</span>` : ""}${t.dryrun ? (t.dryrun.manual && !t.dryrun.ok ? ` <span class="pill gray" style="font-size:11px" title="${esc(`${t.dryrun.at || ""} 缺测试能力，按当时的连接方式转人工，没走（不算走不通）；换 USB 连接或补上能力后可以再测`)}">校准 转人工</span>`
           : ` <span class="pill ${t.dryrun.ok ? "ok" : "warn"}" style="font-size:11px" title="${esc(`${t.dryrun.at || ""} 校准${t.dryrun.ok ? "走通" : "走不通"}${(t.dryrun.issues || []).length ? "：" + t.dryrun.issues.join("；") : ""}`)}">${t.dryrun.ok ? "校准 ✓" : "校准 ✗"}</span>`) : ""}</td><td><span class="vp"><i style="background:${bc}"></i>${esc(bn)}</span></td>
-        ${VT.platform ? `<td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td>` : Object.keys(PLAT).map(p => `<td>${cell((t.last_by_platform || {})[p])}</td>`).join("")}</tr>`; }).join("")}</table>` : ""}</div>`;
+        ${VT.platform ? `<td>${t.last ? `${vpill(t.last.verdict)} <span class="hint">${fmtT(t.last.t)} · 共 ${t.runs} 次</span>` : '<span class="hint">未测</span>'}</td>` : Object.keys(PLAT).map(p => `<td>${cell((t.last_by_platform || {})[p])}</td>`).join("")}</tr>`; }).join("")}</table></div>` : ""}</div>`;
 }
 // 版本级推进条：把各需求流水线当前卡在哪一步汇总起来，AI 能做的（生成情报 / 定稿）一键全部推进，要人做的（确认 / 闭环）给入口
 function vtSteps(d){
