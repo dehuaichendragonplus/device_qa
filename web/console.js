@@ -250,6 +250,7 @@ async function pollSession(first){
   const grew = r.events.length || first || r.results.length !== SV.results.length;
   SV.ev.push(...r.events); SV.flow.push(...r.flow); SV.next = r.events_next; SV.fnext = r.flow_next;
   SV.meta = r.meta; SV.results = r.results; SV.images = r.images;
+  if(first && r.meta.shared) SV.tab = "results";   // 同事的会话没有时间线
   if(first) renderSessionShell();
   renderSessionHead();
   if(grew) renderSessionTab();
@@ -274,7 +275,7 @@ function renderSessionHead(){
   const close = m.close;
   const back = (m.jobs || []).map(j => `<a href="#job/${encodeURIComponent(j.id)}">测试任务：${esc(j.title)}</a>`).join(" · ");
   const hasWarn = m.state === "interrupted" || (close?.failed || []).length || (close?.irreversible || []).length;
-  $("#svHead").innerHTML = `${back ? `<div class="row" style="margin:0 0 6px">${back}</div>` : ""}
+  $("#svHead").innerHTML = `${m.shared ? `<div class="hint" style="margin:0 0 8px">${esc(m.tester || "同事")} 在 ${esc(m.machine || "别的机器")} 上测的，从数据仓库同步过来：只有结论和问题截图，没有操作时间线。</div>` : ""}${back ? `<div class="row" style="margin:0 0 6px">${back}</div>` : ""}
     <div class="row" style="margin:0;gap:10px">
       <span class="pill ${k}">${m.state === "running" ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${lab}</span>
       <b style="font-size:15.5px">${esc(m.project)} · ${esc(m.model || m.serial || "")}</b>
@@ -368,6 +369,7 @@ function showLedger(){
       <h1>测试台账</h1>
       <span class="hint" id="lgScope"></span>
       <span class="sp"></span>
+      <span id="lgData"></span>
       <a id="lgCsv" class="pill" href="#" download>导出 CSV</a>
     </div>
     <div class="card" style="margin-bottom:14px;padding:12px 16px">
@@ -377,6 +379,7 @@ function showLedger(){
         <select id="lgVerdict"><option value="">全部结论</option><option value="fail,mismatch,blocked">有问题（失败 / 不一致 / 受阻）</option><option value="fail,mismatch,blocked,skip">没闭环（有问题 + AI 没测）</option>${VORDER.map(v => `<option value="${v}">${VERD[v][0]}</option>`).join("")}</select>
         <select id="lgIssue"><option value="">全部处理状态</option>${Object.entries(ISSUE).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join("")}</select>
         <select id="lgVersion"><option value="">全部包版本</option></select>
+        <select id="lgTester" title="测试人"><option value="">全部测试人</option></select>
         <input type="text" id="lgModel" placeholder="机型" style="width:100px">
         <input type="date" id="lgSince" title="开始日期"><input type="date" id="lgUntil" title="结束日期">
         <input type="text" id="lgText" class="grow" placeholder="搜索标题、期望、实际、备注、Jira（回车搜索）">
@@ -400,7 +403,11 @@ function showLedger(){
   $$("#v-ledger select, #v-ledger input[type=date]").forEach(x => x.addEventListener("change", ledgerApply));
   $("#lgText").addEventListener("keydown", e => { if(e.key === "Enter") ledgerApply(); });
   $("#lgModel").addEventListener("keydown", e => { if(e.key === "Enter") ledgerApply(); });
-  loadLedger();
+  loadLedger(); ledgerSync();
+}
+async function ledgerSync(){
+  const r = await GET("/api/data", {quiet: true}), el = $("#lgData"); if(!el) return;
+  el.innerHTML = r.ok && r.configured ? `<a href="#settings/data" title="${esc(r.last_error || (r.last_ok ? "上次同步 " + fmtT(r.last_ok) : ""))}">${dataPill(r)}</a>${r.ready ? ` <button class="link" id="lgSync" onclick="dataSync()">立即同步</button>` : ""}` : "";
 }
 // 台账页顶部：AI 正在执行的任务 / 会话、最近操作和最近记结论的时间（结论记下之前台账不会有新行，免得以为没刷新）
 const hm = t => t ? new Date(t * 1000).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—";
@@ -418,13 +425,13 @@ function renderLedgerLive(){
 function ledgerFill(){
   const f = LG.f;
   $("#lgProject").value = f.project || ""; $("#lgFeature").value = f.feature || ""; $("#lgVerdict").value = f.verdict || "";
-  $("#lgIssue").value = f.issue || ""; $("#lgVersion").value = f.version || ""; $("#lgModel").value = f.model || "";
+  $("#lgIssue").value = f.issue || ""; $("#lgVersion").value = f.version || ""; $("#lgTester").value = f.tester || ""; $("#lgModel").value = f.model || "";
   $("#lgSince").value = f.since || ""; $("#lgUntil").value = f.until || ""; $("#lgText").value = f.text || "";
 }
 function ledgerApply(){
   const keep = Object.fromEntries(["session", "job", "test_version"].filter(k => LG.f[k]).map(k => [k, LG.f[k]]));
   LG.f = {...keep, project: $("#lgProject").value, feature: $("#lgFeature").value, verdict: $("#lgVerdict").value, issue: $("#lgIssue").value,
-          version: $("#lgVersion").value, model: $("#lgModel").value.trim(), since: $("#lgSince").value, until: $("#lgUntil").value, text: $("#lgText").value.trim()};
+          version: $("#lgVersion").value, tester: $("#lgTester").value, model: $("#lgModel").value.trim(), since: $("#lgSince").value, until: $("#lgUntil").value, text: $("#lgText").value.trim()};
   loadLedger();
 }
 const lgQuery = () => new URLSearchParams(Object.entries(LG.f).filter(([, v]) => v)).toString();
@@ -435,11 +442,11 @@ async function loadLedger(){
   const q = lgQuery();
   const r = await GET("/api/ledger?" + q); if(!r.ok) return; LG.data = r; LG.sig = MONDATA?.stats?.ledger_sig;
   const fill = (id, items, all) => { const el = $(id), keep = el.value; el.innerHTML = `<option value="">${all}</option>` + items.map(x => `<option>${esc(x)}</option>`).join(""); el.value = keep; };
-  fill("#lgProject", r.facets.project, "全部项目"); fill("#lgFeature", r.facets.feature, "全部功能"); fill("#lgVersion", r.facets.version, "全部包版本");
+  fill("#lgProject", r.facets.project, "全部项目"); fill("#lgFeature", r.facets.feature, "全部功能"); fill("#lgVersion", r.facets.version, "全部包版本"); fill("#lgTester", r.facets.tester, "全部测试人");
   ledgerFill();
   $("#lgCsv").href = "/api/ledger.csv?" + q;
   const chips = Object.entries(LG.f).filter(([, v]) => v);
-  const fNames = {project:"项目",feature:"功能",verdict:"结论",issue:"处理状态",version:"包版本",model:"机型",since:"从",until:"到",text:"搜索",session:"会话",job:"测试任务",test_version:"测试版本"};
+  const fNames = {project:"项目",feature:"功能",verdict:"结论",issue:"处理状态",version:"包版本",model:"机型",since:"从",until:"到",text:"搜索",session:"会话",job:"测试任务",test_version:"测试版本",tester:"测试人"};
   $("#lgScope").innerHTML = (chips.length ? chips.map(([k, v]) => `<span class="chip-x">${esc(fNames[k] || k)}：${esc(k === "verdict" ? v.split(",").map(x => VERD[x]?.[0] || x).join("/") : k === "issue" ? (ISSUE[v]?.[0] || v) : v)}<button type="button" title="移除此筛选" onclick="lgRemoveFilter(${jsq(k)})">×</button></span>`).join(" ") + " · " : "") + `共 ${r.total} 条，筛出 ${r.count} 条`;
   renderLedgerStats(); renderLedgerTable(); renderLedgerLive();
 }
@@ -470,9 +477,9 @@ function renderLedgerRight(){
         <span style="width:110px">${ipill(k)}</span><span style="flex:1"><span style="display:block;height:8px;border-radius:999px;background:var(--muted);opacity:.55;width:${iss[k] / itot * 100}%"></span></span><b style="width:40px;text-align:right">${iss[k]}</b></div>`).join("")}</div>`
       : `<div class="empty">没有需要处理的问题</div>`;
   } else {
-    const DIMS = {project:"项目", feature:"功能", app_version:"包版本", model:"机型", agent:"执行者"};
+    const DIMS = {project:"项目", feature:"功能", app_version:"包版本", model:"机型", agent:"执行者", tester:"测试人"};
     const g = st.dims[LG.dim], items = g?.items || [], max = Math.max(1, ...items.map(x => x.total));
-    const fkey = {project:"project", feature:"feature", app_version:"version", model:"model"}[LG.dim];
+    const fkey = {project:"project", feature:"feature", app_version:"version", model:"model", tester:"tester"}[LG.dim];
     body.innerHTML = `<div class="row" style="margin:0 0 8px"><span class="seg">${Object.entries(DIMS).map(([k, t]) => `<button class="${k === LG.dim ? "on" : ""}" onclick="LG.dim='${k}';renderLedgerRight()">${t}</button>`).join("")}</span><span class="hint">点击行筛选</span></div>
       <div class="hbars" style="max-height:190px;overflow:auto">${items.length ? items.map((x, i) => `<div class="hb" data-i="${i}" ${fkey && x.key !== "（未填）" ? `onclick="LG.f.${fkey}=${jsq(x.key)};ledgerFill();ledgerApply()"` : ""}>
         <span class="n" title="${esc(x.key)}">${esc(x.key)}</span>
@@ -516,7 +523,7 @@ function renderLedgerTable(){
       <td>${esc(r.project)}<div class="hint">${esc(r.feature || "")}</div></td>
       <td><b>${esc(r.title)}</b><div class="subid">${esc(r.id)}</div></td><td>${vpill(r.verdict)}</td>
       <td style="max-width:300px">${r.expected ? `<div class="hint">期望 ${esc(String(r.expected).slice(0, 80))}</div>` : ""}${r.actual ? `<div style="${PROBLEM.includes(r.verdict) ? "font-weight:500" : ""}">实际 ${esc(String(r.actual).slice(0, 80))}</div>` : ""}${r.uncovered ? `<span class="pill warn" style="font-size:11px" title="${esc(r.uncovered)}">待补测</span>` : ""}</td>
-      <td>${esc(r.app_version || "")}<div class="subid">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}</td>
+      <td>${esc(r.app_version || "")}<div class="subid">${esc(r.app_code || "")}</div></td><td>${esc(r.model || r.serial || "")}${r.shared ? `<div class="hint">${esc(r.tester || r.machine || "")}</div>` : ""}</td>
       <td>${r.issue ? ipill(r.issue.status) : ""}${rolePill(r)}${r.issue?.jira ? `<div class="hint">${jiraA(r.issue.jira)}${r.issue.jira_status ? " · " + esc(r.issue.jira_status) : ""}</div>` : ""}</td>
       <td>${historyDots(r.history)}</td></tr>`).join("")}</table>`
     : `<div class="empty">${LG.data.total ? "没有符合条件的记录" : "台账还是空的：AI 在测试中每个测试点调用 qa_record 记下结论后，会自动汇总到这里。"}</div>`;
@@ -539,7 +546,7 @@ function ledgerDetail(i, rows, drawerOpts){
     <div class="kv">${field("项目", r.project)}${field("功能", r.feature)}${field("测试点", r.id)}${field("时间", fmtT(r.t))}
       ${field("期望", r.expected)}${field("实际", r.actual)}${field("待补测", r.uncovered)}${field("依据", r.basis)}${field("备注", r.note)}
       ${field("包版本", [r.app_version, r.app_code].filter(Boolean).join(" / "))}${field("机型", [r.model, r.serial, r.platform].filter(Boolean).join(" · "))}
-      ${field("执行者", r.agent)}${field("测试版本", r.test_version)}${r.job_id ? `<div>测试任务</div><div><a href="#job/${encodeURIComponent(r.job_id)}">${esc(r.job_id)}</a></div>` : ""}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
+      ${field("执行者", r.agent)}${field("测试人", [r.tester, r.machine].filter(Boolean).join(" · "))}${field("测试版本", r.test_version)}${r.job_id ? `<div>测试任务</div><div><a href="#job/${encodeURIComponent(r.job_id)}">${esc(r.job_id)}</a></div>` : ""}${r.revisions > 1 ? field("本会话记录次数", r.revisions + " 次（取最后一次）") : ""}
       <div>会话</div><div><a href="#session/${encodeURIComponent(r.session_id)}">${esc(r.session_id)} → 回放</a></div></div>
     ${(r.steps || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">复现步骤</h3><ol style="margin:0;padding-left:20px">${r.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${(r.evidence || []).length ? `<h3 style="font-size:13px;margin:14px 0 4px">证据</h3>${evidenceHtml(r.evidence)}` : ""}
@@ -577,7 +584,7 @@ async function jiraDraft(uid, role, stackOpts){
   const fromStack = !!stackOpts?.push || DR.stack.length > 0;
   if(!fromStack) DR.next = null;
   const d = await GET(`/api/jira/draft?uid=${encodeURIComponent(uid)}${role ? "&role=" + encodeURIComponent(role) : ""}`); if(!d.ok) return;
-  openDrawer("提 Jira", `${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
+  openDrawer("提 Jira", `${(d.warnings || []).map(w => `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">${esc(w)}</div>`).join("")}${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
     <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><select id="jdRole" onchange="jiraDraft(${jsq(uid)}, this.value)">${Object.entries(ROLE).map(([k, t]) => `<option value="${k}" ${d.role === k ? "selected" : ""}>${t}</option>`).join("")}</select>
       <div>指派给</div><div>${d.assignee ? `<b>${esc(d.assignee)}</b>` : `<span style="color:var(--warn)">${esc(d.missing.join("；"))}</span>`}</div>
       <div>Jira 项目</div><div>${esc(d.jira_project || "—")} · ${esc(d.issue_type)}</div>
@@ -590,7 +597,7 @@ async function jiraDraft(uid, role, stackOpts){
 }
 async function jiraFile(uid){
   const r = await POST("/api/jira/file", {uid, role: $("#jdRole").value, summary: $("#jdSum").value, description: $("#jdDesc").value}); if(!r.ok) return;
-  toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，上传 ${r.attachments.length} 个附件（含修复数据包）` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
+  toast(`已提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>${r.attachments.length ? `，上传 ${r.attachments.length} 个附件（含修复数据包）` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}${r.sync_warning ? `<br>${esc(r.sync_warning)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
   closeDrawer(); if(location.hash.startsWith("#ledger")) loadLedger(); else route();
 }
 // 合并提 Jira：预览（标题 / 描述可改；归属由所选问题决定，不能改）→ 提交后每个问题都登记成已提单、指向同一单号
@@ -598,7 +605,7 @@ async function jiraMergeDraft(){
   DR.next = null;
   const uids = [...JC.sel.keys()];
   const d = await POST("/api/jira/merge/draft", {uids}); if(!d.ok) return;
-  openDrawer(`合并提 Jira（${d.items.length} 个问题）`, `${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
+  openDrawer(`合并提 Jira（${d.items.length} 个问题）`, `${(d.warnings || []).map(w => `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">${esc(w)}</div>`).join("")}${d.configured ? "" : `<div class="card" style="border-left:3px solid var(--warn);margin-bottom:10px">项目 ${esc(d.project)} 还没配好 Jira 对接，<a href="#settings/jira" onclick="closeDrawer()">去设置</a>。</div>`}
     <div class="field" style="grid-template-columns:90px 1fr"><div>问题归属</div><div><b>${esc(ROLE[d.role] || d.role)}</b> <span class="hint">只有归属相同的问题才能合并；要改归属请在各问题详情里改</span></div>
       <div>指派给</div><div>${d.assignee ? `<b>${esc(d.assignee)}</b>` : `<span style="color:var(--warn)">${esc(d.missing.join("；"))}</span>`}</div>
       <div>Jira 项目</div><div>${esc(d.jira_project || "—")} · ${esc(d.issue_type)}</div>
@@ -611,7 +618,7 @@ async function jiraMergeDraft(){
 }
 async function jiraMergeFile(uidsJson){
   const r = await POST("/api/jira/merge/file", {uids: JSON.parse(uidsJson), summary: $("#jmSum").value, description: $("#jmDesc").value}); if(!r.ok) return;
-  toast(`已合并提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>（${r.count} 个问题）${r.attachments.length ? `，上传 ${r.attachments.length} 个附件` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
+  toast(`已合并提单 <a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a>（${r.count} 个问题）${r.attachments.length ? `，上传 ${r.attachments.length} 个附件` : ""}${r.attach_error ? `<br>${esc(r.attach_error)}` : ""}${r.sync_warning ? `<br>${esc(r.sync_warning)}` : ""}`, r.attach_error ? "bad" : "ok", 9000);
   JC.sel.clear(); closeDrawer(); route();
 }
 async function jiraSync(project){
@@ -1261,17 +1268,17 @@ async function mRunTool(){
 }
 
 /* ======================================================== 设置 */
-const SETTABS = [["global","全局设置"],["jira","Jira 对接"],["profiles","项目配置"],["features","功能说明书"],["repos","配置仓库"],["mcp","MCP 接入"]];
+const SETTABS = [["global","全局设置"],["jira","Jira 对接"],["profiles","项目配置"],["features","功能说明书"],["repos","配置仓库"],["data","数据同步"],["mcp","MCP 接入"]];
 function showSettings(sub){
   $("#v-settings").innerHTML = `<div class="setgrid"><div class="card sidenav">${SETTABS.map(([k, n]) => `<a href="#settings/${k}" class="${k === sub ? "on" : ""}">${n}</a>`).join("")}
       <div class="hint" style="padding:10px">这里的设置对之后新开的 AI 会话同样生效：AI 的 MCP 进程和控制台读的是同一份配置文件。</div></div><div id="setBody"></div></div>`;
-  ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub] ? ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, mcp: setMcp})[sub]() : setGlobal();
+  ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, data: setData, mcp: setMcp})[sub] ? ({global: setGlobal, jira: setJira, profiles: setProfiles, features: setFeatures, repos: setRepos, data: setData, mcp: setMcp})[sub]() : setGlobal();
 }
 async function setGlobal(){
   const r = await GET("/api/settings"); if(!r.ok) return;
   const SRC = {env:["环境变量","warn"], file:["已保存","ok"], default:["默认值","gray"]};
   $("#setBody").innerHTML = `<div class="card"><h2>全局设置<span class="sp"></span><span class="hint mono">${esc(r.path)}</span></h2>
-    ${r.items.filter(it => !it.key.startsWith("jira_")).map(it => { const v = it.value, dis = it.source === "env" ? "disabled" : "";
+    ${r.items.filter(it => !/^(jira|data)_/.test(it.key)).map(it => { const v = it.value, dis = it.source === "env" ? "disabled" : "";
       let inp;
       if(it.type === "paths") inp = `<textarea rows="3" data-k="${it.key}" ${dis} placeholder="每行一个目录">${esc((v || []).join("\n"))}</textarea>`;
       else if(it.type === "bool") inp = `<label><input type="checkbox" data-k="${it.key}" ${v ? "checked" : ""} ${dis}>开启</label>`;
@@ -1462,6 +1469,60 @@ async function setRepos(){
       ${x.stale ? `<div class="pill warn" style="margin-top:6px">⚠ ${esc(x.stale)}</div>` : ""}<div class="row"><button onclick="pullRepos(${jsq(x.repo)})">拉取更新</button></div></div></div>`).join("") : `<div class="empty">没有配置仓库</div>`}</div>`;
 }
 async function pullRepos(repo){ const r = await POST("/api/repos/pull", repo ? {repo} : {}); if(r.ok){ toast(r.results.map(x => (x.ok ? "✓ " : "✗ ") + esc(base(x.repo)) + "：" + esc(x.message)).join("<br>"), r.results.every(x => x.ok) ? "ok" : "bad", 9000); setRepos(); } }
+// 数据同步：测试结论 / 问题状态 / 任务快照 ↔ GitHub 私有仓库
+const MB = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + " MB";
+async function setData(){
+  const [r, st] = await Promise.all([GET("/api/data"), GET("/api/settings")]); if(!r.ok || !st.ok) return;
+  const it = k => st.items.find(x => x.key === k) || {}, dis = k => it(k).source === "env" ? "disabled" : "";
+  const row = (k, inp) => `<div class="field"><div><div class="fl">${esc(it(k).title)}</div></div><div>${inp}<div class="fd" style="margin-top:4px">${esc(it(k).desc)}</div></div></div>`;
+  const byP = {}; (r.summaries || []).forEach(x => (byP[x.project] = byP[x.project] || []).push(x.version));
+  $("#setBody").innerHTML = `<div class="card" style="margin-bottom:12px"><h2>数据同步<span class="sp"></span>${r.ready ? `<button class="primary" id="dsBtn" onclick="dataSync()">立即同步</button>` : ""}</h2>
+    <div class="row" style="margin:0 0 8px">${dataPill(r)}${r.last_ok ? `<span class="hint">上次成功 ${fmtT(r.last_ok)}（${ago(r.last_ok)}）${r.rev ? " · 提交 " + esc(r.rev) : ""}</span>` : ""}${r.pending ? `<span class="hint">${r.pending} 项还没同步</span>` : ""}</div>
+    ${r.last_error ? `<div class="toast bad" style="box-shadow:none;margin-bottom:8px">${esc(r.last_error)}<br>本机数据不受影响，下次同步会自动补上。</div>` : ""}
+    ${row("data_repo", `<div class="row" style="margin:0"><input type="text" id="dsUrl" class="grow" value="${esc(r.url || "")}" ${dis("data_repo")} placeholder="https://github.com/<组织>/<仓库>.git"><button onclick="dataSetup(this)" ${dis("data_repo")}>${r.ready ? "更换仓库" : "接入"}</button></div>`)}
+    ${row("data_tester", `<input type="text" data-k="data_tester" value="${esc(it("data_tester").value || "")}" ${dis("data_tester")} placeholder="${esc(r.tester)}">`)}
+    ${row("data_auto_sync", `<label><input type="checkbox" data-k="data_auto_sync" ${r.auto ? "checked" : ""} ${dis("data_auto_sync")}>开启</label>`)}
+    ${row("data_sync_minutes", `<input type="number" step="1" min="0" data-k="data_sync_minutes" value="${esc(r.minutes)}" ${dis("data_sync_minutes")}>`)}
+    <div class="row" style="margin-top:12px"><button class="primary" onclick="dataSave()">保存</button><span class="hint">不上传操作流水、通过用例的截图和 Jira token；本机路径、邮箱、密钥会去掉，设备号只留末 4 位。</span></div></div>
+    ${r.ready ? `<div class="card" style="margin-bottom:12px"><h2>仓库里的数据<span class="hint">　${r.sessions} 个会话</span></h2>${r.machines.length ? `<table><tr><th>测试人</th><th>机器</th><th>会话</th><th>最近一次测试</th></tr>${r.machines.map(m => `<tr><td>${esc(m.testers.join("、"))}</td><td class="mono">${esc(m.machine)}${m.machine === r.machine ? ' <span class="pill gray">本机</span>' : ""}</td><td>${m.sessions}</td><td class="hint">${fmtT(m.last)}</td></tr>`).join("")}</table>` : `<div class="empty">还没有会话</div>`}</div>
+    <div class="card" style="margin-bottom:12px"><h2>版本测试汇总<span class="hint">　有新数据时自动更新，在 GitHub 上也能直接看</span></h2>${Object.keys(byP).length ? Object.entries(byP).map(([p, vs]) => `<div class="row"><b style="min-width:120px">${esc(p)}</b>${vs.map(v => `<button class="link" onclick="dataSummary(${jsq(p)}, ${jsq(v)})">${esc(v)}</button>`).join("")}</div>`).join("") : `<div class="empty">还没有汇总</div>`}</div>
+    <div class="card"><h2>清理本机旧截图</h2><div class="hint" style="margin-bottom:8px">只删已经同步、结束很久的会话里的截图。结论、操作流水保留；除「通过」以外的结论引用的截图也保留。</div>
+      <div class="row" style="margin:0">结束超过 <input type="number" id="dsDays" min="1" value="30" style="width:80px"> 天<button onclick="dataPrune()">看看能清理多少</button></div></div>` : ""}`;
+}
+function dataPill(r){
+  return !r.configured ? '<span class="pill gray">未接入，只存本机</span>' : r.last_error ? '<span class="pill bad">同步失败</span>' : !r.ready ? '<span class="pill warn">本机还没接入</span>'
+    : r.pending ? '<span class="pill warn">有待同步</span>' : '<span class="pill ok">已同步</span>';
+}
+async function dataSave(){
+  const vals = {}; $$("#setBody [data-k]").forEach(el => { if(!el.disabled) vals[el.dataset.k] = el.type === "checkbox" ? el.checked : el.value.trim(); });
+  const r = await POST("/api/settings", {values: vals}); if(r.ok){ toast("已保存", "ok", 2500); setData(); }
+}
+async function dataSetup(btn){
+  const url = $("#dsUrl").value.trim(); if(!url) return toast("先填仓库地址", "bad");
+  if(!(await uiConfirm(`把本机的测试结论、问题状态和问题截图同步到这个仓库？\n${url}\n有仓库权限的人都能看到。`, {title: "接入测试数据仓库", okText: "接入并同步"}))) return;
+  btn.disabled = true; btn.textContent = "接入中…";
+  const r = await POST("/api/data/setup", {url});
+  if(r.ok) toast(`已接入，同步了 ${r.sessions} 个会话${r.warning ? "<br>" + esc(r.warning) : ""}`, r.warning ? "bad" : "ok", 8000);
+  setData();
+}
+async function dataSync(){
+  const b = $("#dsBtn") || $("#lgSync"); if(b) b.disabled = true;
+  const r = await POST("/api/data/sync", {}); if(b) b.disabled = false;
+  if(r.ok) toast(r.pushed ? `已同步：${r.sessions} 个会话、${r.events} 条问题变更、${r.jobs} 个任务` : "已是最新", "ok", 4000);
+  if(location.hash.startsWith("#ledger")){ ledgerSync(); if(r.ok) loadLedger(); } else setData();
+}
+async function dataSummary(project, version){
+  const r = await GET(`/api/data/summary?project=${encodeURIComponent(project)}&version=${encodeURIComponent(version)}`); if(!r.ok) return;
+  openDrawer(`版本测试汇总 · ${project} ${version}`, mdHtml(r.markdown.replace(/\[(图\d+)\]\([^)]*\)/g, "$1")), true);
+}
+async function dataPrune(){
+  const days = +$("#dsDays").value || 30, r = await POST("/api/data/prune", {days}); if(!r.ok) return;
+  if(!r.files) return toast(`没有可清理的：结束超过 ${days} 天并且已同步的会话里没有多余截图`, "", 5000);
+  if(!(await uiConfirm(`可以清理 ${r.sessions.length} 个会话的 ${r.files} 张截图，共 ${MB(r.bytes)}。\n${r.sessions.slice(0, 8).map(x => `· ${x.project} ${x.session_id}：${x.files} 张，${MB(x.bytes)}`).join("\n")}${r.sessions.length > 8 ? `\n…… 另 ${r.sessions.length - 8} 个` : ""}\n\n这些图没有上传到仓库，删除后无法恢复，会话回放里也看不到了。`, {title: "清理本机旧截图", okText: "删除截图", danger: true}))) return;
+  const d = await POST("/api/data/prune", {days, apply: true});
+  if(d.ok) toast(`已删除 ${d.files} 张，释放 ${MB(d.bytes)}${d.failed ? `；${d.failed} 张删不掉` : ""}`, d.failed ? "bad" : "ok", 6000);
+  setData();
+}
 async function setMcp(){
   const r = await GET("/api/mcp"); if(!r.ok) return;
   const AG = {registered:["已注册","ok"], not_registered:["未注册","gray"], missing:["没装这个 Agent","gray"]};
@@ -2349,7 +2410,7 @@ async function showJob(id, fromTimer){
       <div class="kv" style="margin-top:8px"><div>项目 / 版本</div><div>${esc(j.project)} ${esc(j.version || "")}</div><div>类型</div><div>${esc(r.kinds[j.kind] || j.kind)}</div>
         <div>设备</div><div>${esc(j.serial || "自动挑空闲的")}${DEVK.includes(j.kind) ? (j.test_account ? " · 测试账号" : " · 非测试账号（不做写操作）") : ""}</div>
         <div>创建</div><div>${fmtT(j.created)} · ${esc(j.created_by || "")}</div>
-        <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（pid ${esc(j.claimed.pid)}，${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
+        <div>执行者</div><div>${j.claimed ? `${esc(j.claimed.agent || "")}（${j.claimed.pid ? `pid ${esc(j.claimed.pid)}，` : ""}${fmtT(j.claimed.t)} 领取）` : "还没人领取"}${j.runner ? ` · 拉起的进程 pid ${esc(j.runner.pid)} ${r.runner_alive ? '<span class="pill ok">运行中</span>' : r.runner_alive === false ? '<span class="pill gray">已退出</span>' : ""}` : ""}</div>
         ${j.note ? `<div>${j.kind === "custom" ? "测试目标与要求" : j.kind === "confirm" ? "粘贴的策划答复" : "补充说明"}</div><div style="white-space:pre-wrap">${esc(j.note)}</div>` : ""}${(j.related || []).length ? `<div>关联需求</div><div>${j.related.map(esc).join("、")}</div>` : ""}${j.summary ? `<div>AI 总结</div><div style="white-space:pre-wrap">${esc(j.summary)}</div>` : ""}</div>
       ${r.note ? `<div class="hint" style="margin-top:8px;color:var(--warn)">${esc(r.note)}</div>` : ""}
       ${(() => { const irr = [...new Set((r.sessions || []).flatMap(s => s.close?.irreversible || s.irreversible || []))];
@@ -2362,9 +2423,9 @@ async function showJob(id, fromTimer){
       ${j.kind === "brief" ? `<div class="card" style="margin-bottom:12px"><h2>补充的基础情报<span class="hint">　本需求改动 / 依赖的老功能还没有基础情报时，AI 先补上（草稿，待策划确认）</span></h2>${(j.generated_bases || []).length
         ? `<table><tr><th>功能</th><th>用例</th><th></th></tr>${j.generated_bases.map(b => `<tr><td><b>${esc(b.title || b.name)}</b><div class="subid">${esc(b.name)}</div></td><td>${esc(b.test_points)}</td><td><a href="#intel/${encodeURIComponent(j.project)}/${encodeURIComponent(b.name)}">在功能库查看 →</a></td></tr>`).join("")}</table>`
         : `<div class="hint">${active ? "AI 执行中，补出的基础情报会出现在这里。" : "这次没有需要补的基础情报。"}</div>`}</div>` : ""}`}
-    <details class="card" style="margin-bottom:12px" data-det="prompt" ${promptOpen ? "open" : ""}><summary style="cursor:pointer"><b>交给任意 Agent 的提示词</b><span class="hint">　没配「AI 启动命令」时，把它发给任何接了 device-qa MCP 的 Agent 领取执行</span></summary>
+    ${j.shared ? "" : `<details class="card" style="margin-bottom:12px" data-det="prompt" ${promptOpen ? "open" : ""}><summary style="cursor:pointer"><b>交给任意 Agent 的提示词</b><span class="hint">　没配「AI 启动命令」时，把它发给任何接了 device-qa MCP 的 Agent 领取执行</span></summary>
       <div class="row" style="margin:8px 0 0"><button onclick="navigator.clipboard.writeText($('#jobPrompt').textContent).then(() => toast('已复制', 'ok'))">复制</button>${r.agent_command ? "" : `<a href="#settings/global">去配置 AI 启动命令</a>`}</div>
-      <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></details>
+      <pre id="jobPrompt" style="white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px">${esc(r.prompt)}</pre></details>`}
     ${j.runner ? `<div class="card"><h2>AI 进程输出<span class="subid">${esc(j.runner.cmd)}</span></h2><pre id="jobLog" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--line2);padding:8px;border-radius:6px;font-size:12px">${esc(r.log || "（还没有输出）")}</pre></div>` : ""}`;
   if(openDet){ openDet.forEach(k => { if(k !== "prompt"){ const d = el.querySelector(`details[data-det="${CSS.escape(k)}"]`); if(d) d.open = true; } }); }
   const lg = $("#jobLog"); if(lg) lg.scrollTop = atEnd ? lg.scrollHeight : scroll;
@@ -2597,7 +2658,7 @@ function jobRow(j, ver=true, child=false){
     test && `<a href="#ledger" onclick="LG.f={project:${jsq(j.project)},job:${jsq(j.id)}}">台账</a>`,
     test && `<a href="javascript:void 0" onclick="showReport({project:${jsq(j.project)},job:${jsq(j.id)}})">报告</a>`,
     ver && j.version && `<a href="#versions/${encodeURIComponent(j.project)}/${encodeURIComponent(j.version)}">版本页</a>`].filter(Boolean).join("");
-  return `<tr${child ? ' style="background:var(--panel-hover)"' : ""}><td${child ? ' style="padding-left:34px;position:relative"' : ""}>${child ? '<span class="hint" style="position:absolute;left:14px;top:9px">↳</span>' : ""}<a href="${href}" title="${esc(j.title)}"><b>${esc(jobTitle(j, ver))}</b></a> ${irrPill(j.irreversible)}${j._retries ? ` <span class="pill gray" style="font-size:11px" title="同类型同需求之前建过 ${j._retries} 次又被取消（已收起）">重试 ×${j._retries + 1}</span>` : ""}<div class="subid">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job && !child ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
+  return `<tr${child ? ' style="background:var(--panel-hover)"' : ""}><td${child ? ' style="padding-left:34px;position:relative"' : ""}>${child ? '<span class="hint" style="position:absolute;left:14px;top:9px">↳</span>' : ""}<a href="${href}" title="${esc(j.title)}"><b>${esc(jobTitle(j, ver))}</b></a> ${j.shared ? `<span class="pill gray" style="font-size:11px" title="从测试数据仓库同步过来，只能查看">${esc(j.tester || "同事")}</span> ` : ""}${irrPill(j.irreversible)}${j._retries ? ` <span class="pill gray" style="font-size:11px" title="同类型同需求之前建过 ${j._retries} 次又被取消（已收起）">重试 ×${j._retries + 1}</span>` : ""}<div class="subid">${esc(j.id)}${j.kind === "test" ? "" : " · " + (JKIND[j.kind] || j.kind)}${j.parent_job && !child ? ` · 回归自 <a href="#job/${encodeURIComponent(j.parent_job)}">${esc(j.parent_job)}</a>` : ""}</div>
       ${j.summary ? `<div class="hint" style="max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(j.summary)}">AI 总结：${esc(j.summary)}</div>` : ""}</td>
     ${ver ? `<td>${esc(j.version || "—")}</td>` : ""}
     <td><span class="pill ${sk}"${j.orphaned ? ` title="${esc(j.note || "")}"` : ""}>${j.status === "running" && !j.orphaned ? '<span class="dot live" style="background:var(--ok)"></span>' : ""}${esc(sl)}</span>${jobAging(j) ? "<div>" + jobAging(j) + "</div>" : ""}</td>

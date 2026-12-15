@@ -36,6 +36,14 @@ SPEC = {
                   "拉起的 Agent 在哪个目录里跑（它能读到那里的代码和 CLAUDE.md / AGENTS.md）。留空 = 项目根目录，找不到就用用户目录。", "立即"),
     "update_check_hours": ("DEVICE_QA_UPDATE_CHECK_HOURS", "float", 6.0, "检查工具更新间隔（小时）",
                            "控制台每隔这么久从 GitHub 检查一次 device-qa 有没有新版本，有就在页面顶部提示，可一键更新。0 = 不自动检查（仍可手动检查）。", "立即"),
+    # 测试数据仓库（控制台「设置 → 数据同步」里编辑）：测试结论、问题状态、任务快照同步到 GitHub 私有仓库，多台机器合并看台账
+    "data_repo": ("DEVICE_QA_DATA_REPO", "str", "", "测试数据仓库",
+                  "私有 git 仓库地址。填了就把测试结论、问题状态、已结束的任务和问题截图（压缩、打码后）同步上去，并把同事的数据合并进台账。留空 = 只存本机。", "立即"),
+    "data_tester": ("DEVICE_QA_DATA_TESTER", "str", "", "测试人", "同步到数据仓库时署的名字，台账可按它筛选。留空 = 本机登录用户名。", "立即"),
+    "data_auto_sync": ("DEVICE_QA_DATA_AUTO_SYNC", "bool", True, "自动同步测试数据",
+                       "会话结束、任务收尾、问题状态变化后自动同步。关掉后只能手动点「立即同步」。", "立即"),
+    "data_sync_minutes": ("DEVICE_QA_DATA_SYNC_MINUTES", "float", 5.0, "定时同步间隔（分钟）",
+                          "控制台开着时每隔这么久同步一次，拿到同事的新数据。0 = 不定时同步。", "立即"),
     "console_port": ("DEVICE_QA_CONSOLE_PORT", "int", 8765, "控制台端口", "可视化控制台监听的本机端口。", "重启控制台"),
     # Jira 对接（控制台「设置 → Jira 对接」里编辑）：一键提单、同步状态、回归后自动评论 / 流转
     "jira_url": ("DEVICE_QA_JIRA_URL", "str", "", "Jira 地址", "如 https://jira.example.com（Jira Server / Data Center）。", "立即"),

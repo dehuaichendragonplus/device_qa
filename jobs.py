@@ -114,6 +114,8 @@ def _path(job_id):
 def _save(job):
     job["updated"] = round(time.time(), 3)
     R.write_json(_path(job["id"]), job)
+    if job.get("status") not in ACTIVE:
+        R._changed()   # 任务收尾 / 状态变了：同步到测试数据仓库（没配就什么都不做）
     return job
 
 
@@ -122,6 +124,33 @@ def get(job_id):
     if not j:
         raise JobError(f"没有任务 {job_id}")
     return j
+
+
+def shared_jobs(project=None, version=None):
+    """测试数据仓库里别的机器跑完的任务（只读快照，带 shared / tester）。不进 list_jobs：AI 领任务、闭环流转只管本机的。"""
+    root, out = R.shared_root(), []
+    if not root:
+        return out
+    for p in [project] if project else R._subdirs(root):
+        d = os.path.join(root, p, "jobs")
+        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not n.endswith(".json") or os.path.isfile(os.path.join(jobs_dir(), n)):
+                continue
+            j = R.read_json(os.path.join(d, n))
+            if j and j.get("id") and (not version or j.get("version") == version):
+                out.append({**j, "items": j.get("items") or [], "events": j.get("events") or [], "shared": True})
+    return out
+
+
+def find(job_id):
+    """只看不改时用：本机没有就找数据仓库里的快照。"""
+    try:
+        return get(job_id)
+    except JobError:
+        j = next((x for x in shared_jobs() if x["id"] == job_id), None)
+        if not j:
+            raise
+        return j
 
 
 def list_jobs(project=None, version=None, limit=200):
@@ -565,6 +594,10 @@ def version_open(project, version):
             out.append({"job": x["id"], "title": x.get("title"), "status": STATUS.get(x["status"]), "loose": []})
         elif x.get("status") == "waiting":
             out.append({"job": x["id"], "title": x.get("title"), "status": STATUS["waiting"], "loose": loose_ends(x)})
+    for x in shared_jobs(project, version):   # 同事的任务：状态以现在的台账为准（快照可能还没更新）
+        loose = loose_ends(x) if x.get("status") == "waiting" else []
+        if loose:
+            out.append({"job": x["id"], "title": f"{x.get('title')}（{x.get('tester') or '同事'}）", "status": STATUS["waiting"], "loose": loose})
     return out
 
 
@@ -596,7 +629,7 @@ def _kill(pid):
 
 def detail(job_id, with_points=True):
     """给 AI：任务 + 每个测试用例的完整内容（步骤、期望、依据），按需求分组。"""
-    j = get(job_id)
+    j = find(job_id)
     groups = {}
     for it in j["items"]:
         groups.setdefault(it["feature"], []).append(it)
@@ -983,7 +1016,9 @@ def state(j):
     # 断开：任务还挂着「AI 执行中」，但本机上执行它的 AI 进程（拉起的 / 领取的）都已退出——没人在跑了
     orphaned = bool(j["status"] in ACTIVE and ((run.get("pid") and alive is False) or (not (run.get("pid") and alive) and claimer_dead)))
     note = None
-    if j["status"] in ACTIVE and run.get("pid") and alive is False:
+    if j.get("shared"):
+        note = f"这是 {j.get('tester') or '同事'} 在 {j.get('machine') or '别的机器'} 上跑的任务，从测试数据仓库同步过来，只能查看"
+    elif j["status"] in ACTIVE and run.get("pid") and alive is False:
         note = "拉起的 AI 进程已经退出，但任务没收尾：看运行日志，可以「重新拉起 AI」继续（已记的结论保留），或取消"
     elif j["status"] == "running" and not (run.get("pid") and alive) and claimer_dead:
         note = "领取这个任务的 AI 进程已经退出（会话断了），任务没收尾：可以「拉起 AI 继续」或把提示词发给任意 Agent 接着跑（已记的结论保留，只测没出结论的用例），或取消"

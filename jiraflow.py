@@ -169,6 +169,18 @@ def _row(uid):
     raise JiraError(f"台账里没有 {uid}")
 
 
+def _refresh():
+    """提单 / 同步前先拿同事最新的问题状态（配了测试数据仓库时）：减少两个人重复提同一个问题。失败只提示，不拦。"""
+    import datasync
+    return datasync.refresh()
+
+
+def _shared_hint(rows):
+    """同事机器上测的结论：操作流水没有同步，从本机提单的数据包里会缺。"""
+    who = sorted({r.get("tester") or "同事" for r in rows if r.get("shared")})
+    return [f"有结论是 {'、'.join(who)} 在别的机器上测的，本机没有操作流水，修复数据包里会缺会话时间线；要完整数据请让测试人在自己的控制台提单"] if who else []
+
+
 def _images(row, n=5):
     out = []
     for e in row.get("evidence") or []:
@@ -402,11 +414,12 @@ def draft(uid, role=None):
     lines.append("_由 device-qa AI 真机测试提单_")
     return {"uid": uid, "project": row.get("project"), "jira_project": conf["key"], "issue_type": conf["issue_type"], "role": role,
             "assignee": who, "summary": summary[:250], "description": "\n".join(lines), "attachments": [os.path.basename(p) for p in _images(row)], "attachment_paths": _images(row), "bundle": {"name": os.path.basename(zp), "path": zp, "size": os.path.getsize(zp), "files": files},
-            "configured": configured(row.get("project")),
+            "configured": configured(row.get("project")), "warnings": _shared_hint([row]),
             "missing": [] if who else [f"项目 {row.get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
 
 
 def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
+    warn = _refresh()
     row = _row(uid)
     if (row.get("issue") or {}).get("jira"):
         raise JiraError(f"这个问题已经提过单：{row['issue']['jira']}")
@@ -428,7 +441,7 @@ def file_issue(uid, role=None, summary=None, description=None, by="控制台"):
         att_err = f"工单已建，但附件上传失败：{e}"
     it = R.issue_set(uid, status="filed", jira=key, owner=d["assignee"] or None, by=by, role=d["role"], job_id=row.get("job_id"),
                      assignee=d["assignee"] or None, jira_status="")
-    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err, "issue": it}
+    return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err, "issue": it, "sync_warning": warn}
 
 
 # ---------------------------------------------------------------- 多个问题合并提一张单
@@ -485,12 +498,13 @@ def draft_merged(uids):
             "attachments": [os.path.basename(p) for p in imgs] + [b["name"] for b in bundles], "attachment_paths": imgs,
             "bundles": bundles, "items": [{"uid": r["uid"], "title": t, "feature": r.get("feature"), "id": r.get("id"), "verdict": r.get("verdict")}
                                           for r, t in zip(rows, titles)],
-            "configured": configured(rows[0].get("project")),
+            "configured": configured(rows[0].get("project")), "warnings": _shared_hint(rows),
             "missing": [] if who else [f"项目 {rows[0].get('project')} 的「{R.ROLES[role]}」还没配 Jira 账户（设置 → Jira 对接），会不指派"]}
 
 
 def file_merged(uids, summary=None, description=None, by="控制台"):
     """多个问题合并提一张单：建单后每个问题都登记成「已提单」并指向同一个单号（同步、回归照常按单号走）。"""
+    warn = _refresh()
     rows, _ = _merge_rows(uids)
     _need(rows[0].get("project"))
     d = draft_merged(uids)
@@ -511,7 +525,7 @@ def file_merged(uids, summary=None, description=None, by="控制台"):
     issues = [R.issue_set(r["uid"], status="filed", jira=key, owner=d["assignee"] or None, by=by, role=d["role"], job_id=r.get("job_id"),
                           assignee=d["assignee"] or None, jira_status="", merged=len(rows)) for r in rows]
     return {"key": key, "url": SET.get("jira_url").rstrip("/") + "/browse/" + key, "attachments": att, "attach_error": att_err,
-            "count": len(rows), "issues": issues}
+            "count": len(rows), "issues": issues, "sync_warning": warn}
 
 
 def siblings(key, issues=None):
@@ -527,6 +541,9 @@ def sync(project=None):
     out = {"checked": 0, "resolved": [], "errors": []}
     if not configured():
         return {**out, "skipped": "还没配置 Jira"}
+    warn = _refresh()   # 别拿旧状态去推进同事已经处理过的问题
+    if warn:
+        out["errors"].append(warn)
     rows = {r["uid"]: r for r in R.ledger()}
     got, notes_cache, seen = {}, {}, set()   # 合并单：一张单只查一次，单下每个问题各自更新状态
 

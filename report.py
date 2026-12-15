@@ -45,13 +45,13 @@ def collect(project, version=None, feature=None, tp=None, job_id=None, rows=None
     """范围内的数据：结论行（每个用例最新一条）、应测用例、需求情报里的待确认 / 不一致。"""
     if not project:
         raise ValueError("缺项目名")
-    job = J.get(job_id) if job_id else None
+    job = J.find(job_id) if job_id else None
     platform = (platform or "").lower() or None
     if job:
         version = version or job.get("version")
         platform = platform or job.get("platform")
     # 任务报告带上挂在它下面的回归任务的结论：回归通过 / 未通过后，报告里这条用例就是回归后的最新结论
-    regress_ids = {x["id"] for x in J.list_jobs(project, None, 1000) if x.get("parent_job") == job_id and x.get("kind") == "regress"} if job_id else set()
+    regress_ids = {x["id"] for x in J.list_jobs(project, None, 1000) + J.shared_jobs(project) if x.get("parent_job") == job_id and x.get("kind") == "regress"} if job_id else set()
     job_ids = {job_id} | regress_ids
     allr = rows if rows is not None else R.ledger()
     sel = [r for r in allr if r.get("project") == project

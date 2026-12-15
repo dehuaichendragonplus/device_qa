@@ -42,6 +42,7 @@ import caps as CAP  # noqa: E402
 import dryrun as DR  # noqa: E402
 import jiraflow as JF  # noqa: E402
 import updater as U  # noqa: E402
+import datasync as DS  # noqa: E402
 
 sys.stdout = _real_stdout
 WEB = os.path.join(HERE, "web")
@@ -215,12 +216,15 @@ def session_detail(sid, since_events=0, since_flow=0):
     meta = R.session_info(d, light=False)
     events, ne = R.read_jsonl(os.path.join(d, "events.jsonl"), since_events)
     flow, nf = R.read_jsonl(os.path.join(d, "flow.jsonl"), since_flow)
-    results, _ = R.read_jsonl(os.path.join(d, "results.jsonl"))
+    results = [R.with_evidence(d, r) for r in R.read_jsonl(os.path.join(d, "results.jsonl"))[0]]
     rec_jobs = {r.get("job_id") for r in results if r.get("job_id")}   # 这个会话里记过结论的任务
-    meta["jobs"] = [{k: j.get(k) for k in ("id", "title", "status", "version")} for j in J.list_jobs(meta.get("project"), None, 100)
+    meta["jobs"] = [{k: j.get(k) for k in ("id", "title", "status", "version")} for j in _all_jobs(meta.get("project"), None, 100)
                     if j.get("kind") in J.TESTLIKE and (j["id"] in rec_jobs or J.session_linked(j, meta))]
     images = sorted((f for f in meta.get("files", []) if f.lower().endswith((".png", ".jpg", ".jpeg"))),
                     key=lambda f: os.path.getmtime(os.path.join(d, f)))
+    if meta.get("shared"):   # 同事的会话：只同步了结论和问题截图
+        ed = os.path.join(d, "evidence")
+        images = [os.path.join("evidence", f) for f in sorted(os.listdir(ed))] if os.path.isdir(ed) else []
     return {"meta": meta, "events": events, "events_next": ne, "flow": flow, "flow_next": nf, "results": results,
             "images": [os.path.join(d, f) for f in images]}
 
@@ -238,7 +242,9 @@ def agent_detail(key, since=0):
 def ledger_query(q):
     rows = R.ledger()
     f = {k: (q.get(k) or [""])[0].strip() for k in ("project", "feature", "verdict", "issue", "version", "model", "text", "since", "until", "session",
-                                                   "test_version", "tp", "job")}
+                                                   "test_version", "tp", "job", "tester")}
+    if f["tester"]:
+        rows = [r for r in rows if f["tester"] in (r.get("tester"), r.get("machine"))]
     if f["test_version"]:   # 版本测试：测试任务带的版本号，或包版本号相同
         rows = [r for r in rows if f["test_version"] in (r.get("test_version"), r.get("app_version"))]
     if f["tp"]:
@@ -279,7 +285,8 @@ def ledger_payload(q):
     rows = ledger_query(q)
     facets = {"project": sorted({r.get("project") for r in all_rows if r.get("project")}),
               "feature": sorted({r.get("feature") for r in all_rows if r.get("feature")}),
-              "version": sorted({r.get("app_version") for r in all_rows if r.get("app_version")}, reverse=True)}
+              "version": sorted({r.get("app_version") for r in all_rows if r.get("app_version")}, reverse=True),
+              "tester": sorted({r.get("tester") for r in all_rows if r.get("tester")})}
     summary = {}
     for r in rows:
         summary[r.get("verdict")] = summary.get(r.get("verdict"), 0) + 1
@@ -294,7 +301,7 @@ def ledger_payload(q):
             "issue_status": R.ISSUE_STATUS, "total": len(all_rows), "stats": ledger_stats(rows)}
 
 
-STAT_DIMS = {"project": "项目", "feature": "功能", "app_version": "包版本", "model": "机型", "agent": "执行者"}
+STAT_DIMS = {"project": "项目", "feature": "功能", "app_version": "包版本", "model": "机型", "agent": "执行者", "tester": "测试人"}
 JUDGED = ("pass", "fail", "mismatch")   # 通过率 = 通过 / (通过 + 失败 + 不一致)；观察、受阻、跳过不计入
 
 
@@ -706,8 +713,8 @@ def version_detail(project, version, platform=None):
         reqs.append(item)
     if any(q.get("is_version") and q.get("stage") == "draft" and not q.get("open_items") for q in reqs):
         J.auto_finalize(project, version, "控制台")   # 待确认已清零的草稿自动定稿，不用人点
-    rows, sess = _job_rows(), R.list_sessions()
-    jobs = [_job_brief(j, rows, sess) for j in J.list_jobs(project, version, 50)]
+    rows, sess = _job_rows(), R.list_sessions(shared=True)
+    jobs = [_job_brief(j, rows, sess) for j in _all_jobs(project, version, 50)]
     tot["platforms"] = pstat
     tot["config_blocking"] = [q["name"] for q in reqs if (q.get("config_basis") or {}).get("state") in ("mismatch", "missing")]
     return {"version": {k: v for k, v in m.items() if k != "requirements"}, "requirements": reqs, "totals": tot, "jobs": jobs,
@@ -798,6 +805,12 @@ def version_save(project, version, data, create=False):
     return out
 
 
+def _all_jobs(project=None, version=None, limit=200):
+    """本机任务 + 数据仓库里同事跑完的任务（新的在前）。"""
+    out = J.list_jobs(project, version, limit) + J.shared_jobs(project, version)
+    return sorted(out, key=lambda j: j.get("created") or 0, reverse=True)[:limit]
+
+
 def _job_rows():
     rows = {}
     for r in R.ledger():
@@ -807,7 +820,7 @@ def _job_rows():
 
 
 def _job_sessions(j, sessions=None, rows=None):
-    sessions = R.list_sessions() if sessions is None else sessions
+    sessions = R.list_sessions(shared=True) if sessions is None else sessions
     rows = _job_rows().get(j["id"], []) if rows is None else rows
     keep = ("session_id", "state", "serial", "model", "platform", "app_version", "started", "closed_at", "last_activity", "steps", "results", "job_id")
     return [{k: m.get(k) for k in keep} for m in J.sessions_of(j, sessions, rows)]
@@ -822,16 +835,16 @@ def _job_brief(j, rows=None, sessions=None):
             if x not in irr:
                 irr.append(x)
     return {**{k: j.get(k) for k in ("id", "kind", "project", "version", "title", "status", "created", "created_by", "serial",
-                                     "claimed", "finished", "summary", "runner", "parent_job")},
+                                     "claimed", "finished", "summary", "runner", "parent_job", "shared", "tester")},
             "items": len(j["items"]), "features": sorted({x.get("feature") for x in j["items"] if x.get("feature")}), "progress": {k: pg[k] for k in ("total", "done", "counts")}, **J.state(j),
             **({"sessions": [m["session_id"] for m in linked], "irreversible": irr[:50]} if linked is not None else {})}
 
 
 def jobs_list(q):
     J.settle(q.get("project") or None)
-    rows, sess = _job_rows(), R.list_sessions()
+    rows, sess = _job_rows(), R.list_sessions(shared=True)
     limit = min(int(q.get("limit") or 100), 1000)
-    return {"jobs": [_job_brief(j, rows, sess) for j in J.list_jobs(q.get("project") or None, q.get("version") or None, limit)],
+    return {"jobs": [_job_brief(j, rows, sess) for j in _all_jobs(q.get("project") or None, q.get("version") or None, limit)],
             "status": J.STATUS, "kinds": J.KINDS, "agent_command": SET.get("agent_command")}
 
 
@@ -845,7 +858,7 @@ def job_detail(job_id):
             "agent_command": SET.get("agent_command"), "sessions": _job_sessions(d),
             "issues": job_issues(d) if d["kind"] in J.TESTLIKE else [], "jira": JF.configured(d["project"]), "jira_url": (SET.get("jira_url") or "").rstrip("/"),
             "regress_of": [{"uid": it.get("uid"), "jira": it.get("jira"), "fix_notes": it.get("fix_notes") or [], "issue": R.issues().get(it.get("uid")) or {}} for it in d["items"]] if d["kind"] == "regress" else [],
-            "children": [_job_brief(x) for x in J.list_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]],
+            "children": [_job_brief(x) for x in _all_jobs(d["project"], None, 1000) if x.get("parent_job") == d["id"]],
             "loose_ends": J.loose_ends(d) if d["kind"] in J.TESTLIKE and d["status"] in ("waiting", "done") else []}
 
 
@@ -966,7 +979,7 @@ def job_issues(j):
     out, seen = [], set()
     # 每个问题被哪些回归任务回归过（含还没出结论的），按创建时间排
     rj = {}
-    for x in J.list_jobs(j["project"], None, 1000):
+    for x in _all_jobs(j["project"], None, 1000):
         if x.get("kind") != "regress":
             continue
         for it in x.get("items") or []:
@@ -1017,7 +1030,7 @@ def regress_create(b):
     items = _jf(JF.regress_items, project, b.get("job_id") or None, b.get("uids") or None)
     if not items:
         raise ApiError("没有可回归的问题：Jira 状态要先同步成「已解决待回归」")
-    parent = J.get(b["job_id"]) if b.get("job_id") else {}
+    parent = _jw(J.find, b["job_id"]) if b.get("job_id") else {}
     items, dups = J.active_dups(project, parent.get("version"), "regress", items)   # 标题只列真正要回归的
     if dups and not items:
         return {"job": _job_brief(dups[0]), "existing": True, "launched": False, "launch_error": None}
@@ -1117,15 +1130,40 @@ def wifi_usb_devices():
 
 # ---------------------------------------------------------------- HTTP
 def _safe_file(path):
-    """只允许读会话产物目录下的文件（截图、jsonl）。"""
+    """只允许读会话产物目录和测试数据仓库克隆下的文件（截图、jsonl）。"""
+    for root in (R.out_root(), R.shared_root()):
+        try:
+            p, root = os.path.realpath(path), os.path.realpath(root) if root else None
+            if root and os.path.commonpath([p, root]) == root and ".git" not in p[len(root):].split(os.sep) and os.path.isfile(p):
+                return p
+        except (ValueError, OSError):
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- 测试数据仓库
+def _ds(fn, *a, **kw):
     try:
-        p = os.path.realpath(path)
-        root = os.path.realpath(R.out_root())
-        if os.path.commonpath([p, root]) != root or not os.path.isfile(p):
-            return None
-        return p
-    except (ValueError, OSError):
-        return None
+        return fn(*a, **kw)
+    except (DS.DataError, ValueError) as e:
+        raise ApiError(str(e))
+
+
+def data_summary(project, version):
+    """数据仓库里自动生成的版本测试汇总（Markdown）。"""
+    hit = next((x for x in DS.status().get("summaries") or [] if x["project"] == project and x["version"] == version), None)
+    if not hit:
+        raise ApiError("还没有这个版本的汇总", 404)
+    with open(hit["path"], encoding="utf-8") as f:
+        return {"project": project, "version": version, "markdown": f.read()}
+
+
+def data_prune(b):
+    try:
+        days = float(b.get("days") or 30)
+    except (TypeError, ValueError):
+        raise ApiError("天数应是数字")
+    return _ds(DS.prune, days, bool(b.get("apply")))
 
 
 def _q1(q, k, default=""):
@@ -1170,6 +1208,8 @@ GET_ROUTES = {
     "/api/intel": lambda q: intel_project(_q1(q, "project")),
     "/api/intel/feature": lambda q: intel_feature(_q1(q, "project"), _q1(q, "name"), _q1(q, "version")),
     "/api/repos": lambda q: repos_info(),
+    "/api/data": lambda q: _ds(DS.status),
+    "/api/data/summary": lambda q: data_summary(_need(_q1(q, "project"), "项目名"), _need(_q1(q, "version"), "版本号")),
 }
 
 
@@ -1260,6 +1300,9 @@ POST_ROUTES = {
     "/api/ledger/issue": _post_issue,
     "/api/ledger/retest": _post_retest,
     "/api/update/apply": update_apply,
+    "/api/data/setup": lambda b: _ds(DS.setup, b.get("url")),
+    "/api/data/sync": lambda b: _ds(DS.sync),
+    "/api/data/prune": data_prune,
 }
 
 
@@ -1368,6 +1411,7 @@ def main(argv=None):
     except Exception as e:  # noqa: BLE001
         print(f"[jobs] 闭环复核失败：{e}", flush=True)
     threading.Thread(target=U.watch, args=(lambda: float(SET.get("update_check_hours") or 0),), daemon=True).start()
+    threading.Thread(target=DS.watch, daemon=True).start()
     if not a.no_reload:
         threading.Thread(target=_reload_watch, args=(srv,), daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/"

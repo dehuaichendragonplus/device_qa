@@ -3111,5 +3111,281 @@ class TestConsoleTidy(unittest.TestCase):
             R.close_interrupted("s-intr001")
 
 
+class TestDataSync(unittest.TestCase):
+    """测试数据仓库：两台机器（两个 DEVICE_QA_HOME）同步到同一个 git 仓库。"""
+    ENV = ("DEVICE_QA_HOME", "DEVICE_QA_OUT", "DEVICE_QA_DATA_REPO", "DEVICE_QA_DATA_TESTER")
+    SECRET = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkw.abc"
+
+    def setUp(self):
+        import datasync as DS
+        import record as R
+        self.DS, self.R = DS, R
+        self.keep = {k: os.environ.get(k) for k in self.ENV}
+        for k in self.ENV[1:]:
+            os.environ.pop(k, None)
+        self.base = tempfile.mkdtemp(prefix="dq_data_", dir=TMP)
+        self.remote = os.path.join(self.base, "data.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        self.kick, DS.kick = DS.kick, lambda: False   # 测试里手动同步，不起后台进程
+        self.n = 0
+
+    def tearDown(self):
+        self.DS.kick = self.kick
+        for k, v in self.keep.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def use(self, who):
+        os.environ["DEVICE_QA_HOME"] = os.path.join(self.base, who)
+        os.environ["DEVICE_QA_DATA_TESTER"] = who
+
+    def session(self, recs, project="demo", age=0, png=(), **meta):
+        self.n += 1
+        sid = f"s-{self.n:08x}"
+        t = time.time() - age
+        d = os.path.join(self.R.out_root(), project, time.strftime("%Y%m%d_%H%M%S", time.localtime(t)) + "_" + sid)
+        os.makedirs(d)
+        for fn in png:
+            with open(os.path.join(d, fn), "wb") as f:
+                f.write(b"\x89PNG not really" + fn.encode())
+        self.R.write_json(os.path.join(d, "session.json"), {
+            "session_id": sid, "project": project, "serial": "RFCX30ABCDE", "platform": "android", "model": "SM-S9", "status": "closed",
+            "started": t, "closed_at": t, "pid": 1, "host": "h", "out_dir": d, "agent": {"name": "Claude"}, "app_version": {"name": "1.0.2"}, **meta})
+        for i, r in enumerate(recs):
+            self.R.append(os.path.join(d, "results.jsonl"), {"t": t + i, "feature": "shop", "title": r["id"], "test_version": "1.0.2", "evidence": [], **r})
+        return sid, d
+
+    def repo_text(self):
+        root, out = self.R.data_dir(), []
+        for b, ds, fs in os.walk(root):
+            if ".git" in ds:
+                ds.remove(".git")
+            for f in fs:
+                with open(os.path.join(b, f), "rb") as h:
+                    out.append(h.read().decode("utf-8", "replace"))
+        return "\n".join(out)
+
+    def test_two_machines_merge(self):
+        R, DS = self.R, self.DS
+        self.use("amy")
+        sa, da = self.session([{"id": "p1", "verdict": "pass", "evidence": ["ok.png"]},
+                               {"id": "p2", "verdict": "fail", "expected": "10", "actual": f"设备 RFCX30ABCDE token={self.SECRET} 联系 a.b@corp.com",
+                                "evidence": ["bad.png", "日志 /Users/amy/x.log"], "note": "password: hunter2hunter2"}], png=("ok.png", "bad.png"))
+        rows = [json.loads(x) for x in open(os.path.join(da, "results.jsonl"), encoding="utf-8")]
+        rows[1]["evidence"][0] = os.path.join(da, "bad.png")   # AI 实际记的是绝对路径
+        with open(os.path.join(da, "results.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        self.assertTrue(DS.setup(self.remote)["pushed"])
+        self.assertFalse(DS.sync()["pushed"])                                   # 没有新数据就不产生提交
+        txt = self.repo_text()
+        for bad in ("RFCX30ABCDE", self.SECRET, "a.b@corp.com", "/Users/", "hunter2", self.base):
+            self.assertNotIn(bad, txt)
+        ev = os.listdir(os.path.join(DS.session_dest(R.data_dir(), da), "evidence"))
+        self.assertEqual([os.path.splitext(x)[0] for x in ev], ["bad"])          # 只传问题截图
+        self.use("bob")
+        sb, _ = self.session([{"id": "p3", "verdict": "pass"}])
+        DS.setup(self.remote)
+        got = {r["uid"]: r for r in R.ledger()}
+        self.assertEqual(set(got), {f"{sa}/p1", f"{sa}/p2", f"{sb}/p3"})
+        bad = got[f"{sa}/p2"]
+        self.assertEqual((bad["tester"], bad["shared"], bad["serial"], got[f"{sb}/p3"]["tester"]), ("amy", True, "…BCDE", "bob"))
+        self.assertTrue(os.path.isfile(bad["evidence"][0]))
+        # bob 处理 amy 的问题，amy 同步后看到；自己的会话不重复
+        R.issue_set(f"{sa}/p2", status="filed", jira="DEMO-9", by="控制台")
+        DS.sync()
+        self.use("amy")
+        DS.sync()
+        rows = R.ledger()
+        self.assertEqual(sorted(r["uid"] for r in rows), sorted(got))
+        it = next(r for r in rows if r["uid"] == f"{sa}/p2")["issue"]
+        self.assertEqual((it["jira"], it["status"], it["updated_by"]), ("DEMO-9", "filed", "控制台·bob"))
+        md = open(os.path.join(R.data_dir(), "demo", "summary", "1.0.2.md"), encoding="utf-8").read()
+        self.assertIn("DEMO-9", md)
+        self.assertIn("已测用例 3 条", md)
+        self.assertRegex(md, r"\[图1\]\(\.\./sessions/")
+        self.assertIn("1.0.2", open(os.path.join(R.data_dir(), "demo", "README.md"), encoding="utf-8").read())
+
+    def test_concurrent_push(self):
+        """多台机器同时推：被抢先的自动重来，谁的都不丢。"""
+        who = ["m1", "m2", "m3", "m4"]
+        self.use("m1")
+        self.DS.setup(self.remote)
+        for w in who:
+            self.use(w)
+            self.DS.setup(self.remote)
+        want = set()
+        for rnd in range(2):
+            ps = []
+            for w in who:
+                self.use(w)
+                want.add(self.session([{"id": "x", "verdict": "fail"}])[0])
+                ps.append(subprocess.Popen([sys.executable, os.path.join(ROOT, "datasync.py"), "sync"], env=dict(os.environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+            for p in ps:
+                out = p.communicate(timeout=120)[0]
+                self.assertEqual(p.returncode, 0, out)
+        self.use("m1")
+        self.DS.sync()
+        sids = [r["session_id"] for r in self.R.ledger()]
+        self.assertEqual((set(sids), len(sids)), (want, len(want)))
+
+    def test_offline_then_recover(self):
+        self.use("amy")
+        self.DS.setup(self.remote)
+        os.rename(self.remote, self.remote + ".off")
+        sid, _ = self.session([{"id": "p", "verdict": "fail"}])
+        self.R.issue_set(sid + "/p", status="invalid", by="控制台")
+        with self.assertRaises(self.DS.DataError):
+            self.DS.sync()
+        st = self.DS.status()
+        self.assertTrue(st["last_error"] and st["pending"])
+        self.assertEqual([r["issue"]["status"] for r in self.R.ledger()], ["invalid"])   # 断网照常用
+        os.rename(self.remote + ".off", self.remote)
+        self.assertTrue(self.DS.sync()["pushed"])
+        st = self.DS.status()
+        self.assertEqual((st["last_error"], st["pending"]), (None, 0))
+
+    def test_history_survives_wiped_machine(self):
+        """本机产物目录清空后再同步，不能把仓库里自己的历史冲掉。"""
+        R = self.R
+        self.use("amy")
+        sid, _ = self.session([{"id": "p", "verdict": "fail"}])
+        R.issue_set(sid + "/p", status="filed", jira="D-1")
+        self.DS.setup(self.remote)
+        import shutil
+        shutil.rmtree(R.out_root())
+        s2, _ = self.session([{"id": "q", "verdict": "fail"}])
+        R.issue_set(s2 + "/q", status="dup")
+        self.DS.sync()
+        self.assertEqual({r["uid"]: r["issue"]["status"] for r in R.ledger()}, {sid + "/p": "filed", s2 + "/q": "dup"})
+
+    def test_legacy_issues_migrated(self):
+        R = self.R
+        self.use("old")
+        sid, _ = self.session([{"id": "p", "verdict": "fail"}, {"id": "k", "verdict": "skip"}])
+        ld = os.path.join(R.out_root(), "_ledger")
+        old = {"status": "filed", "jira": "D-1", "updated": 100.0, "updated_by": "控制台", "history": [{"t": 100.0, "by": "控制台", "status": "filed"}]}
+        R.write_json(os.path.join(ld, "issues.json"), {sid + "/p": old})
+        R.write_json(os.path.join(ld, "retests.json"), {sid + "/k": {"verdict": "pass", "note": "", "by": "控制台", "t": 101.0}})
+        self.assertEqual(R.issues(), {sid + "/p": old})
+        self.assertEqual(R.retests()[sid + "/k"]["verdict"], "pass")
+        self.assertFalse(os.path.exists(os.path.join(ld, "issues.json")))
+        self.assertTrue(os.path.isfile(os.path.join(ld, "issues.v1.json")))
+        R.write_json(os.path.join(ld, "issues.json"), {sid + "/p": {"owner": "x", "updated": 200.0}})   # 还在跑的旧版进程又写了一份
+        self.assertEqual((R.issues()[sid + "/p"]["owner"], R.issues()[sid + "/p"]["jira"]), ("x", "D-1"))
+
+    def test_stale_jira_sync_cannot_undo_verified(self):
+        R = self.R
+        self.use("amy")
+        R.issue_set("s-1/p", status="filed", jira="D-1")
+        R.issue_set("s-1/p", status="verified", by="回归", regress={"result_uid": "s-2/p", "t": 1, "verdict": "pass"})
+        R._event("issue", "s-1/p", by="Jira 同步", set={"status": "closed", "jira_status": "已关闭"})   # 别的机器拿着旧状态同步出来的
+        it = R.issues()["s-1/p"]
+        self.assertEqual((it["status"], it["jira_status"], len(it["regress"])), ("verified", "已关闭", 1))
+
+    def test_jobs_shared_readonly(self):
+        import jobs as J
+        self.use("amy")
+        for jid, st in (("j1-done", "waiting"), ("j2-queue", "queued")):
+            J._save({"id": jid, "kind": "test", "project": "demo", "version": "1.0.2", "title": jid, "status": st, "created": 1, "events": [], "serial": "RFCX30ABCDE",
+                     "items": [{"feature": "shop", "id": "p1"}], "runner": {"pid": 1, "log": "/Users/amy/l"}})
+        sid, _ = self.session([{"id": "p1", "verdict": "fail", "job_id": "j1-done"}])
+        self.DS.setup(self.remote)
+        self.use("bob")
+        self.DS.setup(self.remote)
+        self.assertEqual([(j["id"], j["tester"]) for j in J.shared_jobs("demo")], [("j1-done", "amy")])   # 排队的不共享
+        self.assertIsNone(J.claim())                                                                     # 也领不到别人的
+        with self.assertRaises(J.JobError):
+            J.get("j1-done")
+        self.assertEqual(J.find("j1-done")["status"], "waiting")
+        self.assertEqual([x["job"] for x in J.version_open("demo", "1.0.2")], ["j1-done"])
+        self.R.issue_set(sid + "/p1", status="invalid")
+        self.assertEqual(J.version_open("demo", "1.0.2"), [])
+        import console as CON
+        d = CON.job_detail("j1-done")
+        self.assertTrue(d["job"]["shared"] and "只能查看" in d["note"] and d["sessions"])
+        self.assertEqual([j["id"] for j in CON.jobs_list({"project": "demo"})["jobs"]], ["j1-done"])
+        self.assertIn("测试报告", CON.report_get({"project": ["demo"], "job": ["j1-done"]})["markdown"])
+        s = CON.session_detail(sid)
+        self.assertTrue(s["meta"]["shared"] and s["results"])
+
+    def test_export_is_stable(self):
+        """同一张图先被通过的结论引用、再被失败的引用：一次导出就到位，问题状态变化触发的重新导出不改旧会话。"""
+        self.use("amy")
+        sid, d = self.session([{"id": "a", "verdict": "pass", "evidence": ["x.png"]}, {"id": "b", "verdict": "fail", "evidence": ["x.png"]}], png=("x.png",))
+        self.DS.setup(self.remote)
+        p = os.path.join(self.DS.session_dest(self.R.data_dir(), d), "results.jsonl")
+        before = open(p, encoding="utf-8").read()
+        self.assertEqual(before.count('"evidence/x.'), 2)
+        self.R.issue_set(sid + "/b", status="invalid")
+        self.assertEqual((self.DS.sync()["sessions"], open(p, encoding="utf-8").read()), (0, before))
+
+    def test_no_double_filing(self):
+        """同事已经提过单、本机还没同步到：提单前先同步，拦下来。"""
+        import jiraflow as JF
+        self.use("amy")
+        sid, _ = self.session([{"id": "p", "verdict": "fail"}])
+        self.DS.setup(self.remote)
+        self.use("bob")
+        self.DS.setup(self.remote)
+        self.R.issue_set(sid + "/p", status="filed", jira="D-7")
+        self.DS.sync()
+        self.use("amy")
+        self.assertFalse(self.R.ledger()[0]["issue"].get("jira"))
+        with self.assertRaisesRegex(JF.JiraError, "已经提过单：D-7"):
+            JF.file_issue(sid + "/p")
+
+    def test_prune(self):
+        self.use("amy")
+        _, old = self.session([{"id": "a", "verdict": "pass", "evidence": ["a.png"]}, {"id": "b", "verdict": "observe", "evidence": ["b.png"]}], age=40 * 86400, png=("a.png", "b.png", "c.png"))
+        _, new = self.session([{"id": "a", "verdict": "pass"}], png=("n.png",))
+        with self.assertRaises(self.DS.DataError):   # 没接入仓库不清理
+            self.DS.prune(30, True)
+        self.DS.setup(self.remote)
+        _, late = self.session([{"id": "a", "verdict": "pass"}], age=40 * 86400, png=("z.png",))   # 还没同步
+        self.assertEqual(self.DS.prune(30)["files"], 2)
+        self.assertTrue(os.path.isfile(os.path.join(old, "a.png")))   # 只看不删
+        self.assertEqual(self.DS.prune(30, True)["files"], 2)
+        left = [sorted(f for f in os.listdir(d) if f.endswith(".png")) for d in (old, new, late)]
+        self.assertEqual(left, [["b.png"], ["n.png"], ["z.png"]])
+        self.assertTrue(os.path.isfile(os.path.join(old, "results.jsonl")))
+
+    def test_setup_guards(self):
+        self.use("amy")
+        other = os.path.join(self.base, "other.git")
+        work = os.path.join(self.base, "w")
+        subprocess.run(["git", "init", "-q", "--bare", other], check=True)
+        subprocess.run(["git", "clone", "-q", other, work], check=True, stderr=subprocess.DEVNULL)
+        with open(os.path.join(work, "game.cs"), "w") as f:
+            f.write("x")
+        subprocess.run("git add -A && git -c user.name=a -c user.email=a@b.c commit -qm x && git push -q origin HEAD", shell=True, cwd=work, check=True, stderr=subprocess.DEVNULL)
+        for url in (other, "", "--upload-pack=x", "https://u:tok@github.com/a/b.git"):
+            with self.assertRaises(self.DS.DataError):
+                self.DS.setup(url)
+        keep, self.DS.is_public = self.DS.is_public, lambda u: True
+        try:
+            with self.assertRaisesRegex(self.DS.DataError, "公开"):
+                self.DS.setup(self.remote)
+        finally:
+            self.DS.is_public = keep
+        self.assertIsNone(self.R.shared_root())
+
+    def test_result_keys_cover_qa_record(self):
+        """qa_record 新增字段时提醒同步更新导出白名单，免得同事那边悄悄少一列。"""
+        src = open(os.path.join(ROOT, "mcp_server.py"), encoding="utf-8").read()
+        body = src[src.index('    rec = {"t": round(time.time(), 3)'):src.index("    R.result(s, rec)")]
+        head = body[:body.index("job_item = next")]
+        keys = set(re.findall(r'"(\w+)": ', head)) | set(re.findall(r'rec\["(\w+)"\] =', body))
+        self.assertGreater(len(keys), 15)
+        self.assertEqual(keys - set(self.DS.RESULT_KEYS), set())
+
+    def test_console_file_scope(self):
+        import console as CON
+        self.use("amy")
+        self.DS.setup(self.remote)
+        root = self.R.data_dir()
+        self.assertTrue(CON._safe_file(os.path.join(root, "README.md")))
+        self.assertIsNone(CON._safe_file(os.path.join(root, ".git", "config")))
+        self.assertIsNone(CON._safe_file(os.path.join(self.base, "amy", "settings.json")))
+
+
 if __name__ == "__main__":
     unittest.main()
