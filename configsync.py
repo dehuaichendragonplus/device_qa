@@ -92,6 +92,12 @@ def table_of(rel):
     return os.path.basename(rel)[:-5]
 
 
+def table_in_diff(table, diff):
+    """config_table 的表名（可带子目录 / .节）是不是在 compare() 的差异里。"""
+    name = table.partition(".")[0]
+    return any(rel[:-5] == name or ("/" not in name and table_of(rel) == name) for v in diff.values() for rel in v)
+
+
 # ---------------------------------------------------------------- 快照与项目仓库定位
 def snapshot_root_of(prof):
     """配置是从配置仓库加载的（项目根含 .device-qa-root）→ 返回快照所在的项目目录；否则（项目仓库里直接用）返回 None。"""

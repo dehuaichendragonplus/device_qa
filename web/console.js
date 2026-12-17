@@ -1234,7 +1234,7 @@ async function mDiff(){
   const r = await tool("qa_storage", a); if(!r.ok) return; const x = r.result;
   $("#mo-storage").innerHTML = `<div class="hint">${x.count} 处变化</div>${x.numeric.length ? `<b>数值增减</b><table>${x.numeric.map(n => `<tr><td class="mono">${esc(n.path)}</td><td>${n.delta > 0 ? "+" : ""}${esc(n.delta)}</td></tr>`).join("")}</table>` : ""}<b>全部变化</b><table><tr><th>路径</th><th>旧</th><th>新</th></tr>${x.changes.map(c => `<tr><td class="mono">${esc(c.path)}</td><td class="mono">${esc(JSON.stringify(c.old))}</td><td class="mono">${esc(JSON.stringify(c.new))}</td></tr>`).join("")}</table>`;
 }
-async function mTables(){ const r = await tool("config_table", {project: $("#mProject").value}); if(!r.ok) return; $("#cT").innerHTML = (r.result.tables || []).map(t => `<option value="${esc(t.name ?? t)}">${esc(t.name ?? t)}${t.rows != null ? "（" + t.rows + " 行）" : ""}</option>`).join(""); }
+async function mTables(){ const r = await tool("config_table", {project: $("#mProject").value}); if(!r.ok) return; $("#cT").innerHTML = (r.result.tables || []).map(t => `<option value="${esc(t.table ?? t)}">${esc(t.table ?? t)}${t.rows != null ? "（" + t.rows + " 行）" : ""}</option>`).join(""); }
 async function mRows(){
   const a = {project: $("#mProject").value, table: $("#cT").value, limit: +$("#cL").value || 50}; if(!a.table) return toast("先列配置表并选一张", "bad");
   if($("#cW").value){ try{ a.where = JSON.parse($("#cW").value); }catch(e){ return toast("where 不是合法 JSON", "bad"); } }

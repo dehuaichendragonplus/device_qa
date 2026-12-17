@@ -1144,7 +1144,7 @@ def t_feature_brief(project, name, version=None):
       "fields 只取部分字段）。feature_brief 里 basis=config 的期望值要用它读出实际表值再比，不要凭说明书里抄的数。"
       "配置从配置仓库加载时读的是表快照：本机找得到项目仓库且快照与项目仓库产物不一致时，返回 snapshot_warning，"
       "默认（source=auto）改读项目仓库产物（read_from=project）；此时不要把快照里的旧值当期望判「需求 / 配置不一致」。",
-      {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase；对象型文件写 表.节，如 battlepass.rules"),
+      {"project": d(STR, "项目名"), "table": d(STR, "表名，不带 .json，如 tbbattlepassbase；对象型文件写 表.节，如 battlepass.rules；不同子目录里重名的写 子目录/表，如 Game/global（列表里给出的就是可用写法）"),
        "where": d({"type": "object"}, "过滤条件 {字段: 值}"), "fields": {"type": "array", "items": STR, "description": "只返回这些字段"},
        "limit": d(INT, "最多返回行数，默认 50，最大 500"),
        "source": {"type": "string", "enum": ["auto", "snapshot", "project"],
@@ -1158,7 +1158,7 @@ def t_config_table(project, table=None, where=None, fields=None, limit=50, sourc
     base, meta = _config_source(project, prof, base, table, source or "auto")
     if not table:
         return {"project": project, "dir": base, "tables": P.config_tables(base),
-                "note": "表按文件名查（可在子目录里）；带 sections 的是对象型文件，用 表.节 读其中一个列表", **meta}
+                "note": "表按文件名查（可在子目录里，重名的要带子目录，如 Game/global）；带 sections 的是对象型文件，用 表.节 读其中一个列表", **meta}
     rows = P.config_rows(base, table)
     names = []
     for r in rows:
@@ -1191,13 +1191,13 @@ def _config_source(project, prof, base, table, source):
             raise ValueError(f"本机找不到项目 {project} 的仓库：" + chk.get("note", ""))
         return base, {"read_from": "snapshot", "snapshot_note": chk.get("note")}
     meta = {"snapshot_source": {k: (chk.get("source") or {}).get(k) for k in ("synced_at", "tables_commit", "project_commit")} if chk.get("source") else None}
-    stale_here = chk["stale"] and (not table or table.partition(".")[0] in chk["tables"])
+    stale_here = chk["stale"] and (not table or CS.table_in_diff(table, chk["diff"]))
     use_project = source == "project" or (source == "auto" and stale_here)
     if chk["stale"]:
         meta["snapshot_warning"] = chk["warning"]
         meta["stale_tables"] = chk["tables"]
         if table:
-            meta["table_stale"] = table.partition(".")[0] in chk["tables"]
+            meta["table_stale"] = CS.table_in_diff(table, chk["diff"])
     if chk.get("source_behind"):
         meta["source_behind"] = chk["source_behind"]
     meta["read_from"] = "project" if use_project else "snapshot"

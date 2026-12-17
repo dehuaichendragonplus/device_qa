@@ -588,6 +588,39 @@ class TestFeatureBrief(unittest.TestCase):
         b = json.loads(M.call_tool("feature_brief", {"project": "cfgdemo", "name": "w2"})["content"][0]["text"])
         self.assertEqual(b["config_warnings"], [])
 
+    def test_config_table_same_name(self):
+        """不同子目录里重名的表：带子目录能查，只写表名报错并列出可用写法；列表里两张都在。"""
+        import configsync as CS
+        import feature_scan as FS
+        import profile as P
+        base = os.path.join(self.dir, "dup")
+        for sub, rows in (("Game", [{"k": 1}]), ("Room", [{"k": 2}, {"k": 3}]), ("Room/Deep", {"rules": [{"k": 4}]})):
+            os.makedirs(os.path.join(base, sub), exist_ok=True)
+            with open(os.path.join(base, sub, "global.json"), "w", encoding="utf-8") as f:
+                json.dump(rows, f)
+        with open(os.path.join(base, "Game", "only.json"), "w", encoding="utf-8") as f:
+            json.dump([{"k": 9}], f)
+        self.assertEqual(P.config_rows(base, "Game/global"), [{"k": 1}])
+        self.assertEqual(len(P.config_rows(base, "Room/global")), 2)
+        self.assertEqual(P.config_rows(base, "Room/Deep/global.rules"), [{"k": 4}])
+        self.assertEqual(P.config_rows(base, "only"), P.config_rows(base, "Game/only"))   # 不重名的两种写法都行
+        with self.assertRaisesRegex(ValueError, "Game/global、Room/Deep/global、Room/global"):
+            P.config_rows(base, "global")
+        with self.assertRaises(FileNotFoundError):
+            P.config_rows(base, "Nope/global")
+        for bad in ("../dup/Game/global", "/Game/global", "Game/../Room/global", "Game//global"):
+            with self.assertRaises(ValueError):
+                P.config_rows(base, bad)
+        self.assertEqual([t["table"] for t in P.config_tables(base)], ["Game/global", "Room/Deep/global", "Room/global", "only"])
+        diff = {"changed": ["Game/global.json"], "missing": [], "extra": []}
+        self.assertTrue(CS.table_in_diff("Game/global", diff) and CS.table_in_diff("global.rules", diff))
+        self.assertFalse(CS.table_in_diff("Room/global", diff))
+        root, FS.ROOT = FS.ROOT, self.dir
+        try:
+            self.assertEqual([t["table"] for t in FS.scan_config({"config_tables": "dup"}, ["game"])], ["Game/global", "only"])
+        finally:
+            FS.ROOT = root
+
     def test_field_kind_and_inconsistency_kinds(self):
         import profile as P
         with open(os.path.join(self.dir, "features", "demo", "kinds.json"), "w", encoding="utf-8") as f:

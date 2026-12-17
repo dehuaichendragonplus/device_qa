@@ -32,8 +32,7 @@ def scan_config(prof, kws):
     out = []
     if not os.path.isdir(d):
         return out
-    for p in sorted(glob.glob(os.path.join(d, "**", "*.json"), recursive=True)):
-        base_name = os.path.basename(p)[:-5]
+    for base_name, p in sorted(P._config_index(d)[0].items(), key=lambda x: x[1]):   # 重名的表名自带子目录，草稿里直接能用
         if not _kw_match(base_name, kws) and not _kw_match(os.path.relpath(p, d), kws):
             continue
         try:

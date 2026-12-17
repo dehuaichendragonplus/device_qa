@@ -501,7 +501,7 @@ def _check_profile(s, prof, add, out):
     idx, dup = P._config_index(base)
     add(bool(idx), "配置表目录", f"{len(idx)} 张表", f"{base} 下没有 JSON")
     if dup:
-        out.append(("warn", "配置表重名", f"{'、'.join(sorted(dup))} 在不同子目录里重名，config_table 查不了，写进项目说明"))
+        out.append(("warn", "配置表重名", f"{'、'.join(sorted(dup))} 在不同子目录里重名，查表要写 子目录/表名，如 {next(k for k in sorted(idx) if '/' in k)}"))
 
 
 def print_check(items):

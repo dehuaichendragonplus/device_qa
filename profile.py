@@ -486,10 +486,10 @@ def _point_basis(tp, fields=None, resolved=None, defaulted=None):
 
 
 # ---------------------------------------------------------------- 配置表产物
-# config_tables 目录下的 *.json，允许分子目录（按文件名查，文件名须全局唯一；重名时用 子目录/文件名 区分不了，直接报错）。
+# config_tables 目录下的 *.json，允许分子目录：按文件名查，不同子目录里重名的写 `子目录/表`（如 Game/global），只写表名会报错并列出可用写法。
 # 表名写法：`表` 或 `表.节`——文件是对象（如 {"rules": [...], "presetconfig": [...]}）时用 `.节` 取其中一个列表；
 # 文件是对象且有 data 列表时 `表` 即取 data；其余对象当单行。
-_TABLE_RE = re.compile(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?")
+_TABLE_RE = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?")
 
 
 def config_base(prof):
@@ -498,27 +498,37 @@ def config_base(prof):
 
 
 def _config_index(base):
-    idx, dup = {}, set()
+    """{表名: 路径}, 重名的文件名集合。表名 = 文件名；不同子目录里重名的，表名带上子目录（如 Game/global）。"""
+    by_name = {}
     for root, dirs, files in os.walk(base):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for fn in sorted(files):
             if fn.endswith(".json"):
-                k = fn[:-5]
-                if k in idx:
-                    dup.add(k)
-                idx.setdefault(k, os.path.join(root, fn))
-    return idx, dup
+                by_name.setdefault(fn[:-5], []).append(os.path.join(root, fn))
+    idx = {}
+    for k, paths in by_name.items():
+        for p in paths:
+            idx[k if len(paths) == 1 else table_path(base, p)] = p
+    return idx, {k for k, paths in by_name.items() if len(paths) > 1}
+
+
+def table_path(base, path):
+    """表文件的「子目录/表名」写法。"""
+    return os.path.relpath(path, base).replace(os.sep, "/")[:-5]
 
 
 def config_rows(base, table):
-    """读一张表，返回行列表；表不存在抛 FileNotFoundError。"""
+    """读一张表，返回行列表；表不存在抛 FileNotFoundError。table：表名，或 子目录/表名（重名时必须这样写）；对象型文件后面加 .节。"""
     if not _TABLE_RE.fullmatch(table or ""):
-        raise ValueError(f"表名只能是字母数字下划线（对象型文件可写 表.节）：{table!r}")
+        raise ValueError(f"表名只能是字母数字下划线（重名的写 子目录/表，对象型文件可写 表.节）：{table!r}")
     name, _, sect = table.partition(".")
     idx, dup = _config_index(base)
-    if name in dup:
-        raise ValueError(f"配置目录下有多个 {name}.json，无法区分")
     path = idx.get(name)
+    if not path and name in dup:
+        same = sorted(k for k in idx if k.rpartition("/")[2] == name)   # 放在根目录的那张，表名就是不带目录的，上面已经取到
+        raise ValueError(f"配置目录下有多个 {name}.json，带上子目录指明是哪张：{'、'.join(same)}")
+    if not path and "/" in name:   # 不重名的表也允许带子目录
+        path = next((p for p in idx.values() if table_path(base, p) == name), None)
     if not path:
         raise FileNotFoundError(f"没有配置表 {name}（目录 {base}）；不带 table 调用可列出全部表名")
     with open(path, encoding="utf-8") as f:
