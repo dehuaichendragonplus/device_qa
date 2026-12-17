@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -77,7 +78,7 @@ class FakeBridge:
         cmd, a = req["cmd"], req.get("args") or {}
         data = {}
         if cmd == "ping":
-            data = {"bridge": "1.7", "adapter": self.adapter, "app_id": "com.example.demo", "features": self.features, "screen": "1220x2712"}
+            data = {"bridge": "1.7", "adapter": self.adapter, "app_id": "com.example.demo", "features": self.features, "screen": "1220x2712", "editor": getattr(self, "editor", False)}
         elif cmd == "gm_list":
             data = {"items": [{"category": "背包", "name": "ItemId", "member": "ItemId", "kind": "property", "type": "Int32", "value": 1},
                               {"category": "背包", "name": "AddItem", "member": "AddItem", "kind": "method", "type": None}], "count": 2}
@@ -3005,6 +3006,138 @@ class TestSkillExamples(unittest.TestCase):
             self.assertIn("chest110_claim_times", ids)
         finally:
             os.environ["DEVICE_QA_PROFILES"] = FIXTURE_PROFILES
+
+
+class TestInitProject(unittest.TestCase):
+    """接入脚本：在假 Unity 仓库上跑，验证探测、幂等、配置仓库模式和检查。"""
+
+    MANIFEST = '{\n  "dependencies": {\n    "com.unity.ugui": "1.0.0"\n  },\n  "scopedRegistries": []\n}\n'
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=TMP)
+        self.repo = os.path.join(self.tmp, "game")
+        self._unity("App", "com.example.app")
+        self._unity("Res/Art", "com.example.art")   # 子模块里的美术工程，不能选中
+        self._w(".gitmodules", '[submodule "Res"]\n\tpath = Res\n\turl = x\n')
+        self._w("App/Assets/Plugins/Android/AndroidManifest.xml",
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>'
+                '<activity android:name="com.example.Main"><intent-filter><category android:name="android.intent.category.LAUNCHER"/>'
+                '</intent-filter></activity></application></manifest>')
+        self._w("export.sh", 'rsync -a "$P/Assets/Scripts/" out/\n')
+        self._w("other.sh", '# cp -r Packages/ x\ncp -r Assets/Scripts/Config/ x\n')
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        subprocess.run(["git", "-C", self.repo, "add", "export.sh", "other.sh"], check=True)
+
+    def _w(self, rel, text):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _unity(self, rel, pkg):
+        self._w(f"{rel}/ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.62f2\n")
+        self._w(f"{rel}/ProjectSettings/ProjectSettings.asset",
+                f"PlayerSettings:\n  applicationIdentifier:\n    Android: {pkg}\n    iPhone: {pkg}.ios\n  buildNumber:\n    Standalone: 0\n"
+                "  scriptingDefineSymbols:\n    Android: A;B\n")
+        self._w(f"{rel}/Packages/manifest.json", self.MANIFEST)
+
+    def _run(self, *args):
+        import init_project as I
+        buf = io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(buf), unittest.mock.patch.object(I, "mcp_state", return_value=None):
+            try:
+                I.main([self.repo, *args])
+            except SystemExit as e:
+                code = e.code
+        return code, buf.getvalue()
+
+    def _read(self, rel):
+        with open(os.path.join(self.repo, rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_dry_run_writes_nothing(self):
+        _, out = self._run("--name", "app", "--adapter", "App", "--dry-run")
+        self.assertIn("将要 引用桥包", out)
+        self.assertEqual(self._read("App/Packages/manifest.json"), self.MANIFEST)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "Tools")))
+
+    def test_in_repo_and_idempotent(self):
+        import init_project as I
+        self._run("--name", "app", "--adapter", "App")
+        mf = self._read("App/Packages/manifest.json")
+        self.assertEqual(json.loads(mf)["dependencies"], {I.BRIDGE_PKG: I.BRIDGE_URL, "com.unity.ugui": "1.0.0"})
+        self.assertEqual([x for x in mf.splitlines() if I.BRIDGE_PKG not in x], self.MANIFEST.splitlines())   # 别的行不动
+        self.assertEqual(self._read("Res/Art/Packages/manifest.json"), self.MANIFEST)
+        prof = json.loads(self._read("Tools/device_qa/profiles/app.json"))
+        self.assertEqual((prof["package"], prof["ios"]["bundle_id"], prof["android"]["activity"], prof["snippet"]["unity_project"]),
+                         ("com.example.app", "com.example.app.ios", "com.example.Main", "App"))
+        asm = json.loads(self._read("App/Assets/Scripts/AutoTest.App/Game.AutoTest.App.asmdef"))
+        self.assertEqual((asm["name"], asm["references"]), ("Game.AutoTest.App", ["Game.AutoTest"]))
+        self.assertIn('Name => "App"', self._read("App/Assets/Scripts/AutoTest.App/AppAdapter.cs"))
+
+        before = {p: self._read(p) for p in ("App/Packages/manifest.json", ".gitignore", "Tools/device_qa/profiles/app.json")}
+        _, out = self._run()   # 再跑一次：项目名、适配器名自己认出来，什么都不改
+        self.assertEqual(before, {p: self._read(p) for p in before})
+        self.assertNotIn("✓ 引用桥包", out)
+
+    def test_check_reports_gaps(self):
+        self._run("--name", "app", "--adapter", "App")
+        code, out = self._run("--check")
+        self.assertEqual(code, 1)
+        for want in ("✗ 适配器已填写", "✗ 桥包锁定", "✗ 配置探针", "✗ 配置表目录", "⚠ 搬运脚本：export.sh"):
+            self.assertIn(want, out)
+        self.assertNotIn("other.sh", out)
+        self.assertIn("✓ 适配器名", out)
+
+    def test_profile_repo(self):
+        pr = os.path.join(self.tmp, "cfg")
+        os.makedirs(os.path.join(pr, "old", "profiles"))
+        subprocess.run(["git", "init", "-q", pr], check=True)
+        reg = '{\n  "projects": [\n    {"name": "old", "repo": "/x", "ref": "origin/main"}\n  ]\n}\n'
+        for rel, text in (("projects.json", reg), ("old/profiles/old.json", '{"name": "old", "package": "a.b", "extends": ["sdk"]}'),
+                          ("old/profiles/sdk.json", '{"name": "sdk"}')):
+            with open(os.path.join(pr, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        self._run("--name", "app", "--adapter", "App", "--profile-repo", pr, "--sdk-from", "old")
+        link = os.path.join(self.repo, "Tools", "device_qa", "profiles")
+        self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(pr, "app", "profiles")))
+        self.assertTrue(os.path.isfile(os.path.join(pr, "app", ".device-qa-root")))
+        self.assertTrue(os.path.isfile(os.path.join(pr, "app", "profiles", "sdk.json")))
+        self.assertEqual(json.loads(self._read("Tools/device_qa/profiles/app.json"))["extends"], ["sdk"])
+        with open(os.path.join(pr, "projects.json"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('    {"name": "old", "repo": "/x", "ref": "origin/main"},\n', text)
+        self.assertEqual([p["name"] for p in json.loads(text)["projects"]], ["old", "app"])
+        self.assertIn("/Tools/device_qa/profiles", self._read(".gitignore"))
+        before = self._read(".gitignore")
+        self._run("--profile-repo", pr)
+        self.assertEqual(before, self._read(".gitignore"))
+
+    def test_match_editor(self):
+        import unity_verify as V
+        u = os.path.join(self.repo, "App")
+        exe = "/Applications/Unity/Hub/Editor/1/Unity.app/Contents/MacOS/Unity"
+        self.assertEqual(V.match_editor(f" 12 {exe} -projectpath {u} -useHub\n", u), 12)
+        self.assertIsNone(V.match_editor(f" 12 {exe} -projectpath {u}2 -useHub\n 13 {exe} -batchMode -name AssetImportWorker0 -projectPath {u}\n", u))
+
+    def test_connect_editor(self):
+        import qa
+        with socket.socket() as k:
+            k.bind(("127.0.0.1", 0))
+            port = k.getsockname()[1]
+        fb = FakeBridge(port)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "不在编辑器里"):
+                qa.QA.connect_editor("demo", port=port)
+            fb.editor = True
+            self.assertEqual(qa.QA.connect_editor("demo", port=port).prof["name"], "demo")
+            fb.adapter = "Other"
+            with self.assertRaisesRegex(RuntimeError, "不是 Demo"):
+                qa.QA.connect_editor("demo", port=port)
+        finally:
+            fb.alive = False
+            fb.srv.close()
 
 
 class TestToolUpdate(unittest.TestCase):

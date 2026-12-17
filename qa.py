@@ -11,7 +11,7 @@
     qa.force_config_group(guid, 2)         # 强制 AB 组（未实测）
     qa.snippet("return GameManager…;")     # 档 2 代码片段（snippet.py）
 
-命令行：python3 <device-qa>/qa.py [--profile <项目>] [--serial X] <doctor|popups|settle|probes|perf|time-status|
+命令行：python3 <device-qa>/qa.py [--profile <项目>] [--serial X | --editor] <doctor|popups|settle|probes|perf|time-status|
         time-shift 秒|time-reset|bi-watch 秒|bus-watch 秒|config-group guid 组号|snippet 代码或文件>
 """
 import argparse
@@ -45,6 +45,25 @@ class QA:
                       note=os.path.basename(sys.argv[0])).open(launch=False, wait_ready=wait_ready)
         atexit.register(s.close, False)
         return s.qa
+
+    @classmethod
+    def connect_editor(cls, profile_name=None, port=None, wait_s=10, ready_s=0):
+        """直连本机 Unity 编辑器 Play Mode 里的桥（不需要手机，不占设备）。核对对面确实是编辑器、适配器对得上。
+        只有桥能力：没有装包 / 系统截图 / 杀进程这类设备操作。ready_s > 0 时等到游戏就绪。"""
+        prof = P.load(P.require_project(profile_name))
+        bcfg = prof.get("bridge") or {}
+        br = B.Bridge(port=port or bcfg.get("device_port") or B.PORT)
+        ping = br.connect(wait_s=wait_s)
+        if not ping.get("editor"):
+            br.close()
+            raise RuntimeError(f"{br.addr[0]}:{br.addr[1]} 上的桥不在编辑器里（多半是 adb 转发到了手机），先 adb forward --remove tcp:{br.addr[1]}")
+        want = bcfg.get("adapter")
+        if want and ping.get("adapter") != want:
+            br.close()
+            raise RuntimeError(f"连到的编辑器跑的是 {ping.get('adapter')}，不是 {want}：关掉别的工程的 Play Mode，或看括号里的原因改适配器")
+        if ready_s:
+            br.wait_ready(timeout_s=ready_s)
+        return cls(br, prof)
 
     def _cfg(self, key):
         c = self.prof.get(key)
@@ -218,11 +237,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", help="项目名；不给就用 DEVICE_QA_PROJECT，或唯一能找到的项目")
     ap.add_argument("--serial")
+    ap.add_argument("--editor", action="store_true", help="连本机 Unity 编辑器 Play Mode 里的桥，不需要手机")
     ap.add_argument("cmd")
     ap.add_argument("rest", nargs="*")
     a = ap.parse_args()
     try:
-        qa = QA.connect(P.require_project(a.profile), a.serial)
+        qa = QA.connect_editor(a.profile, ready_s=180) if a.editor else QA.connect(P.require_project(a.profile), a.serial)
     except Exception as e:  # noqa: BLE001
         print("环境问题：", e)
         sys.exit(2)

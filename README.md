@@ -89,7 +89,7 @@ python3 ~/device-qa/console.py                            # 可视化控制台�
 
 > 完整的准备清单（开工前评估、要收集的信息、出包、验收、常见坑）见 [`docs/10`](docs/10-新项目接入准备指南.md)；下面是最短路径。
 
-**游戏侧**：在 Package Manager 用 git URL 加桥包（跟 `#upm` 分支；之后在编辑器菜单 Tools → device-qa → 桥与 Skill 里一键更新桥包和配套 skill、改桥设置），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
+**游戏侧**（桥包引用和适配器骨架由下面的 `init_project.py` 自动加，这里是手工做法）：在 Package Manager 用 git URL 加桥包（跟 `#upm` 分支；之后在编辑器菜单 Tools → device-qa → 桥与 Skill 里一键更新桥包和配套 skill、改桥设置），再按 [桥包 README](unity/com.deviceqa.autotest-bridge/README.md) 写一个 `IGameAdapter`（Package Manager 里可导入骨架样例），出一个 Development Build 的包：
 
 ```json
 "com.deviceqa.autotest-bridge": "https://github.com/dehuaichendragonplus/device_qa.git#upm"
@@ -99,14 +99,13 @@ python3 ~/device-qa/console.py                            # 可视化控制台�
 
 ```bash
 git clone https://github.com/dehuaichendragonplus/device_qa.git ~/device-qa   # 位置随意，下文记作 <device-qa>
-python3 <device-qa>/init_project.py /path/to/项目仓库 --name myproj --package com.company.myproj --adapter MyProj
+python3 <device-qa>/init_project.py /path/to/项目仓库 --name myproj --adapter MyProj --dry-run           # 先看会做什么
+python3 <device-qa>/init_project.py /path/to/项目仓库 --name myproj --adapter MyProj --register claude    # 接入
+python3 <device-qa>/init_project.py /path/to/项目仓库 --check                                           # 查漏
+python3 <device-qa>/unity_verify.py /path/to/项目仓库                                                  # 编译 + 编辑器自检，不需要手机
 ```
 
-`init_project.py` 在项目仓库生成 `Tools/device_qa/profiles/myproj.json`（从 [`examples/project-template.json`](examples/project-template.json)），并打印通用 MCP 配置，以及 Claude Code 的注册命令示例：
-
-```bash
-cd /path/to/项目仓库 && claude mcp add device-qa -s local -- python3 <device-qa>/mcp_server.py   # 示例：Claude Code；其他 Agent 用上面的通用配置
-```
+`init_project.py` 引用桥包、生成适配器骨架和 `Tools/device_qa/profiles/myproj.json`（从 [`examples/project-template.json`](examples/project-template.json)），包名和启动 Activity 自动读取；已有的内容不覆盖。多个项目的配置集中放在配置仓库时加 `--profile-repo <本机目录>`。其他 Agent 用上面的通用 MCP 配置。
 
 - **零配置找项目**：MCP 服务由 Agent 在项目目录里拉起时，会自动读当前 git 仓库的 `Tools/device_qa/profiles/`（或 `.device-qa/profiles/`）。
 - **项目根**：配置里的路径（`config_tables`、`snippet.unity_project`、`feature_scan.*`）相对项目根。项目根 = 配置里的 `root`（相对配置文件目录）；没写就是配置文件所在的 git 仓库根。
@@ -161,6 +160,7 @@ python3 <device-qa>/wireless.py tcpip <USB 序列号>            # USB 转无线
 python3 <device-qa>/wireless.py reconnect | disconnect <地址> | forget <序列号>
 python3 <device-qa>/profile.py                                # 看能找到哪些配置目录和项目
 python3 <device-qa>/qa.py --profile <项目> doctor             # 配置里每个表达式在真机上求值一遍
+python3 <device-qa>/qa.py --profile <项目> --editor doctor    # 同上，连本机 Unity 编辑器 Play Mode，不需要手机
 python3 <device-qa>/qa.py --profile <项目> settle | probes | perf | time-shift 86400 | time-reset | bi-watch 30 | bus-watch 30
 python3 <device-qa>/qa.py --profile <项目> snippet 'return Time.frameCount;'   # 档 2 代码片段（需 dotnet + HybridCLR 包）
 python3 <device-qa>/release_scan.py 包.apk                    # 发版检查：包里不得有 AutoTestBridge（命中退出码 1）
@@ -200,7 +200,8 @@ unity/tests/run.sh                    # 桥包离线编译 + 存档模块逻辑�
 | `feature_scan.py` | 功能说明书生成器的机械扫描（配置表 / GM 代码 / BI 表 / 源码） |
 | `brief_report.py` | 功能说明书总览与待确认清单（Markdown，交策划 / QA 确认；[docs/11](docs/11-测试情报生成指南.md)） |
 | `confirm.py` | 版本的待确认闭环：编号清单（标明交策划 / 程序）→ 复制 / 按负责人单独提 Jira 待确认单 → AI 读答复 → 回写情报，说不清原需求的「以实现为准」结案（控制台版本页「待确认 →」；[docs/11](docs/11-测试情报生成指南.md) §4.8） |
-| `init_project.py` | 新项目接入：生成项目配置、打印注册命令 |
+| `init_project.py` | 新项目接入：探测工程、引用桥包、适配器骨架、项目配置 / 配置仓库登记、注册 MCP；`--check` 查漏 |
+| `unity_verify.py` | 接入后的本机验证：批处理编译 + 编辑器 Play Mode 自检 |
 | `qa_setup.py` | QA / 策划机器：克隆配置仓库、检查环境、生成通用 MCP 配置（install / mcp-config，`--register` 可选注册到 claude / codex）；拉取工具与配置仓库（update）；看版本（status） |
 | `profiles/` | 查找链最后一站，本仓库留空（不放项目 / 公司配置） |
 | `examples/` | 项目配置模板、框架层配置模板、功能说明书样例（均为虚构） |
