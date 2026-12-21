@@ -99,6 +99,7 @@ nav#nav a.on svg{opacity:1}
   padding:6px 8px;border-radius:var(--radius-sm);font-size:12px;color:var(--muted);
   border:1px solid transparent;background:transparent;cursor:pointer;
 }
+.side-actions [hidden]{display:none}
 .side-actions a:hover,.side-actions button:hover{background:var(--bg2);color:var(--text);text-decoration:none}
 
 /* 主区域 */
@@ -534,6 +535,7 @@ h2.grp-h>b.grp-p{color:var(--accent);font-weight:700;font-size:16px}
     <div id="liveBadge" class="live-box">—</div>
     <div class="side-actions">
       <a href="#guide" title="使用手册">手册</a>
+      <button type="button" id="sideSync" onclick="dataSync()" hidden title="和测试数据仓库同步">同步数据</button>
       <button type="button" id="themeBtn" onclick="toggleTheme()" title="切换明暗主题">主题</button>
     </div>
   </div>

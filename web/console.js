@@ -409,6 +409,7 @@ async function ledgerSync(){
   const r = await GET("/api/data", {quiet: true}), el = $("#lgData"); if(!el) return;
   el.innerHTML = r.ok && r.configured ? `<a href="#settings/data" title="${esc(r.last_error || (r.last_ok ? "上次同步 " + fmtT(r.last_ok) : ""))}">${dataPill(r)}</a>${r.ready ? ` <button class="link" id="lgSync" onclick="dataSync()">立即同步</button>` : ""}` : "";
 }
+sideSyncInit(); setInterval(() => { if(document.visibilityState === "visible") sideSyncInit(); }, 60000);
 // 台账页顶部：AI 正在执行的任务 / 会话、最近操作和最近记结论的时间（结论记下之前台账不会有新行，免得以为没刷新）
 const hm = t => t ? new Date(t * 1000).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—";
 function renderLedgerLive(){
@@ -1505,9 +1506,15 @@ async function dataSetup(btn){
   if(r.ok) toast(`已接入，同步了 ${r.sessions} 个会话${r.warning ? "<br>" + esc(r.warning) : ""}`, r.warning ? "bad" : "ok", 8000);
   setData();
 }
+async function sideSyncInit(){
+  const b = $("#sideSync"); if(!b) return;
+  const r = await GET("/api/data", {quiet: true});
+  b.hidden = !(r.ok && r.configured && r.ready);
+  if(!b.hidden) b.title = r.last_error || (r.last_ok ? "上次同步 " + fmtT(r.last_ok) + "，点击立即同步" : "立即同步测试数据");
+}
 async function dataSync(){
-  const b = $("#dsBtn") || $("#lgSync"); if(b) b.disabled = true;
-  const r = await POST("/api/data/sync", {}); if(b) b.disabled = false;
+  const bs = [$("#dsBtn"), $("#lgSync"), $("#sideSync")].filter(Boolean); bs.forEach(x => x.disabled = true);
+  const r = await POST("/api/data/sync", {}); bs.forEach(x => x.disabled = false); sideSyncInit();
   if(r.ok) toast(r.pushed ? `已同步：${r.sessions} 个会话、${r.events} 条问题变更、${r.jobs} 个任务` : "已是最新", "ok", 4000);
   if(location.hash.startsWith("#ledger")){ ledgerSync(); if(r.ok) loadLedger(); } else setData();
 }
